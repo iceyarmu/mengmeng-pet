@@ -450,6 +450,7 @@ export class FurShaderSystem {
       uInnerAmt: { value: 0.5 },
       uShade: { value: 1.0 },
       uPlush: { value: 0.0 },
+      uShell: { value: 0.0 },
       uIsDarkFur: { value: 1.0 },
       uPawColor: { value: new THREE.Color('#151417') },
       uEarOuter: { value: new THREE.Color('#141315') },
@@ -493,6 +494,7 @@ export class FurShaderSystem {
     const vertexShader = `
       attribute vec3 rest;
       attribute float along;
+      uniform float uShell;
       #ifdef CAT_BODY
         uniform vec4 uBend;
         uniform vec3 uHeadRot;
@@ -564,6 +566,7 @@ export class FurShaderSystem {
           localPos = vec3(pDef.x + uBend.x * w, mix(torsoY, headRigidY, headW), pDef.z + uBend.y * w);
         #endif
 
+        localPos += normalize(localNrm) * uShell;
         vNormal = normalize(normalMatrix * localNrm);
         vec4 mv = modelViewMatrix * vec4(localPos, 1.0);
         #ifdef ARM
@@ -576,7 +579,7 @@ export class FurShaderSystem {
 
     const fragmentShader = `
       uniform vec3 uFur, uLight, uDark, uPatchA, uPatchB, uPoint, uInner, uPawColor, uEarOuter, uEarTip, uArmColor, uTailBase, uTailTip;
-      uniform float uStripes, uMuzzle, uBib, uCalico, uTuxedo, uPoints, uInnerAmt, uShade, uPlush, uIsDarkFur, uEarOuterAmt, uEarTipAmt, uArmColorAmt, uTailBaseAmt, uTailTipAmt, uTailStripes;
+      uniform float uStripes, uMuzzle, uBib, uCalico, uTuxedo, uPoints, uInnerAmt, uShade, uPlush, uShell, uIsDarkFur, uEarOuterAmt, uEarTipAmt, uArmColorAmt, uTailBaseAmt, uTailTipAmt, uTailStripes;
       uniform int uSpotCount;
       uniform vec4 uSpotPos[${MAX_CUSTOM_SPOTS}];
       uniform vec4 uSpotCol[${MAX_CUSTOM_SPOTS}];
@@ -597,6 +600,19 @@ export class FurShaderSystem {
         float h = clamp(dot(p - a, ab) / dot(ab, ab), 0.0, 1.0);
         float r = w * mix(1.0, taper, h);
         return 1.0 - smoothstep(r * 0.84, r, length(p - a - ab * h));
+      }
+      float furHash(vec2 c) {
+        return fract(sin(dot(c, vec2(127.1, 311.7))) * 43758.5453);
+      }
+      float furNoise(vec2 uv) {
+        vec2 i = floor(uv);
+        vec2 f = fract(uv);
+        f = f * f * (3.0 - 2.0 * f);
+        float a = furHash(i);
+        float b = furHash(i + vec2(1.0, 0.0));
+        float c = furHash(i + vec2(0.0, 1.0));
+        float d = furHash(i + vec2(1.0, 1.0));
+        return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
       }
       float rings(float x, float n, float fill) {
         float f = fract(x * n);
@@ -700,6 +716,14 @@ export class FurShaderSystem {
                 * smoothstep(0.04, 0.08, p.y)
                 * (1.0 - smoothstep(0.22, 0.25, p.y))
                 * smoothstep(-0.02, 0.04, p.z);
+          if (uPlush > 0.01) {
+            // Rounded velvet patch filling most of the ear front. No pointed tip.
+            vec2 q = vec2(p.x / 0.162, (p.y - 0.112) / 0.150);
+            float disc = length(q);
+            float front = smoothstep(-0.02, 0.045, p.z);
+            inner = (1.0 - smoothstep(0.55, 0.92, disc)) * front;
+            point = 0.0;
+          }
           #ifdef LEFT
             pa = 1.0; pb = 0.0;
           #else
@@ -821,19 +845,13 @@ export class FurShaderSystem {
         // Soft curly plush (熊熊). Interpolated so it stays a coat, not a checkerboard.
         // uPlush stays 0 for every cat, so their coats are unchanged.
         if (uPlush > 0.01) {
-          vec2 uvA = p.xy * 22.0;
-          vec2 iA = floor(uvA);
-          vec2 fA = fract(uvA);
-          fA = fA * fA * (3.0 - 2.0 * fA);
-          float h00 = fract(sin(dot(iA, vec2(127.1, 311.7))) * 43758.5453);
-          float h10 = fract(sin(dot(iA + vec2(1.0, 0.0), vec2(127.1, 311.7))) * 43758.5453);
-          float h01 = fract(sin(dot(iA + vec2(0.0, 1.0), vec2(127.1, 311.7))) * 43758.5453);
-          float h11 = fract(sin(dot(iA + vec2(1.0, 1.0), vec2(127.1, 311.7))) * 43758.5453);
-          float nA = mix(mix(h00, h10, fA.x), mix(h01, h11, fA.x), fA.y);
-          float nB = fract(sin(dot(floor(p.yz * 36.0), vec2(269.5, 183.3))) * 43758.5453);
-          float curl = nA * 0.75 + nB * 0.25;
-          col *= 0.92 + 0.14 * curl;
-          col += vec3(0.03, 0.02, 0.015) * (nA - 0.5);
+          float n1 = furNoise(p.xy * 16.0);
+          float n2 = furNoise(p.yz * 28.0 + 3.1);
+          float n3 = furNoise(p.xz * 44.0 + 8.4);
+          float curl = n1 * 0.46 + n2 * 0.32 + n3 * 0.22;
+          float tuft = smoothstep(0.38, 0.74, n1);
+          col *= 0.76 + 0.42 * curl;
+          col += vec3(0.07, 0.048, 0.032) * (tuft - 0.35);
         }
 
         // Designer-vinyl / soft matte-velvet 3D studio lighting (inspired by KuroCat app icon — ZERO KeyCat white outline!)
@@ -875,7 +893,21 @@ export class FurShaderSystem {
           col *= 1.0 - uShade * 0.14 * pow(1.0 - ndv, 2.2);
         }
 
-        gl_FragColor = vec4(col, 1.0);
+        if (uPlush > 0.01) {
+          float furRim = pow(1.0 - clamp(ndv, 0.0, 1.0), 2.05);
+          col += vec3(0.075, 0.055, 0.04) * furRim;
+        }
+
+        float outAlpha = 1.0;
+        if (uShell > 0.001) {
+          float fuzzN = furNoise(p.xy * 36.0 + p.zx * 11.0);
+          float rim = pow(1.0 - clamp(ndv, 0.0, 1.0), 1.05);
+          float strand = smoothstep(0.28, 0.62, fuzzN);
+          outAlpha = rim * strand * 0.9;
+          if (outAlpha < 0.08) discard;
+          col = mix(col, min(col * 1.14 + vec3(0.05, 0.035, 0.028), vec3(1.0)), 0.5);
+        }
+        gl_FragColor = vec4(col, outAlpha);
         #include <colorspace_fragment>
       }
     `;

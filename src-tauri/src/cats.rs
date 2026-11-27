@@ -599,6 +599,8 @@ pub fn builtin_cats() -> Vec<CatSkinConfig> {
             nose_shape: Some("none".to_string()),
             mouth_shape: Some("none".to_string()),
             whisker_length: Some(0.0),
+            blush_always: Some(true),
+            blush_scale: Some(0.62),
             body_chubbiness: Some(1.22),
             ..Default::default()
         },

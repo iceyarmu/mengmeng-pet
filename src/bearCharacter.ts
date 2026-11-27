@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { CatSkinConfig } from './catSkins';
+import { TaperTube3D } from './keyboard3d';
 
 /** Built-in id for the user's plush teddy. Geometry switches on this id. */
 export const BEAR_ID = 'xiong-xiong';
@@ -50,7 +51,7 @@ export const XIONG_XIONG_SKIN: CatSkinConfig = {
   squintColor: '#1a140f',
   noseColor: BEAR_COLORS.nose,
   mouthColor: '#3a2a22',
-  blushColor: '#c48b78',
+  blushColor: '#f0b0a4',
   whiskerColor: 'rgba(0,0,0,0)',
   armColor: BEAR_COLORS.fur,
   pawColor: BEAR_COLORS.fur,
@@ -74,6 +75,8 @@ export const XIONG_XIONG_SKIN: CatSkinConfig = {
   mouthShape: 'none',
   whiskerLength: 0,
   eyebrowStyle: 'none',
+  blushAlways: true,
+  blushScale: 0.62,
   bodyChubbiness: 1.22,
   spots: [],
 };
@@ -306,8 +309,15 @@ export class BearCostume3D {
   private readonly headParts: THREE.Object3D[] = [];
   private readonly muzzle: THREE.Mesh;
   private readonly nose: THREE.Mesh;
+  private readonly smile: THREE.Mesh;
   private readonly patches: THREE.Mesh[] = [];
   private readonly stringPivot: THREE.Group;
+  private readonly sleeveTubes: TaperTube3D[] = [];
+  private readonly sleeveCuffs: THREE.Mesh[] = [];
+  private readonly sleeveA = new THREE.Vector3();
+  private readonly sleeveB = new THREE.Vector3();
+  private readonly sleeveDir = new THREE.Vector3();
+  private readonly sleeveAxis = new THREE.Vector3(0, 0, 1);
   private active = false;
 
   constructor(
@@ -331,13 +341,12 @@ export class BearCostume3D {
     const hoodieGeo = squashZ(
       new THREE.LatheGeometry(
         [
-          // Cropped tee: hem sits above the belly patch, collar snug under the chin.
-          new THREE.Vector2(0.96, 0.68),
-          new THREE.Vector2(0.94, 0.78),
-          new THREE.Vector2(0.90, 0.90),
-          new THREE.Vector2(0.86, 1.02),
-          new THREE.Vector2(0.80, 1.12),
-          new THREE.Vector2(0.72, 1.20),
+          // Cropped tee that hugs the torso. Sleeves are separate tubes on the arms.
+          new THREE.Vector2(0.86, 0.66),
+          new THREE.Vector2(0.84, 0.78),
+          new THREE.Vector2(0.80, 0.92),
+          new THREE.Vector2(0.76, 1.06),
+          new THREE.Vector2(0.73, 1.16),
         ],
         40,
       ),
@@ -348,26 +357,28 @@ export class BearCostume3D {
     catRoot.add(hoodie);
     this.rootParts.push(hoodie);
 
-    const hem = squashZ(new THREE.TorusGeometry(0.96, 0.04, 8, 28));
+    const hem = squashZ(new THREE.TorusGeometry(0.86, 0.032, 8, 28));
     hem.rotateX(Math.PI / 2);
-    hem.translate(0, 0.68, 0);
+    hem.translate(0, 0.66, 0);
     const hemMesh = new THREE.Mesh(hem, cloth(BEAR_COLORS.hoodieShade, 0.04));
     hemMesh.frustumCulled = false;
     hemMesh.renderOrder = 3;
     catRoot.add(hemMesh);
     this.rootParts.push(hemMesh);
 
-    for (const s of [-1, 1] as const) {
-      // Closed short sleeve, tilted down the hanging arm so it reads as cloth, not a ring.
-      const sleeve = new THREE.CylinderGeometry(0.15, 0.18, 0.34, 16, 1, false);
-      sleeve.rotateZ(s * 0.28);
-      sleeve.translate(s * 0.98, 0.70, 0.42);
-      squashZ(sleeve);
-      const mesh = new THREE.Mesh(sleeve, hoodieMat);
-      mesh.frustumCulled = false;
-      mesh.renderOrder = 3;
-      catRoot.add(mesh);
-      this.rootParts.push(mesh);
+    const sleeveParent = catRoot.parent ?? catRoot;
+    const sleeveCloth = createHeadMaterial(BEAR_COLORS.hoodie, 0.06);
+    const cuffCloth = createHeadMaterial(BEAR_COLORS.hoodieShade, 0);
+    for (const _s of [-1, 1] as const) {
+      // Tube follows the upper-arm bezier, so it wraps the limb instead of sitting as a slab.
+      const tube = new TaperTube3D(10, 14, sleeveCloth, 4);
+      sleeveParent.add(tube.mesh);
+      this.sleeveTubes.push(tube);
+      const cuff = new THREE.Mesh(new THREE.TorusGeometry(0.225, 0.03, 8, 18), cuffCloth);
+      cuff.frustumCulled = false;
+      cuff.renderOrder = 4;
+      sleeveParent.add(cuff);
+      this.sleeveCuffs.push(cuff);
     }
 
     const belly = new THREE.SphereGeometry(1, 24, 16);
@@ -399,23 +410,57 @@ export class BearCostume3D {
     hoodGeo.rotateZ(Math.PI / 2 - hoodSpan / 2);
     const hood = new THREE.Mesh(hoodGeo, hoodMat);
     // Wider than the skull, short enough that the rim sits on the crown instead of floating.
-    hood.scale.set(1.42, 0.70, 0.55);
-    hood.position.set(0, -0.02, -0.05);
+    hood.scale.set(1.58, 0.78, 0.48);
+    hood.position.set(0, 0.04, -0.22);
     hood.renderOrder = 1;
     headMount.add(hood);
     this.headParts.push(hood);
 
     this.muzzle = new THREE.Mesh(new THREE.SphereGeometry(1, 28, 20), muzzleMat);
-    this.muzzle.scale.set(0.44, 0.24, 0.40);
+    this.muzzle.scale.set(0.38, 0.30, 0.30);
     this.muzzle.renderOrder = 6;
     headMount.add(this.muzzle);
     this.headParts.push(this.muzzle);
+    for (const s of [-1, 1] as const) {
+      const cheek = new THREE.Mesh(
+        new THREE.CircleGeometry(0.26, 18),
+        new THREE.MeshBasicMaterial({
+          color: '#f4a8a0',
+          transparent: true,
+          opacity: 0.7,
+          depthWrite: false,
+          polygonOffset: true,
+          polygonOffsetFactor: -3,
+          polygonOffsetUnits: -3,
+        }),
+      );
+      cheek.position.set(s * 0.52, -0.18, 0.9);
+      cheek.renderOrder = 8;
+      this.muzzle.add(cheek);
+    }
 
     this.nose = new THREE.Mesh(new THREE.SphereGeometry(1, 20, 14), noseMat);
-    this.nose.scale.set(0.17, 0.13, 0.12);
+    this.nose.scale.set(0.15, 0.12, 0.11);
     this.nose.renderOrder = 7;
     headMount.add(this.nose);
     this.headParts.push(this.nose);
+
+    const smileSpan = Math.PI * 0.85;
+    const smileGeo = new THREE.TorusGeometry(0.10, 0.014, 6, 16, smileSpan);
+    smileGeo.rotateZ(-Math.PI / 2 - smileSpan / 2);
+    this.smile = new THREE.Mesh(
+      smileGeo,
+      new THREE.MeshBasicMaterial({
+        color: '#5c3a2c',
+        depthTest: true,
+        polygonOffset: true,
+        polygonOffsetFactor: -4,
+        polygonOffsetUnits: -4,
+      }),
+    );
+    this.smile.renderOrder = 9;
+    headMount.add(this.smile);
+    this.headParts.push(this.smile);
 
     const shine = new THREE.Mesh(
       new THREE.SphereGeometry(1, 8, 6),
@@ -461,6 +506,58 @@ export class BearCostume3D {
     this.active = on;
     for (const obj of this.rootParts) obj.visible = on;
     for (const obj of this.headParts) obj.visible = on;
+    for (const tube of this.sleeveTubes) tube.mesh.visible = on;
+    for (const cuff of this.sleeveCuffs) cuff.visible = on;
+  }
+
+  /**
+   * Wrap a short sleeve around the upper arm. Points are the same bezier the limb uses.
+   */
+  placeSleeve(
+    index: number,
+    shoulder: THREE.Vector3,
+    c1: THREE.Vector3,
+    c2: THREE.Vector3,
+    hand: THREE.Vector3,
+  ): void {
+    const tube = this.sleeveTubes[index];
+    const cuff = this.sleeveCuffs[index];
+    if (!tube || !cuff) return;
+    tube.mesh.visible = this.active;
+    cuff.visible = this.active;
+    if (!this.active) return;
+    // Upper arm only: from the shoulder out to a short cuff.
+    const start = 0.02;
+    const span = 0.40;
+    tube.update(
+      (u, out) => this.sampleArm(start + u * span, shoulder, c1, c2, hand, out),
+      (u) => 0.27 - u * 0.05,
+    );
+    this.sampleArm(start + span, shoulder, c1, c2, hand, this.sleeveA);
+    this.sampleArm(start + span - 0.05, shoulder, c1, c2, hand, this.sleeveB);
+    this.sleeveDir.subVectors(this.sleeveA, this.sleeveB);
+    if (this.sleeveDir.lengthSq() < 1e-8) return;
+    this.sleeveDir.normalize();
+    cuff.position.copy(this.sleeveA);
+    cuff.quaternion.setFromUnitVectors(this.sleeveAxis, this.sleeveDir);
+  }
+
+  private sampleArm(
+    u: number,
+    shoulder: THREE.Vector3,
+    c1: THREE.Vector3,
+    c2: THREE.Vector3,
+    hand: THREE.Vector3,
+    out: THREE.Vector3,
+  ): void {
+    const m = 1 - u;
+    const m2 = m * m;
+    const u2 = u * u;
+    out.set(
+      m2 * m * shoulder.x + 3 * m2 * u * c1.x + 3 * m * u2 * c2.x + u2 * u * hand.x,
+      m2 * m * shoulder.y + 3 * m2 * u * c1.y + 3 * m * u2 * c2.y + u2 * u * hand.y,
+      m2 * m * shoulder.z + 3 * m2 * u * c1.z + 3 * m * u2 * c2.z + u2 * u * hand.z,
+    );
   }
 
   /** Seat the muzzle, nose, and eye patches on the current head surface. */
@@ -469,16 +566,17 @@ export class BearCostume3D {
     eyeX: number,
     eyeY: number,
   ): void {
-    const my = eyeY - 0.38;
+    const my = eyeY - 0.32;
     const faceZ = surfaceZ(0, my);
-    this.muzzle.position.set(0, my, faceZ + 0.16);
-    this.nose.position.set(0, my + 0.09, faceZ + 0.50);
+    this.muzzle.position.set(0, my, faceZ + 0.10);
+    this.nose.position.set(0, my + 0.08, faceZ + 0.38);
+    this.smile.position.set(0, my - 0.12, faceZ + 0.36);
     this.patches.forEach((patch, i) => {
       const s = i === 0 ? -1 : 1;
       const x = s * eyeX;
-      const y = eyeY;
-      patch.position.set(x, y, surfaceZ(x, y) + 0.014);
-      patch.scale.set(0.20, 0.175, 1);
+      const y = eyeY + 0.01;
+      patch.position.set(x, y, surfaceZ(x, y) + 0.016);
+      patch.scale.set(0.21, 0.21, 1);
     });
   }
 

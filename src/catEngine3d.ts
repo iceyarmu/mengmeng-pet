@@ -13,6 +13,7 @@ import {
   FurShaderSystem,
   resolveFurPalette3D,
   type FurPalette3D,
+  type FurPart,
   type RenderStyle3D,
 } from './furShader3d';
 import { BearCostume3D, isBearSkin } from './bearCharacter';
@@ -647,6 +648,7 @@ export class KuroCatEngine3D {
   private readonly hindPaws: Array<{ mesh: THREE.Mesh; baseX: number; baseY: number; baseZ: number; side: -1 | 1 }> = [];
   private bearActive = false;
   private bearCostume: BearCostume3D | null = null;
+  private readonly furShells: THREE.Mesh[] = [];
   private earMountZ = -0.015;
   private readonly tailHitMeshes: THREE.Object3D[] = [];
 
@@ -1392,6 +1394,19 @@ export class KuroCatEngine3D {
     this.angerSprite.visible = false;
     this.scene.add(this.angerSprite);
 
+    this.addFurShell(this.bodyMesh, 'CAT_BODY', 0, 0.018);
+    this.addFurShell(this.bodyMesh, 'CAT_BODY', 0, 0.036);
+    this.addFurShell(this.bodyMesh, 'CAT_BODY', 0, 0.056);
+    this.addFurShell(this.bodyMesh, 'CAT_BODY', 0, 0.078);
+    for (const e of this.ears) {
+      this.addFurShell(e.mesh, 'EAR', e.s, 0.012);
+      this.addFurShell(e.mesh, 'EAR', e.s, 0.024);
+      this.addFurShell(e.mesh, 'EAR', e.s, 0.038);
+    }
+    for (const arm of this.arms) {
+      this.addFurShell(arm.limb.fill.mesh, 'ARM', arm.s, 0.016);
+    }
+
     this.bearCostume = new BearCostume3D(
       this.catRoot,
       this.headMount,
@@ -1739,7 +1754,19 @@ export class KuroCatEngine3D {
 
   private buildEarGeometry(shape: CatEarShape): THREE.BufferGeometry {
     let earPts: Array<[number, number]>;
-    switch (shape) {
+    if (this.bearActive) {
+      // Semicircular plush ear. The lathe closes at the crown, but the dome is round, not a cat tip.
+      earPts = [
+        [0.20, -0.01],
+        [0.232, 0.055],
+        [0.236, 0.115],
+        [0.205, 0.17],
+        [0.15, 0.21],
+        [0.08, 0.238],
+        [0.025, 0.252],
+        [0.0, 0.256],
+      ];
+    } else switch (shape) {
       case 'round':
         // Semicircular tiger / panda / bear rounded ear
         earPts = [
@@ -1943,13 +1970,13 @@ export class KuroCatEngine3D {
           [0.90, 0.32],
           [0.84, 0.52],
           [0.78, 0.74],
-          [0.74, 0.96],
-          [0.70, 1.18],
-          [0.74, 1.34],
-          [0.86, 1.50],
-          [0.88, 1.66],
-          [0.76, 1.82],
-          [0.46, 1.93],
+          [0.72, 0.96],
+          [0.66, 1.16],
+          [0.78, 1.34],
+          [0.96, 1.50],
+          [1.02, 1.66],
+          [0.88, 1.84],
+          [0.48, 1.95],
           [0.0, BODY_H],
         ]
       : [
@@ -2054,19 +2081,20 @@ export class KuroCatEngine3D {
     this.earBaseScale = contour.earScale;
     this.earMountZ = -0.015;
     if (this.bearActive) {
-      // Round ears sit on the upper sides of the big head, not as tall cat tips.
-      this.earMountX = 0.40;
-      this.earMountY = 0.30;
-      this.earMountZ = 0.04;
-      this.earBaseTilt = 0.06;
-      this.earBaseScale = 1.55;
+      // Round ears sit on the upper sides of the bigger head, not as tall cat tips.
+      this.earMountX = 0.55;
+      this.earMountY = 0.28;
+      this.earMountZ = 0.02;
+      this.earBaseTilt = 0.02;
+      this.earBaseScale = 1.48;
     }
     for (const e of this.ears) {
       e.mesh.geometry = nextEarGeo;
       e.tilt = this.earBaseTilt;
       e.group.scale.set(this.earBaseScale, this.earBaseScale * 1.04, this.earBaseScale);
-      e.mesh.scale.set(1, 1, this.bearActive ? 0.95 : 0.56);
+      e.mesh.scale.set(1, 1, this.bearActive ? 1.08 : 0.56);
     }
+    this.syncFurShellGeometry();
     oldEarGeo.dispose();
 
     // Re-conform curved eyes, blush, closed arcs, squint slits, nose, mouth, blep, eyebrows & whiskers onto the new face surface
@@ -2074,6 +2102,10 @@ export class KuroCatEngine3D {
     const eAspect = contour.eyeAspect;
     this.eyePatchRx = EYE_MAX_RX * Math.max(1.0, eScale * 1.05);
     this.eyePatchRy = EYE_MAX_RY * Math.max(1.0, eScale * eAspect * 1.05);
+    if (this.bearActive) {
+      this.eyePatchRx = 0.136;
+      this.eyePatchRy = 0.136;
+    }
     const lyEye = 0.105 - contour.eyeOffsetY * 0.085;
     const bScale = contour.blushScale;
 
@@ -2081,16 +2113,23 @@ export class KuroCatEngine3D {
       const lx = e.s * 0.232 * contour.eyeSpacing;
       const ly = lyEye;
       const oldEye = e.mesh.geometry;
-      e.mesh.geometry = this.makeCurvedFacePatchGeo(lx, ly, this.eyePatchRx, this.eyePatchRy, 0.024, 20);
+      e.mesh.geometry = this.makeCurvedFacePatchGeo(
+        lx,
+        ly,
+        this.eyePatchRx,
+        this.eyePatchRy,
+        this.bearActive ? 0.07 : 0.024,
+        20,
+      );
       oldEye.dispose();
 
       const oldBlush = e.blush.geometry;
       e.blush.geometry = this.makeCurvedFacePatchGeo(
-        lx + e.s * (0.06 * hw),
-        ly - 0.155,
-        0.10 * bScale,
-        0.056 * bScale,
-        0.016,
+        this.bearActive ? lx + e.s * 0.18 : lx + e.s * (0.06 * hw),
+        this.bearActive ? ly - 0.02 : ly - 0.155,
+        this.bearActive ? 0.12 : 0.10 * bScale,
+        this.bearActive ? 0.075 : 0.056 * bScale,
+        this.bearActive ? 0.05 : 0.016,
         8,
       );
       oldBlush.dispose();
@@ -2487,6 +2526,33 @@ export class KuroCatEngine3D {
     this.applyBearRig();
   }
 
+  /** Extra see-through coats so the bear's silhouette reads as fuzz, not a bigger clay body. */
+  private addFurShell(source: THREE.Mesh, part: FurPart, side: number, offset: number): void {
+    const mat = this.furSystem.createMaterial(part, side);
+    mat.transparent = true;
+    mat.depthWrite = false;
+    const mesh = new THREE.Mesh(source.geometry, mat);
+    mesh.frustumCulled = false;
+    mesh.renderOrder = Math.max(1, source.renderOrder);
+    mesh.visible = false;
+    mesh.userData.followGeo = source;
+    mesh.onBeforeRender = () => {
+      this.furSystem.uniforms.uShell.value = offset;
+    };
+    mesh.onAfterRender = () => {
+      this.furSystem.uniforms.uShell.value = 0;
+    };
+    source.add(mesh);
+    this.furShells.push(mesh);
+  }
+
+  private syncFurShellGeometry(): void {
+    for (const shell of this.furShells) {
+      const source = shell.userData.followGeo as THREE.Mesh | undefined;
+      if (source) shell.geometry = source.geometry;
+    }
+  }
+
   /** Thick floppy limbs, big feet, hidden tail, and the hoodie/muzzle costume. */
   private applyBearRig(): void {
     const bear = this.bearActive;
@@ -2506,6 +2572,7 @@ export class KuroCatEngine3D {
       for (const child of hp.mesh.children) child.visible = bear;
     }
     this.bearCostume?.setActive(bear);
+    for (const shell of this.furShells) shell.visible = bear;
     if (bear) {
       const eyeX = 0.232 * this.currentContour.eyeSpacing;
       const eyeY = 0.105 - this.currentContour.eyeOffsetY * 0.085;
@@ -4065,7 +4132,7 @@ export class KuroCatEngine3D {
     const shineAmt = pal?.eyeCatchlight ? 1.0 + sparkleBoost * 0.20 : Math.min(1.16, sparkleBoost * 1.25);
 
     for (const e of this.eyes) {
-      e.blush.visible = showBlush;
+      e.blush.visible = showBlush && !this.bearActive;
       e.mesh.visible = showOpenEye;
       e.closedArc.visible = isSleepOrPrivacy || isBlinkClosed;
       e.happyArc.visible = isHappyArc;
@@ -4075,15 +4142,26 @@ export class KuroCatEngine3D {
         const lidClose = Math.max(blinkClose * 0.8, dozeClose * 0.86);
         const eScale = this.currentContour.eyeScale;
         const eAspect = this.currentContour.eyeAspect;
-        const irisRx = 0.156 * eScale * (1 + curious * 0.06 + scruff * 0.09);
-        const irisRy = Math.max(0.018, 0.136 * eScale * eAspect * (1 + curious * 0.09 + scruff * 0.13) * (1 - lidClose));
+        let irisRx = 0.156 * eScale * (1 + curious * 0.06 + scruff * 0.09);
+        let irisRy = Math.max(0.018, 0.136 * eScale * eAspect * (1 + curious * 0.09 + scruff * 0.13) * (1 - lidClose));
+        if (this.bearActive) {
+          const button = 0.136;
+          irisRx = button;
+          irisRy = button;
+          e.mat.polygonOffsetFactor = -8;
+          e.mat.polygonOffsetUnits = -8;
+        }
 
         const boopShrink = 1 - this.boopCrossEye * 0.22;
         const pMul = this.currentContour.pupilScale * eScale;
         const pShape = this.currentContour.pupilShape;
         let pRx: number;
         let pRy: number;
-        if (pShape === 'round') {
+        if (this.bearActive) {
+          const rP = Math.min(irisRx, irisRy) * 0.84;
+          pRx = rP;
+          pRy = rP;
+        } else if (pShape === 'round') {
           const rP = (0.076 + curious * 0.036 + scruff * 0.030 + this.excite * 0.006) * pMul * (1 - cross * 0.24) * boopShrink;
           pRx = clamp(rP, 0.028, irisRx - 0.016);
           pRy = clamp(rP, 0.028, irisRy - 0.008);
@@ -4124,13 +4202,18 @@ export class KuroCatEngine3D {
         const py = clamp(gazeYEff * maxTy, -maxTy, maxTy);
 
         (e.mat.uniforms.uScale.value as THREE.Vector2).set(irisRx / this.eyePatchRx, irisRy / this.eyePatchRy);
-        e.mat.uniforms.uTilt.value =
-          e.s * -((0.06 + 0.06 * (typingActive ? 1 : 0)) * (1 - scruff * 0.8) + this.currentContour.eyeTilt);
+        e.mat.uniforms.uTilt.value = this.bearActive
+          ? 0
+          : e.s * -((0.06 + 0.06 * (typingActive ? 1 : 0)) * (1 - scruff * 0.8) + this.currentContour.eyeTilt);
+        if (this.bearActive) {
+          e.mat.uniforms.uIs3D.value = 0;
+          e.mat.uniforms.uRestSquint.value = 0;
+        }
         (e.mat.uniforms.uPupilCenter.value as THREE.Vector2).set(px / irisRx, py / irisRy);
         (e.mat.uniforms.uPupilRad.value as THREE.Vector2).set(pRx / irisRx, pRy / irisRy);
-        e.mat.uniforms.uCross.value = Math.max(cross, this.tailGlanceAmt * 0.42);
+        e.mat.uniforms.uCross.value = this.bearActive ? cross : Math.max(cross, this.tailGlanceAmt * 0.42);
         e.mat.uniforms.uCurious.value = Math.max(curious, scruff * 0.55);
-        e.mat.uniforms.uShineAmt.value = shineAmt;
+        e.mat.uniforms.uShineAmt.value = this.bearActive ? 1.35 : shineAmt;
       }
     }
 
@@ -4372,7 +4455,7 @@ export class KuroCatEngine3D {
     updatePaw(this.paws.R, false);
 
     const scruffBlend = scruff * peekCalm;
-    for (const arm of this.arms) {
+    for (const [armIndex, arm] of this.arms.entries()) {
       const pawTrack = arm.s < 0 ? this.paws.L : this.paws.R;
       this.attachLocal(arm.shoulderLocal, arm.shoulder);
       arm.hand.copy(pawTrack.pos);
@@ -4449,6 +4532,9 @@ export class KuroCatEngine3D {
         (1 - scruffBlend * 0.65);
       arm.paw.rotation.z =
         peek > 0.01 ? peekEdgeSign * Math.PI * 0.5 * peek : baseRotZ * 0.72 * scruffBlend;
+      if (this.bearActive) {
+        this.bearCostume?.placeSleeve(armIndex, arm.shoulder, arm.c1, arm.c2, arm.hand);
+      }
     }
 
     // 10) Floating Key Bubbles, Anger Mark 💢 & Sleep Zzz FX

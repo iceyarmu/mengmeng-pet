@@ -6501,7 +6501,9 @@ export class KuroCatEngine {
       } else if (s.earInnerColor) {
         ctx.fillStyle = s.earInnerColor;
         ctx.beginPath();
-        if (earShape === 'round') {
+        if (isBearSkin(s)) {
+          ctx.ellipse(sideSign * 0.4, 1.5, 12.2, 13.4, 0, 0, Math.PI * 2);
+        } else if (earShape === 'round') {
           ctx.arc(sideSign * 1, -1, 10.2, Math.PI * 0.95, Math.PI * 2.05);
         } else if (earShape === 'tall') {
           ctx.moveTo(sideSign * 9, 9);
@@ -6723,8 +6725,13 @@ export class KuroCatEngine {
     const eScale = contour.eyeScale;
     const eAspect = contour.eyeAspect;
     const eyeXs = [cx - 23.0 * contour.eyeSpacing, cx + 23.0 * contour.eyeSpacing];
-    const rx = (14.8 * eScale + this.typingHunch * 1.0) * (1 + curious * 0.06 + scruff * 0.09);
-    const ry = (13.4 * eScale * eAspect - this.typingHunch * 0.5) * (1 + curious * 0.09 + scruff * 0.13);
+    let rx = (14.8 * eScale + this.typingHunch * 1.0) * (1 + curious * 0.06 + scruff * 0.09);
+    let ry = (13.4 * eScale * eAspect - this.typingHunch * 0.5) * (1 + curious * 0.09 + scruff * 0.13);
+    if (isBearSkin(s)) {
+      const button = 16.2 * eScale;
+      rx = button;
+      ry = button;
+    }
 
     for (let idx = 0; idx < 2; idx++) {
       const side: -1 | 1 = idx === 0 ? -1 : 1;
@@ -6778,7 +6785,7 @@ export class KuroCatEngine {
 
       const openRy = Math.max(1.2, ry * (1 - closedness));
       const curiousTilt = (idx === 0 ? -0.1 : 0.1) * (0.25 + this.typingHunch * 0.75) * (1 - scruff * 0.8);
-      ctx.rotate(curiousTilt - side * contour.eyeTilt);
+      if (!isBearSkin(s)) ctx.rotate(curiousTilt - side * contour.eyeTilt);
 
       const restSquint = contour.eyeSquint;
       const lidEff = Math.max(cross, this.tailGlanceAmount * 0.45);
@@ -6819,7 +6826,11 @@ export class KuroCatEngine {
         const pShape = contour.pupilShape;
         let pupilRx: number;
         let pupilRy: number;
-        if (pShape === 'round') {
+        if (isBearSkin(s)) {
+          const rP = Math.min(rx, openRy) * 0.82;
+          pupilRx = rP;
+          pupilRy = rP;
+        } else if (pShape === 'round') {
           const rP = (7.4 + curious * 3.4 + scruff * 2.8 + this.typingEnergy * 0.6) * pMul * (1 - cross * 0.24) * boopShrink;
           pupilRx = Math.min(rx - 2.2, rP);
           pupilRy = Math.min(openRy - 1.4, rP);
