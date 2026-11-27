@@ -2308,9 +2308,8 @@ export class KuroCatEngine3D {
   }
 
   /**
-   * Upper-right edge of the viewer's right ear at rest.
-   * A fixed screen corner for the collapsed pill. Not the live pose,
-   * and not lifted for the typing perk.
+   * Fixed screen corner for the collapsed pill. Not the live pose.
+   * The bear's pill sits on the viewer's right shoulder. Other skins keep the ear tip.
    */
   public restBadgeCornerCss(): { right: number; top: number } {
     const h = Math.max(1, this.canvas.clientHeight);
@@ -2336,13 +2335,27 @@ export class KuroCatEngine3D {
       const p = this.tmpV1.set(lx, ly, lz).multiplyScalar(scale).add(this.homePos).project(cam);
       return { x: (p.x * 0.5 + 0.5) * w, y: (1 - p.y) * 0.5 * h };
     };
+    if (this.bearActive) {
+      // Rest-pose sleeve crown. Layout tucks the box 6px down-left onto this corner,
+      // so the badge ends up just above the viewer's right shoulder.
+      let crown: { x: number; y: number } | null = null;
+      for (const s of [-1, 1] as const) {
+        const top = project(s * 0.86, 0.86 + 0.32, 0.32);
+        if (!crown || top.x > crown.x) crown = top;
+      }
+      if (!crown || !Number.isFinite(crown.x)) return { right: w * 0.74, top: h * 0.38 };
+      const tuck = 6;
+      const pillLeft = crown.x - 10;
+      // The sleeve mesh crown sits a little inside the puffy shoulder, so lift clear of the cloth.
+      const pillBottom = crown.y - 16;
+      return { right: pillLeft + tuck, top: pillBottom - tuck };
+    }
     let best: { right: number; top: number; cx: number } | null = null;
     for (const e of this.ears) {
       const geo = e.mesh.geometry;
       if (!geo.boundingBox) geo.computeBoundingBox();
       const maxY = geo.boundingBox?.max.y ?? 0.32;
       const maxX = Math.max(Math.abs(geo.boundingBox?.min.x ?? 0), geo.boundingBox?.max.x ?? 0.12);
-      // Upper-outer edge of the tip. The widest part of the ear sits lower, on the head.
       const tip = project(
         e.s * (this.earMountX + maxX * 0.45 * e.group.scale.x),
         HEAD_CY + this.earMountY + maxY * 0.9 * e.group.scale.y,
