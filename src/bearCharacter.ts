@@ -393,8 +393,8 @@ export class BearCostume3D {
     catRoot.add(bellyMesh);
     this.rootParts.push(bellyMesh);
 
-    const love = new THREE.PlaneGeometry(0.62, 0.26);
-    love.translate(0, 0.86, 0.88);
+    const love = new THREE.PlaneGeometry(1.02, 0.40);
+    love.translate(0, 0.78, 0.92);
     const loveMesh = new THREE.Mesh(
       love,
       createDeformMaterial(BEAR_COLORS.hoodie, 0, bend, headRot, makeLoveTexture()),
@@ -467,11 +467,11 @@ export class BearCostume3D {
     catRoot.add(this.stringPivot);
     this.rootParts.push(this.stringPivot);
     for (const s of [-1, 1] as const) {
-      // Narrow pair from the collar, stopping just above the chest print.
+      // Tight pair under the chin, ending above the chest print.
       const curve = new THREE.CatmullRomCurve3([
-        new THREE.Vector3(s * 0.38, 1.10, 0.70),
-        new THREE.Vector3(s * 0.40, 0.94, 0.90),
-        new THREE.Vector3(s * 0.42, 0.76, 1.04),
+        new THREE.Vector3(s * 0.10, 1.12, 0.62),
+        new THREE.Vector3(s * 0.11, 1.04, 0.82),
+        new THREE.Vector3(s * 0.12, 0.98, 0.98),
       ]);
       const rope = new THREE.Mesh(new THREE.TubeGeometry(curve, 14, 0.016, 6, false), stringMat);
       rope.renderOrder = 6;
@@ -676,7 +676,7 @@ export function paintBearHoodie(
   ctx.arc(hcx + 5, bot, 2.3, 0, Math.PI * 2);
   ctx.fill();
 
-  ctx.font = '800 22px "Segoe UI", sans-serif';
+  ctx.font = '800 30px "Segoe UI", sans-serif';
   ctx.textAlign = 'left';
   ctx.textBaseline = 'middle';
   const letters: Array<[string, string]> = [
@@ -690,7 +690,7 @@ export function paintBearHoodie(
   let x = hcx - wordW * 0.5;
   for (const [ch, col] of letters) {
     ctx.fillStyle = col;
-    ctx.fillText(ch, x, midY + 4);
+    ctx.fillText(ch, x, midY + 8);
     x += ctx.measureText(ch).width + gap;
   }
 }
