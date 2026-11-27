@@ -749,6 +749,24 @@ export function paintBearSleeve(
   ctx.restore();
 }
 
+/** Hood collar behind the head. The head is painted later and covers the middle. */
+function paintBearHood(ctx: CanvasRenderingContext2D, hcx: number, hcy: number): void {
+  ctx.save();
+  ctx.fillStyle = '#257fbf';
+  ctx.beginPath();
+  ctx.ellipse(hcx, hcy + 14, 80, 34, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = '#186398';
+  ctx.lineWidth = 2.2;
+  ctx.stroke();
+  ctx.strokeStyle = '#4aa6e2';
+  ctx.lineWidth = 2.4;
+  ctx.beginPath();
+  ctx.ellipse(hcx, hcy + 20, 64, 24, 0, Math.PI * 0.12, Math.PI * 0.88);
+  ctx.stroke();
+  ctx.restore();
+}
+
 export function paintBearHoodie(
   ctx: CanvasRenderingContext2D,
   hcx: number,
@@ -762,21 +780,60 @@ export function paintBearHoodie(
   const bot = Math.max(top + 48, chestY + 18);
   const midY = (top + bot) * 0.5;
   const hang = (sign: -1 | 1) => ({ x: hcx + sign * 70, y: bot + 10 });
-  paintBearGarment(ctx, hcx, top, bot, leftPaw ?? hang(-1), rightPaw ?? hang(1));
-  const neck = top + 16;
+  paintBearHood(ctx, hcx, hcy);
+  const garment = paintBearGarment(ctx, hcx, top, bot, leftPaw ?? hang(-1), rightPaw ?? hang(1));
+
+  ctx.save();
+  ctx.clip(garment.path);
+  const hemY = garment.cy + garment.ry - 7;
+  ctx.fillStyle = BEAR_COLORS.hoodieShade;
+  ctx.fillRect(hcx - 90, hemY, 180, 3.2);
+  ctx.fillStyle = '#3d9adf';
+  ctx.fillRect(hcx - 90, hemY + 3.2, 180, 1.3);
+  ctx.strokeStyle = '#186398';
+  ctx.lineWidth = 1.8;
+  ctx.beginPath();
+  ctx.moveTo(hcx - 18, hemY - 11);
+  ctx.quadraticCurveTo(hcx - 20, hemY - 2, hcx - 8, hemY);
+  ctx.quadraticCurveTo(hcx, hemY + 5, hcx + 8, hemY);
+  ctx.quadraticCurveTo(hcx + 20, hemY - 2, hcx + 18, hemY - 11);
+  ctx.stroke();
+  for (const sleeve of [garment.left, garment.right]) {
+    ctx.save();
+    ctx.translate(sleeve.bx, sleeve.by);
+    ctx.rotate(Math.atan2(sleeve.uy, sleeve.ux));
+    ctx.fillStyle = BEAR_COLORS.hoodieShade;
+    ctx.fillRect(-13, -16, 9, 32);
+    ctx.fillStyle = '#3d9adf';
+    ctx.fillRect(-8, -16, 1.4, 32);
+    ctx.fillRect(-4, -16, 1.4, 32);
+    ctx.restore();
+  }
+  ctx.restore();
+
+  const neck = top + 20;
+  const cordDrop = 18;
   ctx.strokeStyle = BEAR_COLORS.string;
-  ctx.lineWidth = 2.2;
+  ctx.fillStyle = BEAR_COLORS.string;
+  ctx.lineWidth = 2.6;
   ctx.lineCap = 'round';
   ctx.beginPath();
-  ctx.moveTo(hcx - 3, neck);
-  ctx.lineTo(hcx - 3.4, neck + 8);
-  ctx.moveTo(hcx + 3, neck);
-  ctx.lineTo(hcx + 3.4, neck + 8);
+  for (const s of [-1, 1] as const) {
+    ctx.moveTo(hcx + s * 5.2, neck);
+    ctx.lineTo(hcx + s * 5.8, neck + cordDrop);
+  }
   ctx.stroke();
+  ctx.fillStyle = '#186398';
+  for (const s of [-1, 1] as const) {
+    ctx.beginPath();
+    ctx.arc(hcx + s * 5.2, neck + 2, 2.4, 0, Math.PI * 2);
+    ctx.fill();
+  }
   ctx.fillStyle = BEAR_COLORS.string;
   ctx.beginPath();
-  ctx.arc(hcx - 3.4, neck + 8, 2, 0, Math.PI * 2);
-  ctx.arc(hcx + 3.4, neck + 8, 2, 0, Math.PI * 2);
+  for (const s of [-1, 1] as const) {
+    ctx.arc(hcx + s * 5.8, neck + cordDrop, 2.4, 0, Math.PI * 2);
+  }
   ctx.fill();
 
   ctx.font = '800 44px "Segoe UI", sans-serif';
@@ -793,7 +850,7 @@ export function paintBearHoodie(
   let x = hcx - wordW * 0.5;
   for (const [ch, col] of letters) {
     ctx.fillStyle = col;
-    ctx.fillText(ch, x, midY + 12);
+    ctx.fillText(ch, x, midY + 16);
     x += ctx.measureText(ch).width + gap;
   }
 }
@@ -837,7 +894,13 @@ export function paintBearGarment(
   bot: number,
   leftPaw: { x: number; y: number },
   rightPaw: { x: number; y: number },
-): void {
+): {
+  path: Path2D;
+  left: ReturnType<typeof bearSleeveAim>;
+  right: ReturnType<typeof bearSleeveAim>;
+  cy: number;
+  ry: number;
+} {
   const cy = (top + bot) * 0.5 + 2;
   const rx = 64;
   const ry = Math.max(28, (bot - top) * 0.52);
@@ -856,8 +919,7 @@ export function paintBearGarment(
     );
 
   const steps = 96;
-  ctx.fillStyle = BEAR_COLORS.hoodie;
-  ctx.beginPath();
+  const path = new Path2D();
   for (let i = 0; i <= steps; i++) {
     const ang = (i / steps) * Math.PI * 2;
     const dx = Math.cos(ang);
@@ -871,11 +933,13 @@ export function paintBearGarment(
     }
     const x = hcx + dx * lo;
     const y = cy + dy * lo;
-    if (i === 0) ctx.moveTo(x, y);
-    else ctx.lineTo(x, y);
+    if (i === 0) path.moveTo(x, y);
+    else path.lineTo(x, y);
   }
-  ctx.closePath();
-  ctx.fill();
+  path.closePath();
+  ctx.fillStyle = BEAR_COLORS.hoodie;
+  ctx.fill(path);
+  return { path, left: L, right: R, cy, ry };
 }
 
 export function paintBearPawPads(
