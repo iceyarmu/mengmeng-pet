@@ -245,7 +245,9 @@ function makeLoveTexture(): THREE.CanvasTexture {
     return tex;
   }
   g.clearRect(0, 0, canvas.width, canvas.height);
-  g.font = '800 92px "Segoe UI", "Comic Sans MS", sans-serif';
+  canvas.width = 640;
+  canvas.height = 240;
+  g.font = '800 176px "Segoe UI", "Comic Sans MS", sans-serif';
   g.textBaseline = 'middle';
   const letters: Array<[string, string]> = [
     ['l', '#e23d4a'],
@@ -253,17 +255,14 @@ function makeLoveTexture(): THREE.CanvasTexture {
     ['v', '#3cba4a'],
     ['e', '#2a78d0'],
   ];
-  let x = 36;
+  const gap = 6;
+  const wordW = letters.reduce((w, [ch]) => w + g.measureText(ch).width, 0) + gap * (letters.length - 1);
+  let x = (canvas.width - wordW) * 0.5;
   for (const [ch, col] of letters) {
     g.fillStyle = col;
-    g.fillText(ch, x, 74);
-    x += g.measureText(ch).width + 2;
+    g.fillText(ch, x, 128);
+    x += g.measureText(ch).width + gap;
   }
-  g.fillStyle = '#e23d4a';
-  g.beginPath();
-  g.arc(286, 40, 8, 0, Math.PI * 2);
-  g.arc(298, 40, 8, 0, Math.PI * 2);
-  g.fill();
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.needsUpdate = true;
@@ -394,14 +393,14 @@ export class BearCostume3D {
     catRoot.add(bellyMesh);
     this.rootParts.push(bellyMesh);
 
-    const love = new THREE.PlaneGeometry(0.40, 0.16);
-    love.translate(0, 0.96, 0.80);
+    const love = new THREE.PlaneGeometry(0.62, 0.26);
+    love.translate(0, 0.86, 0.88);
     const loveMesh = new THREE.Mesh(
       love,
       createDeformMaterial(BEAR_COLORS.hoodie, 0, bend, headRot, makeLoveTexture()),
     );
     loveMesh.frustumCulled = false;
-    loveMesh.renderOrder = 5;
+    loveMesh.renderOrder = 7;
     catRoot.add(loveMesh);
     this.rootParts.push(loveMesh);
 
@@ -468,11 +467,11 @@ export class BearCostume3D {
     catRoot.add(this.stringPivot);
     this.rootParts.push(this.stringPivot);
     for (const s of [-1, 1] as const) {
-      // Collar of the cropped hoodie, then down the chest beside the print.
+      // Narrow pair from the collar, stopping just above the chest print.
       const curve = new THREE.CatmullRomCurve3([
-        new THREE.Vector3(s * 0.46, 1.04, 0.78),
-        new THREE.Vector3(s * 0.48, 0.90, 0.94),
-        new THREE.Vector3(s * 0.50, 0.74, 1.06),
+        new THREE.Vector3(s * 0.38, 1.10, 0.70),
+        new THREE.Vector3(s * 0.40, 0.94, 0.90),
+        new THREE.Vector3(s * 0.42, 0.76, 1.04),
       ]);
       const rope = new THREE.Mesh(new THREE.TubeGeometry(curve, 14, 0.016, 6, false), stringMat);
       rope.renderOrder = 6;
@@ -677,7 +676,7 @@ export function paintBearHoodie(
   ctx.arc(hcx + 5, bot, 2.3, 0, Math.PI * 2);
   ctx.fill();
 
-  ctx.font = '800 13px "Segoe UI", sans-serif';
+  ctx.font = '800 22px "Segoe UI", sans-serif';
   ctx.textAlign = 'left';
   ctx.textBaseline = 'middle';
   const letters: Array<[string, string]> = [
@@ -686,11 +685,13 @@ export function paintBearHoodie(
     ['v', '#3cba4a'],
     ['e', '#ff4fa3'],
   ];
-  let x = hcx - 18;
+  const gap = 1;
+  const wordW = letters.reduce((w, [ch]) => w + ctx.measureText(ch).width, 0) + gap * (letters.length - 1);
+  let x = hcx - wordW * 0.5;
   for (const [ch, col] of letters) {
     ctx.fillStyle = col;
-    ctx.fillText(ch, x, midY + 2);
-    x += ctx.measureText(ch).width + 1;
+    ctx.fillText(ch, x, midY + 4);
+    x += ctx.measureText(ch).width + gap;
   }
 }
 
