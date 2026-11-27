@@ -136,13 +136,14 @@ function squashZ(geo: THREE.BufferGeometry): THREE.BufferGeometry {
   return geo;
 }
 
-function plushFragment(withMap: boolean, folds: boolean): string {
+function plushFragment(withMap: boolean, folds: boolean, sleeve = false): string {
   return `
     uniform vec3 uColor;
     uniform float uCurl;
     ${withMap ? 'uniform sampler2D uMap;' : ''}
     varying vec3 vN;
     varying vec3 vPos;
+    ${sleeve ? 'varying float vAlong;' : ''}
     ${withMap ? 'varying vec2 vUv;' : ''}
     void main() {
       vec3 n = normalize(vN);
@@ -159,6 +160,18 @@ function plushFragment(withMap: boolean, folds: boolean): string {
       float t11 = fract(sin(dot(tuftI + vec2(1.0, 1.0), vec2(127.1, 311.7))) * 43758.5453);
       float tuft = mix(mix(t00, t10, tuftF.x), mix(t01, t11, tuftF.x), tuftF.y);
       col *= mix(1.0, 0.94 + 0.10 * tuft, uCurl);
+      ${
+        sleeve
+          ? `
+      float hem = smoothstep(0.75, 1.0, vAlong);
+      float drape = smoothstep(0.20, -0.55, vN.y);
+      float soft = sin(vAlong * 3.14159);
+      col *= mix(1.0, 0.72, drape);
+      col *= 0.95 + 0.07 * soft;
+      col *= mix(1.0, 0.88, hem);
+      `
+          : ''
+      }
       ${
         folds
           ? `
@@ -261,6 +274,62 @@ function createMuzzleMaterial(): THREE.ShaderMaterial {
   });
 }
 
+const SLEEVE_AROUND = 26;
+const SLEEVE_ROWS = 10;
+
+function createSleeveMaterial(color: string): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uColor: { value: new THREE.Color(color) },
+      uCurl: { value: 0.08 },
+    },
+    side: THREE.DoubleSide,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+    polygonOffsetUnits: -1,
+    vertexShader: `
+      attribute float along;
+      varying vec3 vN;
+      varying vec3 vPos;
+      varying float vAlong;
+      void main() {
+        vN = normalize(normalMatrix * normal);
+        vPos = position;
+        vAlong = along;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: plushFragment(false, false, true),
+  });
+}
+
+/** Empty tube. placeSleeve stamps a cloth ring around the arm every frame. */
+function makeClothSleeve(): THREE.BufferGeometry {
+  const around = SLEEVE_AROUND;
+  const rows = SLEEVE_ROWS;
+  const count = (rows + 1) * around;
+  const pos = new Float32Array(count * 3);
+  const along = new Float32Array(count);
+  const idx: number[] = [];
+  for (let row = 0; row <= rows; row++) {
+    for (let i = 0; i < around; i++) along[row * around + i] = row / rows;
+  }
+  for (let row = 0; row < rows; row++) {
+    for (let i = 0; i < around; i++) {
+      const i0 = row * around + i;
+      const i1 = row * around + ((i + 1) % around);
+      const i2 = (row + 1) * around + i;
+      const i3 = (row + 1) * around + ((i + 1) % around);
+      idx.push(i0, i2, i1, i1, i2, i3);
+    }
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  geo.setAttribute('along', new THREE.BufferAttribute(along, 1));
+  geo.setIndex(idx);
+  return geo;
+}
+
 function createHeadMaterial(color: string, curl: number, folds = false): THREE.ShaderMaterial {
   return new THREE.ShaderMaterial({
     uniforms: {
@@ -311,12 +380,10 @@ function makeLoveTexture(): THREE.CanvasTexture {
   return tex;
 }
 
-const sleeveWorldUp = new THREE.Vector3(0, 1, 0);
-const sleeveThin = new THREE.Vector3();
-const sleeveWide = new THREE.Vector3();
-const sleeveBasis = new THREE.Matrix4();
-/** Cylinder radius before the elliptical scale. Arm is about 0.23. */
-const SLEEVE_R = 0.30;
+const sleeveAhead = new THREE.Vector3();
+const sleeveUp = new THREE.Vector3();
+const sleeveSide = new THREE.Vector3();
+const sleeveRadial = new THREE.Vector3();
 
 function addPadCluster(parent: THREE.Mesh, mat: THREE.Material, front: boolean): void {
   const main = new THREE.Mesh(new THREE.SphereGeometry(1, 14, 10), mat);
@@ -361,9 +428,7 @@ export class BearCostume3D {
   private readonly patches: THREE.Mesh[] = [];
   private readonly stringPivot: THREE.Group;
   private readonly sleeveTubes: THREE.Mesh[] = [];
-  private readonly sleeveCuffs: THREE.Mesh[] = [];
   private readonly sleeveA = new THREE.Vector3();
-  private readonly sleeveB = new THREE.Vector3();
   private readonly sleeveDir = new THREE.Vector3();
   private active = false;
 
@@ -378,7 +443,7 @@ export class BearCostume3D {
     const cloth = (color: string, curl = 0.12, folds = false) =>
       createDeformMaterial(color, curl, bend, headRot, undefined, folds);
     const hoodieMat = cloth(BEAR_COLORS.hoodie, 0.04, true);
-    const hoodMat = createHeadMaterial(BEAR_COLORS.hoodie, 0.02, true);
+    const hoodMat = cloth(BEAR_COLORS.hoodie, 0.02, true);
     const muzzleMat = createMuzzleMaterial();
     const noseMat = createHeadMaterial(BEAR_COLORS.nose, 0);
     const patchMat = createHeadMaterial(BEAR_COLORS.eyePatch, 0.12);
@@ -389,12 +454,12 @@ export class BearCostume3D {
     const hoodieGeo = squashZ(
       new THREE.LatheGeometry(
         [
-          // Thin crop, just outside the torso. Neck stays narrow so it is a shirt, not a vest.
-          new THREE.Vector2(0.80, 0.50),
-          new THREE.Vector2(0.84, 0.64),
-          new THREE.Vector2(0.86, 0.78),
-          new THREE.Vector2(0.78, 0.94),
-          new THREE.Vector2(0.64, 1.08),
+          // Cropped hoodie body. Long enough that sleep squash still leaves a torso, not a collar.
+          new THREE.Vector2(0.76, 0.34),
+          new THREE.Vector2(0.86, 0.50),
+          new THREE.Vector2(0.90, 0.68),
+          new THREE.Vector2(0.86, 0.86),
+          new THREE.Vector2(0.70, 1.02),
         ],
         48,
       ),
@@ -406,21 +471,13 @@ export class BearCostume3D {
     this.rootParts.push(hoodie);
 
     const sleeveParent = catRoot.parent ?? catRoot;
-    const sleeveCloth = createHeadMaterial(BEAR_COLORS.hoodie, 0.02, true);
+    const sleeveCloth = createSleeveMaterial(BEAR_COLORS.hoodie);
     for (const _s of [-1, 1] as const) {
-      const tube = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.30, 0.36, 1, 28, 1, false),
-        sleeveCloth,
-      );
+      const tube = new THREE.Mesh(makeClothSleeve(), sleeveCloth);
       tube.frustumCulled = false;
       tube.renderOrder = 4;
       sleeveParent.add(tube);
       this.sleeveTubes.push(tube);
-      const cuff = new THREE.Mesh(new THREE.SphereGeometry(1, 20, 14), sleeveCloth);
-      cuff.frustumCulled = false;
-      cuff.renderOrder = 5;
-      sleeveParent.add(cuff);
-      this.sleeveCuffs.push(cuff);
     }
 
     const belly = new THREE.SphereGeometry(1, 24, 16);
@@ -447,13 +504,13 @@ export class BearCostume3D {
 
     // Hood resting on the neck: open at the chest, higher behind the head. Stays off the face.
     const hoodSpan = Math.PI * 1.72;
-    const hoodGeo = new THREE.TorusGeometry(0.64, 0.048, 10, 36, hoodSpan);
+    const hoodGeo = new THREE.TorusGeometry(0.62, 0.055, 12, 36, hoodSpan);
     hoodGeo.rotateX(Math.PI / 2);
     hoodGeo.rotateY(-hoodSpan * 0.5 + Math.PI / 2);
+    hoodGeo.scale(1.02, 0.42, 0.72);
+    hoodGeo.rotateX(-0.18);
+    hoodGeo.translate(0, 1.16, -0.10);
     const hood = new THREE.Mesh(hoodGeo, hoodMat);
-    hood.scale.set(1.02, 0.46, 0.78);
-    hood.position.set(0, 1.22, -0.16);
-    hood.rotation.x = -0.22;
     hood.renderOrder = 2;
     catRoot.add(hood);
     this.rootParts.push(hood);
@@ -509,14 +566,14 @@ export class BearCostume3D {
     this.rootParts.push(this.stringPivot);
     for (const s of [-1, 1] as const) {
       const curve = new THREE.CatmullRomCurve3([
-        new THREE.Vector3(s * 0.09, 1.08, 0.58),
-        new THREE.Vector3(s * 0.11, 0.94, 0.72),
-        new THREE.Vector3(s * 0.06, 0.80, 0.70),
+        new THREE.Vector3(s * 0.07, 0.96, 0.62),
+        new THREE.Vector3(s * 0.09, 0.78, 0.78),
+        new THREE.Vector3(s * 0.04, 0.60, 0.80),
       ]);
-      const rope = new THREE.Mesh(new THREE.TubeGeometry(curve, 14, 0.016, 6, false), stringMat);
+      const rope = new THREE.Mesh(new THREE.TubeGeometry(curve, 14, 0.014, 6, false), stringMat);
       rope.renderOrder = 6;
       this.stringPivot.add(rope);
-      const aglet = new THREE.Mesh(new THREE.SphereGeometry(0.02, 8, 6), stringMat);
+      const aglet = new THREE.Mesh(new THREE.SphereGeometry(0.016, 8, 6), stringMat);
       aglet.position.copy(curve.getPoint(1));
       this.stringPivot.add(aglet);
     }
@@ -532,7 +589,6 @@ export class BearCostume3D {
     for (const obj of this.rootParts) obj.visible = on;
     for (const obj of this.headParts) obj.visible = on;
     for (const tube of this.sleeveTubes) tube.visible = on;
-    for (const cuff of this.sleeveCuffs) cuff.visible = on;
   }
 
   /**
@@ -546,32 +602,61 @@ export class BearCostume3D {
     hand: THREE.Vector3,
   ): void {
     const tube = this.sleeveTubes[index];
-    const cuff = this.sleeveCuffs[index];
-    if (!tube || !cuff) return;
+    if (!tube) return;
     tube.visible = this.active;
-    cuff.visible = this.active;
     if (!this.active) return;
-    this.sampleArm(0.0, shoulder, c1, c2, hand, this.sleeveA);
-    this.sampleArm(0.26, shoulder, c1, c2, hand, this.sleeveB);
-    this.sleeveDir.subVectors(this.sleeveB, this.sleeveA);
-    const reach = Math.max(0.08, this.sleeveDir.length());
-    this.sleeveDir.multiplyScalar(1 / reach);
-    const bury = 0.08;
-    this.sleeveA.addScaledVector(this.sleeveDir, -bury);
-    const len = reach + bury;
-    sleeveThin.copy(sleeveWorldUp).addScaledVector(this.sleeveDir, -sleeveWorldUp.dot(this.sleeveDir));
-    if (sleeveThin.lengthSq() < 1e-4) {
-      sleeveThin.set(1, 0, 0).addScaledVector(this.sleeveDir, -this.sleeveDir.x);
+    const attr = tube.geometry.getAttribute('position') as THREE.BufferAttribute;
+    const around = SLEEVE_AROUND;
+    const rows = SLEEVE_ROWS;
+    for (let row = 0; row <= rows; row++) {
+      const t = row / rows;
+      const uBase = 0.02 + 0.44 * t;
+      this.sampleArm(uBase, shoulder, c1, c2, hand, this.sleeveA);
+      this.sampleArm(Math.min(0.9, uBase + 0.06), shoulder, c1, c2, hand, sleeveAhead);
+      this.sleeveDir.subVectors(sleeveAhead, this.sleeveA);
+      if (this.sleeveDir.lengthSq() < 1e-8) this.sleeveDir.set(0, -1, 0);
+      else this.sleeveDir.normalize();
+      sleeveUp.set(0, 1, 0).addScaledVector(this.sleeveDir, -this.sleeveDir.y);
+      if (sleeveUp.lengthSq() < 1e-6) {
+        sleeveUp.set(1, 0, 0).addScaledVector(this.sleeveDir, -this.sleeveDir.x);
+      }
+      sleeveUp.normalize();
+      sleeveSide.crossVectors(sleeveUp, this.sleeveDir).normalize();
+      for (let i = 0; i < around; i++) {
+        const a = (i / around) * Math.PI * 2;
+        const ca = Math.cos(a);
+        const sa = Math.sin(a);
+        sleeveRadial.copy(sleeveUp).multiplyScalar(ca).addScaledVector(sleeveSide, sa);
+        // Typing: the underside hangs. Sleep (arm vertical): the outer half hangs, so the
+        // opening is not a level pipe cut.
+        const under = Math.max(0, -sleeveRadial.y);
+        const outer = Math.max(0, sleeveRadial.x * (shoulder.x >= 0 ? 1 : -1));
+        const down = Math.max(under, outer * 0.9);
+        const u = Math.min(0.82, uBase + down * t * 0.28);
+        this.sampleArm(u, shoulder, c1, c2, hand, this.sleeveA);
+        if (t < 0.16) this.sleeveA.addScaledVector(this.sleeveDir, -0.12);
+        const lip = t < 0.68 ? 0 : (t - 0.68) / 0.32;
+        const roll = Math.sin(lip * Math.PI);
+        const flare = 1 + roll * (0.06 + 0.16 * down);
+        const rx = 0.27 * flare;
+        const rz = 0.30 * flare;
+        sleeveRadial
+          .copy(sleeveUp)
+          .multiplyScalar(ca * rx)
+          .addScaledVector(sleeveSide, sa * rz * (1 - 0.08 * t));
+        attr.setXYZ(
+          row * around + i,
+          this.sleeveA.x + sleeveRadial.x,
+          this.sleeveA.y + sleeveRadial.y - down * t * 0.11,
+          this.sleeveA.z + sleeveRadial.z,
+        );
+      }
     }
-    sleeveThin.normalize();
-    sleeveWide.crossVectors(sleeveThin, this.sleeveDir).normalize();
-    sleeveBasis.makeBasis(sleeveThin, this.sleeveDir, sleeveWide);
-    tube.quaternion.setFromRotationMatrix(sleeveBasis);
-    tube.position.copy(this.sleeveA).addScaledVector(this.sleeveDir, len * 0.5);
-    tube.scale.set(0.72, len, 1.0);
-    cuff.quaternion.copy(tube.quaternion);
-    cuff.position.copy(this.sleeveB);
-    cuff.scale.set(0.23, 0.09, 0.32);
+    attr.needsUpdate = true;
+    tube.geometry.computeVertexNormals();
+    tube.position.set(0, 0, 0);
+    tube.quaternion.identity();
+    tube.scale.set(1, 1, 1);
   }
 
   private sampleArm(
@@ -613,10 +698,13 @@ export class BearCostume3D {
     });
   }
 
-  update(t: number): void {
+  update(t: number, pitch = 0): void {
     if (!this.active) return;
-    this.stringPivot.rotation.z = Math.sin(t * 1.6) * 0.035;
-    this.stringPivot.rotation.x = Math.sin(t * 1.1) * 0.02;
+    // Head nod brings the muzzle down onto the chest. Park the cords on the shirt, clear of the nose.
+    const nod = Math.max(0, pitch);
+    this.stringPivot.position.set(0, -nod * 0.7, -nod * 0.4);
+    this.stringPivot.rotation.z = Math.sin(t * 1.6) * 0.02;
+    this.stringPivot.rotation.x = Math.sin(t * 1.1) * 0.015;
   }
 }
 

@@ -1752,15 +1752,15 @@ export class KuroCatEngine3D {
   private buildEarGeometry(shape: CatEarShape): THREE.BufferGeometry {
     let earPts: Array<[number, number]>;
     if (this.bearActive) {
-      // Short thick dome. The tip stays blunt so it cannot read as a cat point.
+      // Round plush dome, a little fuller at the base so the ear is not a plastic cup.
       earPts = [
-        [0.05, -0.04],
-        [0.15, 0.02],
-        [0.185, 0.09],
-        [0.17, 0.16],
-        [0.11, 0.22],
-        [0.045, 0.26],
-        [0.0, 0.275],
+        [0.07, -0.05],
+        [0.175, 0.0],
+        [0.215, 0.08],
+        [0.205, 0.155],
+        [0.145, 0.22],
+        [0.065, 0.275],
+        [0.0, 0.30],
       ];
     } else switch (shape) {
       case 'round':
@@ -2085,7 +2085,7 @@ export class KuroCatEngine3D {
       this.earMountY = 0.50;
       this.earMountZ = 0.06;
       this.earBaseTilt = 0.0;
-      this.earBaseScale = 1.05;
+      this.earBaseScale = 1.1;
     }
     for (const e of this.ears) {
       e.mesh.geometry = nextEarGeo;
@@ -4617,6 +4617,6 @@ export class KuroCatEngine3D {
         fx.sprite.material.opacity = (1 - u) * 0.85;
       }
     }
-    this.bearCostume?.update(t);
+    this.bearCostume?.update(t, this.headRot.pitch);
   }
 }
