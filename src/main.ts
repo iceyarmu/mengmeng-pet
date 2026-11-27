@@ -11,7 +11,7 @@ import {
   type TailKeyMode,
 } from './catEngine';
 import { catAudio } from './audio';
-import { AgentCompanionController, type AgentCompanionEvent } from './agentCompanion';
+import { AgentCompanionController, formatBubbleSummary, type AgentCompanionEvent } from './agentCompanion';
 import { DEFAULT_BUILTIN_CATS, type CatSkinConfig } from './catSkins';
 import {
   getKeyboardLayout,
@@ -64,6 +64,7 @@ interface AppSettings {
   headphoneMode?: HeadphoneMode;
   fpsCap?: number;
   language?: string;
+  statusBubblesCollapsed?: boolean;
 }
 
 type InputEvent =
@@ -167,6 +168,7 @@ let settings: AppSettings = {
   renderMode: '3d',
   collarColor: 'none',
   headphoneMode: 'off',
+  statusBubblesCollapsed: false,
   fpsCap: 0,
   language: 'auto',
 };
@@ -225,6 +227,10 @@ const agentCompanion = new AgentCompanionController({
   onBubbleFrame: (el) => {
     void fitAgentBubbleToWindow(el);
   },
+  onCollapsedChange: (collapsed) => {
+    void applySettingsPatch({ statusBubblesCollapsed: collapsed });
+  },
+  summaryText: (counts, latest) => formatBubbleSummary(t, counts, latest),
 });
 
 function resizePetSurfaces(): void {
@@ -584,6 +590,16 @@ function syncMenuUI(): void {
   };
   setCheck('chk-privacy', settings.privacyPasswordGuard !== false);
   setCheck('chk-bubbles', settings.showKeyBubbles);
+  const bubblesCollapsed = settings.statusBubblesCollapsed === true;
+  const statusBubblesLabel = document.getElementById('status-bubbles-label');
+  if (statusBubblesLabel) {
+    statusBubblesLabel.textContent = t(
+      bubblesCollapsed ? 'menu.status_bubbles_collapsed' : 'menu.status_bubbles_expanded',
+    );
+  }
+  agentCompanion.setCollapseLabel(t('menu.collapse_bubbles'));
+  agentCompanion.setSummaryText((counts, latest) => formatBubbleSummary(t, counts, latest));
+  agentCompanion.setCollapsed(bubblesCollapsed);
   setCheck('chk-lock', settings.clickThroughLocked);
   setCheck('chk-sound', settings.soundEnabled);
   setCheck('chk-typing-sound', Boolean(settings.typingSoundEnabled));
@@ -1906,6 +1922,9 @@ async function bootstrap(): Promise<void> {
         break;
       case 'toggle-bubbles':
         void applySettingsPatch({ showKeyBubbles: !settings.showKeyBubbles });
+        break;
+      case 'toggle-status-bubbles':
+        void applySettingsPatch({ statusBubblesCollapsed: settings.statusBubblesCollapsed !== true });
         break;
       case 'toggle-lock':
         void applySettingsPatch({ clickThroughLocked: !settings.clickThroughLocked });

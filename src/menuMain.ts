@@ -43,6 +43,7 @@ interface AppSettings {
   headphoneMode?: 'auto' | 'on' | 'off';
   fpsCap?: number;
   language?: string;
+  statusBubblesCollapsed?: boolean;
 }
 
 interface UpdateInfo {
@@ -257,6 +258,14 @@ function syncUI(): void {
 
   setToggleSwitch('sw-privacy', settings.privacyPasswordGuard !== false);
   setToggleSwitch('sw-bubbles', settings.showKeyBubbles);
+  const statusBubblesLabel = document.getElementById('status-bubbles-label');
+  if (statusBubblesLabel) {
+    statusBubblesLabel.textContent = t(
+      settings.statusBubblesCollapsed === true
+        ? 'menu.status_bubbles_collapsed'
+        : 'menu.status_bubbles_expanded',
+    );
+  }
   setToggleSwitch('sw-lock', settings.clickThroughLocked);
   setToggleSwitch('sw-sound', settings.soundEnabled);
   setToggleSwitch('sw-typing-sound', Boolean(settings.typingSoundEnabled));
@@ -701,6 +710,9 @@ async function bootstrap(): Promise<void> {
           break;
         case 'toggle-bubbles':
           void applySettingsPatch({ showKeyBubbles: !settings.showKeyBubbles });
+          break;
+        case 'toggle-status-bubbles':
+          void applySettingsPatch({ statusBubblesCollapsed: settings.statusBubblesCollapsed !== true });
           break;
         case 'toggle-lock':
           void applySettingsPatch({ clickThroughLocked: !settings.clickThroughLocked });

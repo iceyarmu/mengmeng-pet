@@ -5,7 +5,8 @@ import {
   type TailKeyMode,
 } from './catEngine';
 import { catAudio } from './audio';
-import { AgentCompanionController, type AgentCompanionEvent } from './agentCompanion';
+import { AgentCompanionController, formatBubbleSummary, type AgentCompanionEvent } from './agentCompanion';
+import { setActiveLocale, t } from './i18n';
 import { applyBubbleHeadroom, layoutStatusBubble } from './agentBubbleLayout';
 import { DEFAULT_BUILTIN_CATS, type CatSkinConfig } from './catSkins';
 import type { KeyboardLayoutId } from './keyboardLayout';
@@ -41,6 +42,8 @@ interface ObsAppSettings {
   collarColor?: CollarColorId;
   headphoneMode?: ObsHeadphoneMode;
   liveChromaColor?: LiveChromaColor;
+  language?: string;
+  statusBubblesCollapsed?: boolean;
 }
 
 type InputEvent =
@@ -81,6 +84,10 @@ const obsAgentCompanion = new AgentCompanionController({
   getTarget: () => (active3d && engine3d ? engine3d : engine),
   is3DTarget: () => Boolean(active3d && engine3d),
   allowSound: () => false,
+  onCollapsedChange: (collapsed) => {
+    void persistStatusBubblesCollapsed(collapsed);
+  },
+  summaryText: (counts, latest) => formatBubbleSummary(t, counts, latest),
   onBubbleFrame: (el) => {
     if (!el) {
       void applyBubbleHeadroom(0, () => {
@@ -388,7 +395,35 @@ function applyState(): void {
   engine.setTailKeyConfig(tailMode, tailIds);
   engine.setRenderScale(overrideScale ?? 1.0);
   engine.setGameActive(gameActive);
+  setActiveLocale(currentSettings.language);
+  obsAgentCompanion.setCollapseLabel(t('menu.collapse_bubbles'));
+  obsAgentCompanion.setSummaryText((counts, latest) => formatBubbleSummary(t, counts, latest));
+  obsAgentCompanion.setCollapsed(currentSettings.statusBubblesCollapsed === true);
   syncObs3D(activeCat, mode, collar, layout, orient, tailMode, tailIds, showBubbles);
+}
+
+async function persistStatusBubblesCollapsed(collapsed: boolean): Promise<void> {
+  if (!isTauriRuntime) return;
+  const seq = ++settingsPatchSeq;
+  await tauriInitPromise;
+  if (!tauriInvokeFn) return;
+  try {
+    let base = fullSettings;
+    if (!base) {
+      base = await tauriInvokeFn<Record<string, unknown>>('get_settings');
+      fullSettings = { ...base };
+    }
+    const updated = await tauriInvokeFn<ObsAppSettings & Record<string, unknown>>('update_settings', {
+      patch: { ...base, statusBubblesCollapsed: collapsed },
+    });
+    if (seq !== settingsPatchSeq) return;
+    if (updated && typeof updated === 'object') {
+      fullSettings = { ...updated };
+      currentSettings = { ...currentSettings, ...updated };
+    }
+  } catch (err) {
+    console.warn('[KuroCat] Failed to persist bubble collapse:', err);
+  }
 }
 
 function handleInput(p: InputEvent): void {

@@ -245,6 +245,9 @@ pub struct AppSettings {
     pub fps_cap: u16,
     #[serde(default = "default_language")]
     pub language: String,
+    /// Status bubbles stacked (false, the default) or folded into one pill.
+    #[serde(default)]
+    pub status_bubbles_collapsed: bool,
 }
 
 impl Default for AppSettings {
@@ -283,6 +286,7 @@ impl Default for AppSettings {
             headphone_mode: default_headphone_mode(),
             fps_cap: default_fps_cap(),
             language: default_language(),
+            status_bubbles_collapsed: false,
         }
     }
 }

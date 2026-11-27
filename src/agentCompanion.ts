@@ -46,6 +46,13 @@ const CODING_VKS: readonly number[] = [
   0x20, 0x0d, 0x08, 0xbc, 0xbe,
 ];
 
+export interface BubbleSummaryCounts {
+  waiting: number;
+  error: number;
+  done: number;
+  running: number;
+}
+
 export interface AgentCompanionOptions {
   /** Column that holds one pill per task. Newest sits at the bottom, nearest the pet. */
   stackEl: HTMLElement | null;
@@ -54,9 +61,24 @@ export interface AgentCompanionOptions {
   allowSound: () => boolean;
   /** Called after the stack changes so the window can keep every bubble on screen. */
   onBubbleFrame?: (el: HTMLElement | null) => void;
+  /** User clicked 收起 or the collapsed pill. Not fired when settings restore the mode. */
+  onCollapsedChange?: (collapsed: boolean) => void;
+  /** Skip pet reactions. Screenshots use this so a pose stays put. */
+  enableReactions?: boolean;
+  summaryText?: (counts: BubbleSummaryCounts, latest: string) => string;
 }
 
 const MAX_VISIBLE_BUBBLES = 4;
+const UNREAD_HOLD_MS = 10 * 60 * 1000;
+
+type PillLevel = 'waiting' | 'error' | 'done' | 'running';
+
+const PILL_ICON: Record<PillLevel, string> = {
+  waiting: '!',
+  error: '⚠',
+  done: '✓',
+  running: '◷',
+};
 
 interface BubbleSlot {
   key: string;
@@ -65,6 +87,8 @@ interface BubbleSlot {
   el: HTMLDivElement;
   ttl: number | null;
   updatedAt: number;
+  rawText: string;
+  normalTtl: number;
 }
 
 function eventTaskId(ev: AgentCompanionEvent): string {
@@ -79,14 +103,36 @@ function slotKey(source: string | undefined, taskId: string): string {
   return `${(source || '').trim()}\u0000${taskId}`;
 }
 
+export function formatBubbleSummary(
+  tr: (key: string, vars?: Record<string, string | number>) => string,
+  counts: BubbleSummaryCounts,
+  latest: string,
+): string {
+  const parts: string[] = [];
+  if (counts.waiting) parts.push(tr('menu.summary_waiting', { n: counts.waiting }));
+  if (counts.error) parts.push(tr('menu.summary_error', { n: counts.error }));
+  if (counts.done) parts.push(tr('menu.summary_done', { n: counts.done }));
+  if (counts.running) parts.push(tr('menu.summary_running', { n: counts.running }));
+  const sep = tr('menu.summary_join');
+  const head = parts.join(sep && sep !== 'menu.summary_join' ? sep : '，');
+  return latest ? `${head}\n${latest}` : head;
+}
+
 export class AgentCompanionController {
   private readonly stackEl: HTMLElement | null;
   private readonly getTarget: () => AgentCompanionTarget | null;
   private readonly is3DTarget: () => boolean;
   private readonly allowSound: () => boolean;
   private readonly onBubbleFrame: ((el: HTMLElement | null) => void) | null;
+  private readonly onCollapsedChange: ((collapsed: boolean) => void) | null;
+  private readonly enableReactions: boolean;
+  private summaryText: ((counts: BubbleSummaryCounts, latest: string) => string) | null;
 
   private readonly slots = new Map<string, BubbleSlot>();
+  private collapsed = false;
+  private collapseLabel = '收起';
+  private bouncePending = false;
+  private tooltipPinned = false;
   private activeStatus: AgentStatusKind = 'idle';
   private privacyPaused = false;
   private autoTyping = false;
@@ -103,6 +149,33 @@ export class AgentCompanionController {
     this.is3DTarget = opts.is3DTarget;
     this.allowSound = opts.allowSound;
     this.onBubbleFrame = opts.onBubbleFrame ?? null;
+    this.onCollapsedChange = opts.onCollapsedChange ?? null;
+    this.enableReactions = opts.enableReactions !== false;
+    this.summaryText = opts.summaryText ?? null;
+  }
+
+  /** Restore the saved mode. Does not notify `onCollapsedChange`. */
+  public setCollapsed(collapsed: boolean): void {
+    if (this.collapsed === collapsed) return;
+    this.applyCollapsed(collapsed);
+  }
+
+  public setCollapseLabel(label: string): void {
+    const next = label.trim() || '收起';
+    if (next === this.collapseLabel) return;
+    this.collapseLabel = next;
+    if (!this.collapsed && this.slots.size > 0) this.paintStack();
+  }
+
+  public setSummaryText(fn: ((counts: BubbleSummaryCounts, latest: string) => string) | null): void {
+    this.summaryText = fn;
+    if (this.collapsed && this.slots.size > 0) this.paintStack();
+  }
+
+  /** Keep the hover tooltip open. Used by screenshot pages. */
+  public pinTooltip(open: boolean): void {
+    this.tooltipPinned = open;
+    if (this.collapsed) this.paintStack();
   }
 
   public setPrivacyMode(active: boolean): void {
@@ -152,22 +225,24 @@ export class AgentCompanionController {
         this.upsertBubble(ev, ev.text || '写代码中…', 'working', ev.autoType !== false, ev.ttlMs ?? 45_000);
         break;
       case 'thinking':
-        target?.triggerCuriousDemo(is3d ? 2.6 : 2600);
+        if (this.enableReactions) target?.triggerCuriousDemo(is3d ? 2.6 : 2600);
         this.upsertBubble(ev, ev.text || '思考中…', 'thinking', Boolean(ev.autoType), ev.ttlMs ?? 35_000);
         break;
       case 'waiting':
-        target?.triggerCuriousDemo(is3d ? 4.2 : 4200);
+        if (this.enableReactions) target?.triggerCuriousDemo(is3d ? 4.2 : 4200);
         this.upsertBubble(ev, ev.text || '等你确认操作', 'waiting', false, ev.ttlMs ?? 90_000);
         if (ev.sound !== false && this.allowSound()) this.playNoticeThrottled('waiting');
         break;
       case 'done':
-        if (target?.triggerHappyDemo) target.triggerHappyDemo(is3d ? 2.8 : 2800);
-        else target?.triggerCuriousDemo(is3d ? 2.2 : 2200);
+        if (this.enableReactions) {
+          if (target?.triggerHappyDemo) target.triggerHappyDemo(is3d ? 2.8 : 2800);
+          else target?.triggerCuriousDemo(is3d ? 2.2 : 2200);
+        }
         this.upsertBubble(ev, ev.text || '任务完成！', 'done', false, ev.ttlMs ?? 6_500);
         if (ev.sound !== false && this.allowSound()) this.playNoticeThrottled('done');
         break;
       case 'error':
-        target?.triggerCrossDemo();
+        if (this.enableReactions) target?.triggerCrossDemo();
         this.upsertBubble(ev, ev.text || '任务出错了', 'error', false, ev.ttlMs ?? 8_500);
         if (ev.sound !== false && this.allowSound()) this.playNoticeThrottled('error');
         break;
@@ -313,7 +388,7 @@ export class AgentCompanionController {
       el.className = 'agent-bubble';
       el.setAttribute('role', 'status');
       stack.appendChild(el);
-      slot = { key, status: 'idle', wantsType: false, el, ttl: null, updatedAt: 0 };
+      slot = { key, status: 'idle', wantsType: false, el, ttl: null, updatedAt: 0, rawText: '', normalTtl: 6500 };
       this.slots.set(key, slot);
     }
     const who = ev.source && ev.source !== 'AI' && ev.source !== 'MCP' ? ev.source.trim() : '';
@@ -338,10 +413,16 @@ export class AgentCompanionController {
     slot.el.title = full;
     slot.el.setAttribute('aria-label', full);
     slot.el.classList.remove('is-clamped');
-    slot.status = tone === 'info' ? 'idle' : tone;
+    const nextStatus: AgentStatusKind = tone === 'info' ? 'idle' : tone;
+    if (this.collapsed && nextStatus === 'waiting' && slot.status !== 'waiting') {
+      this.bouncePending = true;
+    }
+    slot.status = nextStatus;
     slot.wantsType = wantsType;
+    slot.rawText = text;
+    slot.normalTtl = Math.max(1200, Math.min(300_000, ttlMs));
     slot.updatedAt = performance.now();
-    this.armTtl(slot, ttlMs);
+    this.armTtl(slot, slot.normalTtl);
     this.paintStack();
   }
 
@@ -368,6 +449,8 @@ export class AgentCompanionController {
   private armTtl(slot: BubbleSlot, ms: number): void {
     if (slot.ttl !== null) window.clearTimeout(slot.ttl);
     const key = slot.key;
+    const terminal = slot.status === 'done' || slot.status === 'error';
+    const delay = this.collapsed && terminal ? UNREAD_HOLD_MS : Math.max(1200, Math.min(300_000, ms));
     slot.ttl = window.setTimeout(() => {
       const current = this.slots.get(key);
       if (!current) return;
@@ -376,7 +459,26 @@ export class AgentCompanionController {
       this.slots.delete(key);
       this.paintStack();
       this.syncMotion();
-    }, Math.max(1200, Math.min(300_000, ms)));
+    }, delay);
+  }
+
+  private applyCollapsed(collapsed: boolean): void {
+    this.collapsed = collapsed;
+    for (const slot of this.slots.values()) {
+      if (slot.status === 'done' || slot.status === 'error') this.armTtl(slot, slot.normalTtl);
+    }
+    this.paintStack();
+    this.syncMotion();
+  }
+
+  private userSetCollapsed(collapsed: boolean): void {
+    if (this.collapsed === collapsed) return;
+    this.applyCollapsed(collapsed);
+    this.onCollapsedChange?.(collapsed);
+  }
+
+  private prefersReducedMotion(): boolean {
+    return window.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true;
   }
 
   /** Newest update is last in the column, so it sits closest to the pet. */
@@ -384,10 +486,77 @@ export class AgentCompanionController {
     const stack = this.stackEl;
     if (!stack) return;
     const ordered = [...this.slots.values()].sort((a, b) => a.updatedAt - b.updatedAt);
+    const active = ordered.filter((slot) => slot.status !== 'idle');
+    stack.replaceChildren();
+    stack.classList.toggle('is-collapsed', this.collapsed);
+
+    if (this.collapsed) {
+      if (active.length === 0) {
+        stack.classList.add('hidden');
+        this.scheduleFrame(null);
+        return;
+      }
+      const summary = this.buildSummary(active);
+      const tip = document.createElement('div');
+      tip.className = 'agent-status-tip';
+      if (this.tooltipPinned) tip.classList.add('is-open');
+      tip.textContent = summary;
+      const pill = document.createElement('button');
+      pill.type = 'button';
+      pill.className = 'agent-status-pill';
+      const level = this.pillLevel(active);
+      pill.dataset.level = level;
+      const icon = document.createElement('span');
+      icon.className = 'agent-status-icon';
+      icon.textContent = PILL_ICON[level];
+      const count = document.createElement('span');
+      count.className = 'agent-status-count';
+      count.textContent = active.length > 99 ? '99+' : String(active.length);
+      pill.append(icon, count);
+      const spoken = summary.replace(/\n/g, '，');
+      pill.title = spoken;
+      pill.setAttribute('aria-label', spoken);
+      if (this.bouncePending && !this.prefersReducedMotion()) pill.classList.add('is-bouncing');
+      this.bouncePending = false;
+      const openTip = () => {
+        tip.classList.add('is-open');
+        this.scheduleFrame(stack);
+      };
+      const closeTip = () => {
+        if (this.tooltipPinned) return;
+        tip.classList.remove('is-open');
+        this.scheduleFrame(stack);
+      };
+      pill.addEventListener('click', (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        this.userSetCollapsed(false);
+      });
+      pill.addEventListener('mouseenter', openTip);
+      pill.addEventListener('mouseleave', closeTip);
+      pill.addEventListener('focus', openTip);
+      pill.addEventListener('blur', closeTip);
+      stack.append(tip, pill);
+      stack.classList.remove('hidden');
+      this.scheduleFrame(stack);
+      return;
+    }
+
     const hiddenCount = Math.max(0, ordered.length - MAX_VISIBLE_BUBBLES);
     const visible = ordered.slice(hiddenCount);
     const hidden = ordered.slice(0, hiddenCount);
-    stack.replaceChildren();
+    if (ordered.length > 0) {
+      const collapse = document.createElement('button');
+      collapse.type = 'button';
+      collapse.className = 'agent-bubble-collapse';
+      collapse.textContent = this.collapseLabel;
+      collapse.addEventListener('click', (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        this.userSetCollapsed(true);
+      });
+      stack.appendChild(collapse);
+    }
     if (hiddenCount > 0) {
       const more = document.createElement('div');
       more.className = 'agent-bubble-more';
@@ -402,10 +571,40 @@ export class AgentCompanionController {
       stack.appendChild(slot.el);
     });
     stack.classList.toggle('hidden', this.slots.size === 0);
+    this.scheduleFrame(this.slots.size ? stack : null);
+  }
+
+  private scheduleFrame(el: HTMLElement | null): void {
     requestAnimationFrame(() => {
-      for (const slot of visible) this.clampBubble(slot.el);
-      this.onBubbleFrame?.(this.slots.size ? stack : null);
+      if (el) {
+        for (const bubble of el.querySelectorAll<HTMLElement>('.agent-bubble')) this.clampBubble(bubble);
+      }
+      this.onBubbleFrame?.(el);
     });
+  }
+
+  private pillLevel(active: BubbleSlot[]): PillLevel {
+    if (active.some((slot) => slot.status === 'waiting')) return 'waiting';
+    if (active.some((slot) => slot.status === 'error')) return 'error';
+    if (active.some((slot) => slot.status === 'done')) return 'done';
+    return 'running';
+  }
+
+  private buildSummary(active: BubbleSlot[]): string {
+    const counts: BubbleSummaryCounts = {
+      waiting: active.filter((slot) => slot.status === 'waiting').length,
+      error: active.filter((slot) => slot.status === 'error').length,
+      done: active.filter((slot) => slot.status === 'done').length,
+      running: active.filter((slot) => slot.status === 'working' || slot.status === 'thinking').length,
+    };
+    const latest = active[active.length - 1]?.rawText ?? '';
+    if (this.summaryText) return this.summaryText(counts, latest);
+    const parts: string[] = [];
+    if (counts.waiting) parts.push(`${counts.waiting} 个等你确认`);
+    if (counts.error) parts.push(`${counts.error} 个出错`);
+    if (counts.done) parts.push(`${counts.done} 个完成`);
+    if (counts.running) parts.push(`${counts.running} 个运行中`);
+    return latest ? `${parts.join('，')}\n${latest}` : parts.join('，');
   }
 
   private clampBubble(el: HTMLElement): void {
@@ -416,29 +615,22 @@ export class AgentCompanionController {
     el.classList.toggle('is-clamped', el.scrollHeight > line * 5 + pad + border + 1);
   }
 
-  /** Keep the pet typing while any visible task is still working. */
+  /** Typing only while the highest-priority task is still working. */
   private syncMotion(): void {
-    const wantsType = [...this.slots.values()].some((s) => s.wantsType);
-    if (wantsType) this.startAutoTyping();
-    else this.stopAutoTyping();
-    const rank: Record<string, number> = {
-      working: 5,
-      thinking: 4,
-      waiting: 3,
-      error: 2,
-      done: 1,
-      idle: 0,
-    };
-    let best: AgentStatusKind = 'idle';
-    let bestRank = 0;
-    for (const slot of this.slots.values()) {
-      const r = rank[slot.status] ?? 0;
-      if (r > bestRank) {
-        bestRank = r;
-        best = slot.status;
+    const order: AgentStatusKind[] = ['waiting', 'error', 'done', 'working', 'thinking'];
+    let top: AgentStatusKind = 'idle';
+    for (const status of order) {
+      if ([...this.slots.values()].some((slot) => slot.status === status)) {
+        top = status;
+        break;
       }
     }
-    this.activeStatus = best;
+    this.activeStatus = top;
+    const type =
+      top === 'working' &&
+      [...this.slots.values()].some((slot) => slot.status === 'working' && slot.wantsType);
+    if (type) this.startAutoTyping();
+    else this.stopAutoTyping();
   }
 
   public getStatus(): AgentStatusKind {

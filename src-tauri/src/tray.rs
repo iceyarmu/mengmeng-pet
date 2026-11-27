@@ -16,6 +16,7 @@ struct TrayCheckHandles {
     pause_guard: CheckMenuItem<Wry>,
     click_through: CheckMenuItem<Wry>,
     key_bubbles: CheckMenuItem<Wry>,
+    status_bubbles: MenuItem<Wry>,
     privacy_guard: CheckMenuItem<Wry>,
     sound_toggle: CheckMenuItem<Wry>,
     typing_sound_toggle: CheckMenuItem<Wry>,
@@ -47,6 +48,17 @@ fn active_handles() -> &'static Mutex<Option<TrayCheckHandles>> {
     HANDLES.get_or_init(|| Mutex::new(None))
 }
 
+fn status_bubble_label(lang: &str, collapsed: bool) -> String {
+    t(
+        lang,
+        if collapsed {
+            "tray.status_bubbles_collapsed"
+        } else {
+            "tray.status_bubbles_expanded"
+        },
+    )
+}
+
 fn default_tray_tooltip(lang: &str) -> String {
     #[cfg(windows)]
     {
@@ -62,6 +74,7 @@ pub fn sync_checkmarks(s: &AppSettings) {
         if let Some(h) = guard.as_ref() {
             let _ = h.click_through.set_checked(s.click_through_locked);
             let _ = h.key_bubbles.set_checked(s.show_key_bubbles);
+            let _ = h.status_bubbles.set_text(status_bubble_label(&s.language, s.status_bubbles_collapsed));
             let _ = h.privacy_guard.set_checked(s.privacy_password_guard);
             let _ = h.sound_toggle.set_checked(s.sound_enabled);
             let _ = h.typing_sound_toggle.set_checked(s.typing_sound_enabled);
@@ -138,6 +151,13 @@ fn build_tray_menu(
         t(lang, "tray.key_bubbles"),
         true,
         initial.show_key_bubbles,
+        None::<&str>,
+    )?;
+    let status_bubbles = MenuItem::with_id(
+        app,
+        "status_bubbles",
+        status_bubble_label(lang, initial.status_bubbles_collapsed),
+        true,
         None::<&str>,
     )?;
     let privacy_guard = CheckMenuItem::with_id(
@@ -412,7 +432,14 @@ fn build_tray_menu(
         app,
         t(lang, "tray.interact_menu"),
         true,
-        &[&privacy_guard, &key_bubbles, &sound_toggle, &typing_sound_toggle, &always_on_top],
+        &[
+            &privacy_guard,
+            &key_bubbles,
+            &status_bubbles,
+            &sound_toggle,
+            &typing_sound_toggle,
+            &always_on_top,
+        ],
     )?;
 
     let sys_sep = PredefinedMenuItem::separator(app)?;
@@ -534,6 +561,7 @@ fn build_tray_menu(
         pause_guard,
         click_through,
         key_bubbles,
+        status_bubbles,
         privacy_guard,
         sound_toggle,
         typing_sound_toggle,
@@ -743,6 +771,16 @@ pub fn setup_tray(app: &AppHandle, initial: &AppSettings) -> tauri::Result<()> {
                     let updated = {
                         let mut s = state.settings.lock().unwrap();
                         s.show_key_bubbles = !s.show_key_bubbles;
+                        crate::config::save_settings(&s);
+                        s.clone()
+                    };
+                    sync_checkmarks(&updated);
+                    let _ = app.emit("kuro-settings", updated);
+                }
+                "status_bubbles" => {
+                    let updated = {
+                        let mut s = state.settings.lock().unwrap();
+                        s.status_bubbles_collapsed = !s.status_bubbles_collapsed;
                         crate::config::save_settings(&s);
                         s.clone()
                     };

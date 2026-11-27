@@ -20,6 +20,7 @@ import {
 import { keyboardEventToVk } from './webKeyMap';
 import type { CollarColorId, KuroCatEngine3D } from '../../src/catEngine3d';
 import { layoutStatusBubble } from '../../src/agentBubbleLayout';
+import { AgentCompanionController, type AgentCompanionEvent } from '../../src/agentCompanion';
 
 const LOCAL_MIRROR_VERSION = 'v5.1.3';
 const LOCAL_MIRROR_VER_NUM = '5.1.3';
@@ -1292,33 +1293,12 @@ function initPlayground(): void {
     const stack = document.getElementById('agent-bubble-stack');
     const items = readShotBubbles(bootQuery);
     if (!stack || items.length === 0) return;
-    stack.replaceChildren();
-    stack.classList.remove('hidden');
-    items.forEach((item, index) => {
-      const el = document.createElement('div');
-      el.className = 'agent-bubble';
-      el.dataset.tone = item.tone;
-      el.dataset.taskId = item.taskId;
-      const full = item.text.replace(/\s+/g, ' ').trim();
-      el.textContent = full;
-      el.title = full;
-      el.setAttribute('aria-label', full);
-      el.style.opacity = index === items.length - 1 ? '1' : index === items.length - 2 ? '0.9' : '0.78';
-      stack.appendChild(el);
-    });
     const hint = document.getElementById('stage-hint');
     if (hint) hint.style.display = 'none';
     let tries = 0;
+    let laidOut = false;
     const settle = () => {
-      const pills = [...stack.querySelectorAll<HTMLElement>('.agent-bubble')];
-      for (const el of pills) {
-        const style = getComputedStyle(el);
-        const line = parseFloat(style.lineHeight) || 15;
-        const pad = (parseFloat(style.paddingTop) || 0) + (parseFloat(style.paddingBottom) || 0);
-        const border = (parseFloat(style.borderTopWidth) || 0) + (parseFloat(style.borderBottomWidth) || 0);
-        el.classList.remove('is-clamped');
-        if (el.scrollHeight > line * 5 + pad + border + 1) el.classList.add('is-clamped');
-      }
+      if (laidOut) return;
       const use3d = Boolean(active3d && engine3d && canvas3d && !canvas3d.classList.contains('hidden'));
       const canvasEl = use3d ? canvas3d! : canvas;
       const ear = use3d ? engine3d!.earTopCssY() : engine.earTopCssY();
@@ -1326,6 +1306,7 @@ function initPlayground(): void {
         requestAnimationFrame(settle);
         return;
       }
+      laidOut = true;
       const { extra, anchored } = layoutStatusBubble(stack, ear, canvasEl.clientHeight, use3d);
       if (extra > 0) {
         const base = canvasEl.clientHeight;
@@ -1341,11 +1322,17 @@ function initPlayground(): void {
       }
       const bubbleRect = stack.getBoundingClientRect();
       const canvasRect = canvasEl.getBoundingClientRect();
+      const pill = stack.querySelector<HTMLElement>('.agent-status-pill');
       (window as unknown as { __bubbleMetrics?: unknown }).__bubbleMetrics = {
         extra,
         anchored,
         ear: Math.round(ear),
-        count: pills.length,
+        count: stack.querySelectorAll('.agent-bubble, .agent-status-pill').length,
+        collapsed: stack.classList.contains('is-collapsed'),
+        pillText: pill?.textContent || '',
+        pillLevel: pill?.dataset.level || '',
+        tip: stack.querySelector('.agent-status-tip')?.textContent || '',
+        collapse: stack.querySelector('.agent-bubble-collapse')?.textContent || '',
         bubbleTop: Math.round(bubbleRect.top - canvasRect.top),
         bubbleBottom: Math.round(bubbleRect.bottom - canvasRect.top),
         bubbleH: Math.round(bubbleRect.height),
@@ -1353,7 +1340,30 @@ function initPlayground(): void {
         gapToEar: Math.round(canvasRect.top + ear - bubbleRect.bottom),
       };
     };
-    requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(settle)));
+    const shotCompanion = new AgentCompanionController({
+      stackEl: stack,
+      getTarget: () => (active3d && engine3d ? engine3d : engine),
+      is3DTarget: () => Boolean(active3d && engine3d),
+      allowSound: () => false,
+      enableReactions: false,
+      onBubbleFrame: () => settle(),
+    });
+    if (bootQuery.get('collapse') === '1') shotCompanion.setCollapsed(true);
+    if (bootQuery.get('tooltip') === '1') shotCompanion.pinTooltip(true);
+    for (const item of items) {
+      const ev: AgentCompanionEvent = {
+        kind: 'status',
+        status: item.tone,
+        source: 'Codex',
+        taskId: item.taskId,
+        taskLabel: item.taskLabel,
+        text: item.text,
+        autoType: false,
+        sound: false,
+        ttlMs: 600_000,
+      };
+      shotCompanion.handleEvent(ev);
+    }
   };
   if (preferredRenderMode !== '3d') placeShotBubble();
   if (shotStage) {
@@ -1363,7 +1373,7 @@ function initPlayground(): void {
   }
 }
 
-function readShotBubbles(query: URLSearchParams): Array<{ text: string; tone: string; taskId: string }> {
+function readShotBubbles(query: URLSearchParams): Array<{ text: string; tone: string; taskId: string; taskLabel: string }> {
   const raw = query.get('bubbles');
   if (raw) {
     try {
@@ -1372,16 +1382,24 @@ function readShotBubbles(query: URLSearchParams): Array<{ text: string; tone: st
         return parsed.flatMap((item, index) => {
           if (typeof item === 'string') {
             const text = item.trim();
-            return text ? [{ text, tone: 'working', taskId: String(index + 1) }] : [];
+            return text ? [{ text, tone: 'working', taskId: String(index + 1), taskLabel: '' }] : [];
           }
           if (!item || typeof item !== 'object') return [];
-          const rec = item as { text?: string; tone?: string; taskId?: string; task_id?: string };
+          const rec = item as {
+            text?: string;
+            tone?: string;
+            taskId?: string;
+            task_id?: string;
+            taskLabel?: string;
+            task_label?: string;
+          };
           const text = String(rec.text || '').trim();
           if (!text) return [];
           return [{
             text,
             tone: rec.tone || 'working',
             taskId: String(rec.taskId || rec.task_id || index + 1),
+            taskLabel: String(rec.taskLabel || rec.task_label || ''),
           }];
         });
       }
@@ -1391,7 +1409,7 @@ function readShotBubbles(query: URLSearchParams): Array<{ text: string; tone: st
   }
   const one = query.get('bubble');
   if (!one) return [];
-  return [{ text: one, tone: query.get('tone') || 'working', taskId: '' }];
+  return [{ text: one, tone: query.get('tone') || 'working', taskId: '', taskLabel: '' }];
 }
 
 function initMcpCodeTabs(): void {
