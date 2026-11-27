@@ -20,7 +20,7 @@ import {
 import { keyboardEventToVk } from './webKeyMap';
 import type { CollarColorId, KuroCatEngine3D } from '../../src/catEngine3d';
 import { layoutStatusBadge, layoutStatusBubble } from '../../src/agentBubbleLayout';
-import { AgentCompanionController, type AgentCompanionEvent } from '../../src/agentCompanion';
+import { AgentCompanionController, createStatusPill, type AgentCompanionEvent } from '../../src/agentCompanion';
 
 const LOCAL_MIRROR_VERSION = 'v5.1.3';
 const LOCAL_MIRROR_VER_NUM = '5.1.3';
@@ -1404,24 +1404,16 @@ function mountBadgeSheet(): void {
   const sheet = document.createElement('div');
   sheet.id = 'badge-sheet';
   const states = [
-    ['waiting', '!', '3'],
-    ['error', '⚠', '1'],
-    ['done', '✓', '4'],
-    ['running', '◷', '2'],
+    ['waiting', '3'],
+    ['error', '1'],
+    ['done', '4'],
+    ['running', '2'],
   ] as const;
-  for (const [level, glyph, count] of states) {
-    const pill = document.createElement('button');
-    pill.type = 'button';
-    pill.className = 'agent-status-pill';
-    pill.dataset.level = level;
-    const icon = document.createElement('span');
-    icon.className = 'agent-status-icon';
-    icon.textContent = glyph;
-    const num = document.createElement('span');
-    num.className = 'agent-status-count';
-    num.textContent = count;
-    pill.append(icon, num);
-    sheet.appendChild(pill);
+  for (const theme of ['theme-light', 'theme-dark'] as const) {
+    const row = document.createElement('div');
+    row.className = `badge-row ${theme}`;
+    for (const [level, count] of states) row.append(createStatusPill(level, count));
+    sheet.append(row);
   }
   document.body.appendChild(sheet);
   (window as unknown as { __badgeSheet?: boolean }).__badgeSheet = true;

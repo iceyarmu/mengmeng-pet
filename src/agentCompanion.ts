@@ -71,14 +71,61 @@ export interface AgentCompanionOptions {
 const MAX_VISIBLE_BUBBLES = 4;
 const UNREAD_HOLD_MS = 10 * 60 * 1000;
 
-type PillLevel = 'waiting' | 'error' | 'done' | 'running';
+export type PillLevel = 'waiting' | 'error' | 'done' | 'running';
 
-const PILL_ICON: Record<PillLevel, string> = {
-  waiting: '!',
-  error: '⚠',
-  done: '✓',
-  running: '◷',
+const SVG_NS = 'http://www.w3.org/2000/svg';
+
+function svgEl(name: string, attrs: Record<string, string>): SVGElement {
+  const el = document.createElementNS(SVG_NS, name);
+  for (const [key, value] of Object.entries(attrs)) el.setAttribute(key, value);
+  return el;
+}
+
+const ICON_STROKE = {
+  fill: 'none',
+  stroke: 'currentColor',
+  'stroke-width': '1.9',
+  'stroke-linecap': 'round',
+  'stroke-linejoin': 'round',
 };
+
+/** Line icon from the status-pill reference, in a 24 viewBox scaled to the pill in CSS. */
+export function createStatusIcon(level: PillLevel): SVGSVGElement {
+  const svg = svgEl('svg', { viewBox: '0 0 24 24', 'aria-hidden': 'true' }) as SVGSVGElement;
+  svg.classList.add('agent-status-icon');
+  if (level === 'waiting') {
+    svg.append(
+      svgEl('path', { ...ICON_STROKE, d: 'M12 5v8', 'stroke-width': '2.6' }),
+      svgEl('circle', { cx: '12', cy: '18', r: '1.4', fill: 'currentColor', stroke: 'none' }),
+    );
+  } else if (level === 'error') {
+    svg.append(
+      svgEl('path', { ...ICON_STROKE, d: 'M12 3 22 20H2L12 3Z' }),
+      svgEl('path', { ...ICON_STROKE, d: 'M12 9v4.5' }),
+      svgEl('circle', { cx: '12', cy: '16.8', r: '1', fill: 'currentColor', stroke: 'none' }),
+    );
+  } else if (level === 'done') {
+    svg.append(svgEl('path', { ...ICON_STROKE, d: 'm5 12 4.5 4.5L19 7', 'stroke-width': '2.8' }));
+  } else {
+    const hand = svgEl('path', { ...ICON_STROKE, d: 'M12 3v9h9' });
+    hand.classList.add('agent-status-hand');
+    svg.append(svgEl('circle', { ...ICON_STROKE, cx: '12', cy: '12', r: '9' }), hand);
+  }
+  return svg;
+}
+
+/** Flat tinted count badge. The same element the collapsed stack and the preview use. */
+export function createStatusPill(level: PillLevel, count: string): HTMLButtonElement {
+  const pill = document.createElement('button');
+  pill.type = 'button';
+  pill.className = 'agent-status-pill';
+  pill.dataset.level = level;
+  const num = document.createElement('span');
+  num.className = 'agent-status-count';
+  num.textContent = count;
+  pill.append(createStatusIcon(level), num);
+  return pill;
+}
 
 interface BubbleSlot {
   key: string;
@@ -501,18 +548,8 @@ export class AgentCompanionController {
       tip.className = 'agent-status-tip';
       if (this.tooltipPinned) tip.classList.add('is-open');
       tip.textContent = summary;
-      const pill = document.createElement('button');
-      pill.type = 'button';
-      pill.className = 'agent-status-pill';
       const level = this.pillLevel(active);
-      pill.dataset.level = level;
-      const icon = document.createElement('span');
-      icon.className = 'agent-status-icon';
-      icon.textContent = PILL_ICON[level];
-      const count = document.createElement('span');
-      count.className = 'agent-status-count';
-      count.textContent = active.length > 99 ? '99+' : String(active.length);
-      pill.append(icon, count);
+      const pill = createStatusPill(level, active.length > 99 ? '99+' : String(active.length));
       const spoken = summary.replace(/\n/g, '，');
       pill.title = spoken;
       pill.setAttribute('aria-label', spoken);
