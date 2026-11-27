@@ -7,7 +7,7 @@ import {
 import { catAudio } from './audio';
 import { AgentCompanionController, formatBubbleSummary, type AgentCompanionEvent } from './agentCompanion';
 import { setActiveLocale, t } from './i18n';
-import { applyBubbleHeadroom, layoutStatusBubble } from './agentBubbleLayout';
+import { applyBubbleHeadroom, layoutStatusBadge, layoutStatusBubble } from './agentBubbleLayout';
 import { DEFAULT_BUILTIN_CATS, type CatSkinConfig } from './catSkins';
 import type { KeyboardLayoutId } from './keyboardLayout';
 import type { CollarColorId, KuroCatEngine3D } from './catEngine3d';
@@ -89,23 +89,50 @@ const obsAgentCompanion = new AgentCompanionController({
   },
   summaryText: (counts, latest) => formatBubbleSummary(t, counts, latest),
   onBubbleFrame: (el) => {
-    if (!el) {
-      void applyBubbleHeadroom(0, () => {
-        engine.resize();
-        engine3d?.resize();
-      });
-      return;
-    }
-    const use3d = Boolean(active3d && engine3d && !canvas3d.classList.contains('hidden'));
-    const canvasEl = use3d ? canvas3d : canvas;
-    const ear = use3d ? engine3d!.earTopCssY() : engine.earTopCssY();
-    const { extra } = layoutStatusBubble(el, ear, canvasEl.clientHeight, use3d);
-    void applyBubbleHeadroom(extra, () => {
+    layoutObsBubble(el);
+    followObsBadge(el);
+  },
+});
+
+function layoutObsBubble(el: HTMLElement | null): void {
+  if (!el) {
+    void applyBubbleHeadroom(0, () => {
       engine.resize();
       engine3d?.resize();
     });
-  },
-});
+    return;
+  }
+  const use3d = Boolean(active3d && engine3d && !canvas3d.classList.contains('hidden'));
+  const canvasEl = use3d ? canvas3d : canvas;
+  const collapsed = el.classList.contains('is-collapsed');
+  const { extra } = collapsed
+    ? layoutStatusBadge(
+        el,
+        use3d ? engine3d!.badgeCornerCss() : engine.badgeCornerCss(),
+        canvasEl.clientWidth,
+        canvasEl.clientHeight,
+      )
+    : layoutStatusBubble(el, use3d ? engine3d!.earTopCssY() : engine.earTopCssY(), canvasEl.clientHeight, use3d);
+  void applyBubbleHeadroom(extra, () => {
+    engine.resize();
+    engine3d?.resize();
+  });
+}
+
+let obsBadgeFollow = 0;
+
+function followObsBadge(el: HTMLElement | null): void {
+  const token = ++obsBadgeFollow;
+  if (!el || el.classList.contains('hidden') || !el.classList.contains('is-collapsed')) return;
+  const tick = () => {
+    if (token !== obsBadgeFollow) return;
+    const stack = agentBubbleStack;
+    if (!stack || stack.classList.contains('hidden') || !stack.classList.contains('is-collapsed')) return;
+    layoutObsBubble(stack);
+    requestAnimationFrame(tick);
+  };
+  requestAnimationFrame(tick);
+}
 
 // Mute audio inside OBS Browser Source and Live Companion Capture Window so sounds never double-play on stream
 catAudio.setEnabled(false);

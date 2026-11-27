@@ -1311,9 +1311,34 @@ export class KuroCatEngine {
   public earTopCssY(): number {
     const bear = Boolean(this.customSkin && isBearSkin(this.customSkin));
     const logicalY = bear ? this.spinePoint(0.24, 0).y - 86 : this.spinePoint(0, 0).y;
-    const { offsetY, uniformScale } = this.getViewportTransform();
-    const canvasPx = offsetY + logicalY * uniformScale;
-    return canvasPx * (this.canvas.clientHeight / Math.max(1, this.canvas.height));
+    return this.logicalToCss(0, logicalY).y;
+  }
+
+  /** Outer top-right of the right ear, in CSS pixels relative to the canvas. */
+  public badgeCornerCss(): { earRight: number; earTop: number } {
+    const bear = Boolean(this.customSkin && isBearSkin(this.customSkin));
+    const head = this.spinePoint(bear ? 0.24 : 0.2, 0);
+    const tilt = this.headTilt || 0;
+    const ex = bear ? 46 : 38;
+    const ey = bear ? -62 : -34;
+    const radius = bear ? 24 : 18;
+    const cos = Math.cos(tilt);
+    const sin = Math.sin(tilt);
+    const cx = head.x + ex * cos - ey * sin;
+    const cy = head.y + ex * sin + ey * cos;
+    const right = this.logicalToCss(cx + radius, cy);
+    const top = this.logicalToCss(cx, cy - radius);
+    return { earRight: right.x, earTop: top.y };
+  }
+
+  private logicalToCss(x: number, y: number): { x: number; y: number } {
+    const { offsetX, offsetY, uniformScale } = this.getViewportTransform();
+    const sx = this.canvas.clientWidth / Math.max(1, this.canvas.width);
+    const sy = this.canvas.clientHeight / Math.max(1, this.canvas.height);
+    return {
+      x: (offsetX + x * uniformScale) * sx,
+      y: (offsetY + y * uniformScale) * sy,
+    };
   }
 
   public resize(): void {

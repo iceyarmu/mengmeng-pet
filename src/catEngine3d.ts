@@ -2324,6 +2324,42 @@ export class KuroCatEngine3D {
     return top;
   }
 
+  /** Viewer's right ear: outer edge and top, in CSS pixels relative to the canvas. */
+  public badgeCornerCss(): { earRight: number; earTop: number } {
+    const h = Math.max(1, this.canvas.clientHeight);
+    const w = Math.max(1, this.canvas.clientWidth);
+    this.camera.updateMatrixWorld();
+    let best: { right: number; top: number; cx: number } | null = null;
+    for (const e of this.ears) {
+      const geo = e.mesh.geometry;
+      if (!geo.boundingBox) geo.computeBoundingBox();
+      const box = geo.boundingBox;
+      if (!box) continue;
+      e.mesh.updateWorldMatrix(true, false);
+      let minY = h;
+      let maxX = 0;
+      let sumX = 0;
+      let n = 0;
+      for (const x of [box.min.x, box.max.x]) {
+        for (const y of [box.min.y, box.max.y]) {
+          for (const z of [box.min.z, box.max.z]) {
+            const p = this.tmpV1.set(x, y, z).applyMatrix4(e.mesh.matrixWorld).project(this.camera);
+            const sx = (p.x * 0.5 + 0.5) * w;
+            const sy = (1 - p.y) * 0.5 * h;
+            if (sx > maxX) maxX = sx;
+            if (sy < minY) minY = sy;
+            sumX += sx;
+            n += 1;
+          }
+        }
+      }
+      const cx = n ? sumX / n : 0;
+      if (!best || cx > best.cx) best = { right: maxX, top: minY, cx };
+    }
+    if (!best) return { earRight: w * 0.62, earTop: h * 0.08 };
+    return { earRight: best.right, earTop: best.top };
+  }
+
   public start(): void {
     if (this.disposed || this.rafId !== null || this.idleTimer !== null) return;
     this.lastFrameMs = performance.now();

@@ -2,7 +2,7 @@ import './style.css';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { currentMonitor, getCurrentWindow } from '@tauri-apps/api/window';
-import { applyBubbleHeadroom, layoutStatusBubble } from './agentBubbleLayout';
+import { applyBubbleHeadroom, layoutStatusBadge, layoutStatusBubble } from './agentBubbleLayout';
 import {
   DEFAULT_TAIL_KEY_IDS,
   KuroCatEngine,
@@ -226,6 +226,7 @@ const agentCompanion = new AgentCompanionController({
   allowSound: () => settings.soundEnabled !== false,
   onBubbleFrame: (el) => {
     void fitAgentBubbleToWindow(el);
+    followCollapsedBadge(el);
   },
   onCollapsedChange: (collapsed) => {
     void applySettingsPatch({ statusBubblesCollapsed: collapsed });
@@ -238,6 +239,22 @@ function resizePetSurfaces(): void {
   engine3d?.resize();
 }
 
+let badgeFollowToken = 0;
+
+/** Keep a collapsed badge on the ear while the pet sways. One loop at a time. */
+function followCollapsedBadge(el: HTMLElement | null): void {
+  const token = ++badgeFollowToken;
+  if (!el || el.classList.contains('hidden') || !el.classList.contains('is-collapsed')) return;
+  const tick = () => {
+    if (token !== badgeFollowToken) return;
+    const stack = agentBubbleStack;
+    if (!stack || stack.classList.contains('hidden') || !stack.classList.contains('is-collapsed')) return;
+    void fitAgentBubbleToWindow(stack);
+    requestAnimationFrame(tick);
+  };
+  requestAnimationFrame(tick);
+}
+
 /** Keep a wrapped status bubble above the ears and inside the pet window. */
 async function fitAgentBubbleToWindow(el: HTMLElement | null): Promise<void> {
   if (!el) {
@@ -246,9 +263,16 @@ async function fitAgentBubbleToWindow(el: HTMLElement | null): Promise<void> {
   }
   const use3d = Boolean(active3d && engine3d && !canvas3d.classList.contains('hidden'));
   const canvasEl = use3d ? canvas3d : canvas;
-  const ear = use3d ? engine3d!.earTopCssY() : engine.earTopCssY();
-  const { extra } = layoutStatusBubble(el, ear, canvasEl.clientHeight, use3d);
-  if ('__TAURI_INTERNALS__' in window) {
+  const collapsed = el.classList.contains('is-collapsed');
+  const { extra } = collapsed
+    ? layoutStatusBadge(
+        el,
+        use3d ? engine3d!.badgeCornerCss() : engine.badgeCornerCss(),
+        canvasEl.clientWidth,
+        canvasEl.clientHeight,
+      )
+    : layoutStatusBubble(el, use3d ? engine3d!.earTopCssY() : engine.earTopCssY(), canvasEl.clientHeight, use3d);
+  if (!collapsed && '__TAURI_INTERNALS__' in window) {
     try {
       const win = getCurrentWindow();
       const factor = (await win.scaleFactor()) || 1;

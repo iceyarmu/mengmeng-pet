@@ -19,7 +19,7 @@ import {
 } from './i18n';
 import { keyboardEventToVk } from './webKeyMap';
 import type { CollarColorId, KuroCatEngine3D } from '../../src/catEngine3d';
-import { layoutStatusBubble } from '../../src/agentBubbleLayout';
+import { layoutStatusBadge, layoutStatusBubble } from '../../src/agentBubbleLayout';
 import { AgentCompanionController, type AgentCompanionEvent } from '../../src/agentCompanion';
 
 const LOCAL_MIRROR_VERSION = 'v5.1.3';
@@ -465,6 +465,7 @@ function initPlayground(): void {
     const bootMode = bootQuery.get('mode');
     if (bootMode === '2d' || bootMode === '3d') preferredRenderMode = bootMode;
   }
+  if (bootQuery.get('sheet') === 'badges') mountBadgeSheet();
   const shotStage = bootQuery.get('stage') === 'shot';
   const petFrame = bootQuery.get('frame') === 'pet';
   if (shotStage) {
@@ -1296,29 +1297,46 @@ function initPlayground(): void {
     const hint = document.getElementById('stage-hint');
     if (hint) hint.style.display = 'none';
     let tries = 0;
-    let laidOut = false;
+    let followGen = 0;
+    let grownExtra = -1;
+    let followQueued = false;
     const settle = () => {
-      if (laidOut) return;
+      const mine = followGen;
       const use3d = Boolean(active3d && engine3d && canvas3d && !canvas3d.classList.contains('hidden'));
       const canvasEl = use3d ? canvas3d! : canvas;
       const ear = use3d ? engine3d!.earTopCssY() : engine.earTopCssY();
-      if (use3d && tries++ < 30 && (ear < 8 || ear > canvasEl.clientHeight * 0.45)) {
-        requestAnimationFrame(settle);
+      const corner = use3d ? engine3d!.badgeCornerCss() : engine.badgeCornerCss();
+      const collapsed = stack.classList.contains('is-collapsed');
+      const cornerReady = corner.earRight > canvasEl.clientWidth * 0.2 && corner.earRight < canvasEl.clientWidth * 0.92;
+      const again = () => {
+        if (followQueued || mine !== followGen) return;
+        followQueued = true;
+        requestAnimationFrame(() => {
+          followQueued = false;
+          if (mine === followGen) settle();
+        });
+      };
+      if (use3d && tries++ < 30 && (ear < 8 || ear > canvasEl.clientHeight * 0.45 || (collapsed && !cornerReady))) {
+        again();
         return;
       }
-      laidOut = true;
-      const { extra, anchored } = layoutStatusBubble(stack, ear, canvasEl.clientHeight, use3d);
-      if (extra > 0) {
-        const base = canvasEl.clientHeight;
-        viewport.style.height = `${base + extra}px`;
-        canvasEl.style.position = 'absolute';
-        canvasEl.style.left = '0';
-        canvasEl.style.width = '100%';
-        canvasEl.style.top = 'auto';
-        canvasEl.style.bottom = '0';
-        canvasEl.style.height = `${base}px`;
-        if (use3d) engine3d!.resize();
-        else engine.resize();
+      const { extra, anchored } = collapsed
+        ? layoutStatusBadge(stack, corner, canvasEl.clientWidth, canvasEl.clientHeight)
+        : layoutStatusBubble(stack, ear, canvasEl.clientHeight, use3d);
+      if (extra !== grownExtra) {
+        grownExtra = extra;
+        if (extra > 0) {
+          const base = canvasEl.clientHeight;
+          viewport.style.height = `${base + extra}px`;
+          canvasEl.style.position = 'absolute';
+          canvasEl.style.left = '0';
+          canvasEl.style.width = '100%';
+          canvasEl.style.top = 'auto';
+          canvasEl.style.bottom = '0';
+          canvasEl.style.height = `${base}px`;
+          if (use3d) engine3d!.resize();
+          else engine.resize();
+        }
       }
       const bubbleRect = stack.getBoundingClientRect();
       const canvasRect = canvasEl.getBoundingClientRect();
@@ -1338,7 +1356,13 @@ function initPlayground(): void {
         bubbleH: Math.round(bubbleRect.height),
         bubbleW: Math.round(bubbleRect.width),
         gapToEar: Math.round(canvasRect.top + ear - bubbleRect.bottom),
+        earRight: Math.round(corner.earRight),
+        earCornerTop: Math.round(corner.earTop),
+        pillLeft: pill ? Math.round(pill.getBoundingClientRect().left - canvasRect.left) : 0,
+        pillTop: pill ? Math.round(pill.getBoundingClientRect().top - canvasRect.top) : 0,
+        gapX: pill ? Math.round(pill.getBoundingClientRect().left - canvasRect.left - corner.earRight) : 0,
       };
+      if (collapsed) again();
     };
     const shotCompanion = new AgentCompanionController({
       stackEl: stack,
@@ -1346,7 +1370,10 @@ function initPlayground(): void {
       is3DTarget: () => Boolean(active3d && engine3d),
       allowSound: () => false,
       enableReactions: false,
-      onBubbleFrame: () => settle(),
+      onBubbleFrame: () => {
+        followGen += 1;
+        settle();
+      },
     });
     if (bootQuery.get('collapse') === '1') shotCompanion.setCollapsed(true);
     if (bootQuery.get('tooltip') === '1') shotCompanion.pinTooltip(true);
@@ -1371,6 +1398,33 @@ function initPlayground(): void {
     engine.resize();
     engine3d?.resize();
   }
+}
+
+function mountBadgeSheet(): void {
+  const sheet = document.createElement('div');
+  sheet.id = 'badge-sheet';
+  const states = [
+    ['waiting', '!', '3'],
+    ['error', '⚠', '1'],
+    ['done', '✓', '4'],
+    ['running', '◷', '2'],
+  ] as const;
+  for (const [level, glyph, count] of states) {
+    const pill = document.createElement('button');
+    pill.type = 'button';
+    pill.className = 'agent-status-pill';
+    pill.dataset.level = level;
+    const icon = document.createElement('span');
+    icon.className = 'agent-status-icon';
+    icon.textContent = glyph;
+    const num = document.createElement('span');
+    num.className = 'agent-status-count';
+    num.textContent = count;
+    pill.append(icon, num);
+    sheet.appendChild(pill);
+  }
+  document.body.appendChild(sheet);
+  (window as unknown as { __badgeSheet?: boolean }).__badgeSheet = true;
 }
 
 function readShotBubbles(query: URLSearchParams): Array<{ text: string; tone: string; taskId: string; taskLabel: string }> {
