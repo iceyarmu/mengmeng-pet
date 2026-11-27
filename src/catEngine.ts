@@ -1336,8 +1336,8 @@ export class KuroCatEngine {
   }
 
   /**
-   * Right-ear reach for the collapsed pill. Rest pose, plus the upward
-   * travel of a head tilt, so a fixed pill stays clear while typing.
+   * Upper-right edge of the right ear at rest, for the collapsed pill.
+   * No typing-lift pad: the pill stays put and may graze the ear when it rises.
    */
   public restBadgeCornerCss(): { right: number; top: number } {
     const bear = Boolean(this.customSkin && isBearSkin(this.customSkin));
@@ -1346,14 +1346,10 @@ export class KuroCatEngine {
     const ex = bear ? 46 : 38;
     const ey = bear ? -62 : -34;
     const radius = bear ? 24 : 18;
-    const tipX = headX + ex + radius;
-    const tipY = headY + ey - radius;
-    // A tilt of ~0.28 rad lifts this ear about 10px. Cat ears also twitch.
-    const lift = bear ? 12 : 14;
-    return {
-      right: this.logicalToCss(tipX, tipY).x,
-      top: this.logicalToCss(tipX, tipY - lift).y,
-    };
+    // On the round silhouette, not the empty corner of the ear's bounding box.
+    const edge = 0.7;
+    const tip = this.logicalToCss(headX + ex + radius * edge, headY + ey - radius * edge);
+    return { right: tip.x, top: tip.y };
   }
 
   private liveEarTopLogicalY(): number {

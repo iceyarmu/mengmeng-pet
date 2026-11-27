@@ -2308,8 +2308,9 @@ export class KuroCatEngine3D {
   }
 
   /**
-   * Viewer's right ear at rest, padded by the ear-perk lift.
-   * A fixed screen corner for the collapsed pill. Not the live pose.
+   * Upper-right edge of the viewer's right ear at rest.
+   * A fixed screen corner for the collapsed pill. Not the live pose,
+   * and not lifted for the typing perk.
    */
   public restBadgeCornerCss(): { right: number; top: number } {
     const h = Math.max(1, this.canvas.clientHeight);
@@ -2341,17 +2342,13 @@ export class KuroCatEngine3D {
       if (!geo.boundingBox) geo.computeBoundingBox();
       const maxY = geo.boundingBox?.max.y ?? 0.32;
       const maxX = Math.max(Math.abs(geo.boundingBox?.min.x ?? 0), geo.boundingBox?.max.x ?? 0.12);
-      const baseY = HEAD_CY + this.earMountY + maxY * e.group.scale.y;
-      const tip = project(e.s * this.earMountX, baseY, this.earMountZ);
-      const raised = project(e.s * this.earMountX, baseY + maxY * e.group.scale.y * 0.22, this.earMountZ);
-      const side = project(
-        e.s * (this.earMountX + maxX * e.group.scale.x),
-        baseY,
+      // Upper-outer edge of the tip. The widest part of the ear sits lower, on the head.
+      const tip = project(
+        e.s * (this.earMountX + maxX * 0.45 * e.group.scale.x),
+        HEAD_CY + this.earMountY + maxY * 0.9 * e.group.scale.y,
         this.earMountZ,
       );
-      const top = Math.min(tip.y, raised.y);
-      const right = Math.max(tip.x, side.x);
-      if (!best || right > best.cx) best = { right, top, cx: right };
+      if (!best || tip.x > best.cx) best = { right: tip.x, top: tip.y, cx: tip.x };
     }
     if (!best || !Number.isFinite(best.top)) return { right: w * 0.68, top: h * 0.18 };
     return { right: best.right, top: best.top };

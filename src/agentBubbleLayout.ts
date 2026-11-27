@@ -10,15 +10,19 @@ export interface BubbleLayout {
   extra: number;
 }
 
-/** Gap between the collapsed pill and the ear's reach. */
-export const BADGE_GAP = 8;
 /** Keep the pill this far inside the stage edge. */
 export const BADGE_INSET = 8;
+/**
+ * How far the pill's box overlaps the ear tip.
+ * The badge is a capsule, so its visible corner sits inside the box.
+ * This tuck puts that curve on the rest-pose tip.
+ */
+const BADGE_TUCK = 6;
 
 export interface RestEarCorner {
-  /** CSS x of the right ear's outer reach, canvas-relative. Rest pose plus sway. */
+  /** CSS x of the rest-pose right ear's upper-right edge, canvas-relative. */
   right: number;
-  /** CSS y of the right ear's highest reach, canvas-relative. Rest pose plus lift. */
+  /** CSS y of that same edge, canvas-relative. Not the live bob. */
   top: number;
 }
 
@@ -68,9 +72,10 @@ export function layoutStatusBubble(
 }
 
 /**
- * Pin the collapsed badge just above the right ear.
- * `corner` is the ear's reach in the rest pose, already padded for typing
- * sway and ear lift. It is not a live sample, so the pill does not follow the bob.
+ * Pin the collapsed badge on the rest-pose right ear.
+ * The pill's lower-left corner sits on `corner` (the tip's upper-right edge).
+ * `corner` is not a live sample, so the pill does not follow the bob.
+ * A typing lift may slide the ear under that corner; the face stays clear.
  */
 export function layoutStatusBadge(
   el: HTMLElement,
@@ -93,9 +98,9 @@ export function layoutStatusBadge(
 
   const earRight = Number.isFinite(corner.right) ? corner.right : width * 0.62;
   const earTop = Number.isFinite(corner.top) ? corner.top : height * 0.2;
-  // Just past the ear's outer top corner. The reach pad already clears the bob.
-  let pillLeft = Math.round(earRight + BADGE_GAP);
-  let pillTop = Math.round(earTop - BADGE_GAP - pillH);
+  // Box corner overlaps the tip so the rounded corner sits on the ear.
+  let pillLeft = Math.round(earRight - BADGE_TUCK);
+  let pillTop = Math.round(earTop + BADGE_TUCK - pillH);
   const maxLeft = width - BADGE_INSET - pillW;
   if (pillLeft > maxLeft) pillLeft = maxLeft;
   if (pillLeft < BADGE_INSET) pillLeft = BADGE_INSET;
