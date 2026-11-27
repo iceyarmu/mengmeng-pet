@@ -23,6 +23,7 @@ import {
   paintBearSleeve,
 } from './bearCharacter';
 import { bearGazePose } from './bearGaze';
+import { bearHitZone } from './bearHit';
 import { DaFeiYuRenderer, type DaFeiYuLayout } from './dafeiyuRenderer';
 
 export const LOGICAL_W = 420;
@@ -719,6 +720,17 @@ export class KuroCatEngine {
           return 'head';
         }
       }
+      return null;
+    }
+    if (this.customSkin && isBearSkin(this.customSkin)) {
+      const breath = Math.sin(this.breathPhase) * (1.0 + this.sleepAmount * 0.65);
+      const head = this.spinePoint(0.24, breath);
+      const bearZone = bearHitZone(lx, ly, head.x, head.y, this.headTilt);
+      if (bearZone) return bearZone;
+      const torso = this.spinePoint(0.72, breath);
+      const dx = (lx - torso.x) / 68;
+      const dy = (ly - torso.y) / 56;
+      if (dx * dx + dy * dy <= 1) return 'body';
       return null;
     }
     const z = this.getCatHitZonesLogical();
@@ -2451,7 +2463,10 @@ export class KuroCatEngine {
           // Only unlock petting energy & purring after intentional back-and-forth / circular strokes (Fixes #13)
           if (this.petStrokeCount >= REQUIRED_STROKES) {
             const zone = this.hitTestCatZoneLogical(px, py);
-            if (zone === 'chin') {
+            const bear = Boolean(this.customSkin && isBearSkin(this.customSkin));
+            // The teddy's whole head, ears included, uses the cat's chin-rub reaction:
+            // same stroke thresholds, and the same rising hearts.
+            if (zone === 'chin' || (bear && (zone === 'head' || zone === 'nose'))) {
               this.chinScratchEnergy = Math.min(1.4, this.chinScratchEnergy + dist * 0.018);
               this.nextHeartAt = Math.min(this.nextHeartAt, now + 180);
             } else {
@@ -2734,10 +2749,11 @@ export class KuroCatEngine {
       this.nextHeartAt = now + 440 + Math.random() * 240;
       const headPt = this.spinePoint(0.24, 0);
       const side = Math.random() < 0.5 ? -1 : 1;
+      const bearHearts = Boolean(this.customSkin && isBearSkin(this.customSkin));
       this.fxParticles.push({
         kind: 'heart',
-        x: headPt.x + side * (36 + Math.random() * 14),
-        y: headPt.y + 4 + Math.random() * 10,
+        x: headPt.x + side * ((bearHearts ? 30 : 36) + Math.random() * (bearHearts ? 10 : 14)),
+        y: headPt.y + (bearHearts ? -46 : 4) + Math.random() * 10,
         vx: side * 8,
         vy: -32 - Math.random() * 12,
         size: 12 + Math.random() * 3,
@@ -3874,7 +3890,10 @@ export class KuroCatEngine {
   }
 
   private drawTail(ctx: CanvasRenderingContext2D): void {
-    if (this.customSkin && isBearSkin(this.customSkin)) return;
+    if (this.customSkin && isBearSkin(this.customSkin)) {
+      this.liveTailCurvePts = [];
+      return;
+    }
     // Exact ORIG 0.3s resting tail S-hook, smoothly morphing into:
     //  1) playful arched swan-neck pat onto near-tail keys (catTail.reach),
     //  2) grumpy 3-beat rhythmic desk-thump (crossAmount),
@@ -6901,6 +6920,16 @@ export class KuroCatEngine {
     ctx.restore();
   }
 
+  private drawBearShutEye(ctx: CanvasRenderingContext2D): void {
+    ctx.strokeStyle = '#1a140f';
+    ctx.lineWidth = 2.7;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(-11, 0.8);
+    ctx.quadraticCurveTo(0, 6.6, 11, 0.8);
+    ctx.stroke();
+  }
+
   private drawCustomEyes(ctx: CanvasRenderingContext2D, s: ResolvedSkin, cx: number, eyeY: number): void {
     const nowEye = performance.now();
     const slowBlinkVal =
@@ -6964,6 +6993,11 @@ export class KuroCatEngine {
       }
 
       if (yawnClose > 0.48 || stretchClose > 0.52 || (this.chinAmount > 0.36 && blinkVal < 0.3)) {
+        if (isBearSkin(s)) {
+          this.drawBearShutEye(ctx);
+          ctx.restore();
+          continue;
+        }
         ctx.strokeStyle = s.squintColor;
         ctx.lineWidth = 2.9;
         ctx.lineCap = 'round';
@@ -6976,6 +7010,11 @@ export class KuroCatEngine {
       }
 
       if ((this.squintAmount > 0.38 || groomClose > 0.48) && blinkVal < 0.3) {
+        if (isBearSkin(s)) {
+          this.drawBearShutEye(ctx);
+          ctx.restore();
+          continue;
+        }
         if (s.squintGlowColor) {
           ctx.strokeStyle = s.squintGlowColor;
           ctx.lineWidth = 4.4;

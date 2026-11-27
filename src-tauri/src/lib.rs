@@ -4337,13 +4337,14 @@ fn start_hit_test_loop(
             let rx = (cx - win_x) as f64 / w;
             let ry = (cy - win_y) as f64 / h;
             let inside = rx >= 0.0 && rx <= 1.0 && ry >= 0.0 && ry <= 1.0;
-            let (locked, always_on_top, is_108, cur_scale) = {
+            let (locked, always_on_top, is_108, cur_scale, is_bear) = {
                 let s = settings.lock().unwrap();
                 (
                     s.click_through_locked,
                     s.always_on_top,
                     s.keyboard_layout == "108",
                     s.scale.clamp(0.20, 1.50),
+                    s.cat_breed == "xiong-xiong",
                 )
             };
             let layout_str = if is_108 { "108" } else { "65" };
@@ -4629,7 +4630,13 @@ fn start_hit_test_loop(
                     (false, false)
                 }
             } else if inside_pet {
-                is_over_interactive_silhouette(pet_rx, pet_ry, is_108, &cur_peek)
+                let (mut interactive, mut over_cat) =
+                    is_over_interactive_silhouette(pet_rx, pet_ry, is_108, &cur_peek);
+                if is_bear && hit_test::bear_head_captures_cursor(pet_rx, pet_ry, is_108) {
+                    interactive = true;
+                    over_cat = true;
+                }
+                (interactive, over_cat)
             } else {
                 (false, false)
             };

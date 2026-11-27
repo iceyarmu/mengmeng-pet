@@ -1219,9 +1219,13 @@ function initPlayground(): void {
     const relX = (e.clientX - rect.left - ox) / Math.max(1, drawW);
     const relY = (e.clientY - rect.top - oy) / Math.max(1, drawH);
 
-    // Cat head/body zone for intentional head petting (only inside the canvas stage)
-    const overHead =
-      insideViewport && relX >= 0.30 && relX <= 0.72 && relY >= 0.14 && relY <= 0.52;
+    // The teddy's head and ears sit above the cat's old box, so use its own zone.
+    const bearZone = currentSkinId === 'xiong-xiong'
+      ? engine.hitTestCatZoneLogical(relX * lw, relY * lh)
+      : null;
+    const overHead = currentSkinId === 'xiong-xiong'
+      ? insideViewport && (bearZone === 'head' || bearZone === 'chin' || bearZone === 'nose')
+      : insideViewport && relX >= 0.30 && relX <= 0.72 && relY >= 0.14 && relY <= 0.52;
     viewport.classList.toggle('petting', overHead);
     engine.onWindowCursor(relX, relY, overHead);
     // Feed consistent CSS-pixel/1440 speed across the ENTIRE browser window so laser-pointer Curious mode works anywhere (~1325 px/s)
