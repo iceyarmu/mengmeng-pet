@@ -564,13 +564,23 @@ export class AgentCompanionController {
         tip.classList.remove('is-open');
         this.scheduleFrame(stack);
       };
+      const staysOnTip = (ev: MouseEvent) => {
+        const next = ev.relatedTarget;
+        return next instanceof Node && (next === pill || next === tip || pill.contains(next) || tip.contains(next));
+      };
       pill.addEventListener('click', (ev) => {
         ev.preventDefault();
         ev.stopPropagation();
         this.userSetCollapsed(false);
       });
       pill.addEventListener('mouseenter', openTip);
-      pill.addEventListener('mouseleave', closeTip);
+      pill.addEventListener('mouseleave', (ev) => {
+        if (!staysOnTip(ev)) closeTip();
+      });
+      tip.addEventListener('mouseenter', openTip);
+      tip.addEventListener('mouseleave', (ev) => {
+        if (!staysOnTip(ev)) closeTip();
+      });
       pill.addEventListener('focus', openTip);
       pill.addEventListener('blur', closeTip);
       stack.append(tip, pill);

@@ -1062,6 +1062,7 @@ html.win7-ulw-mode .floating-side-menu {
 
 .agent-status-tip.is-open {
   display: block;
+  pointer-events: auto;
 }
 
 .agent-status-pill {

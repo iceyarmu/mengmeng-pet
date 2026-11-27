@@ -1278,7 +1278,7 @@ main {
   box-shadow: 0 1px 2px rgba(25, 27, 32, 0.14);
 }
 
-.agent-status-tip.is-open { display: block; }
+.agent-status-tip.is-open { display: block; pointer-events: auto; }
 
 .agent-status-pill {
   position: relative;

@@ -3,6 +3,7 @@
 mod cats;
 mod config;
 mod game_detect;
+mod hit_test;
 mod i18n;
 mod input_hook;
 #[cfg(target_os = "macos")]
@@ -642,6 +643,8 @@ pub struct AppState {
     pub settings: Arc<Mutex<AppSettings>>,
     pub menu_open: Arc<AtomicBool>,
     tail_picker_bounds: Arc<Mutex<Option<TailPickerBounds>>>,
+    /// Normalized window rects for the status stack (收起, bubbles, collapsed pill, tooltip).
+    status_bubble_hits: Arc<Mutex<Vec<[f64; 4]>>>,
     pub menu_creating: Arc<AtomicBool>,
     pub live_creating: Arc<AtomicBool>,
     pub menu_close_gen: Arc<AtomicU64>,
@@ -1328,6 +1331,16 @@ fn set_menu_open(state: State<'_, AppState>, open: bool) {
 #[tauri::command]
 fn set_tail_picker_bounds(state: State<'_, AppState>, bounds: Option<TailPickerBounds>) {
     *state.tail_picker_bounds.lock().unwrap() = bounds;
+}
+
+#[tauri::command]
+fn set_status_bubble_hits(state: State<'_, AppState>, rects: Vec<[f64; 4]>) {
+    let cleaned: Vec<[f64; 4]> = rects
+        .into_iter()
+        .filter(|rect| rect[2] > rect[0] && rect[3] > rect[1])
+        .take(8)
+        .collect();
+    *state.status_bubble_hits.lock().unwrap() = cleaned;
 }
 
 #[tauri::command]
@@ -4197,6 +4210,7 @@ fn start_hit_test_loop(
     paused_guard: Arc<AtomicBool>,
 ) {
     let tail_picker_bounds = app.state::<AppState>().tail_picker_bounds.clone();
+    let status_bubble_hits = app.state::<AppState>().status_bubble_hits.clone();
     let peek_edge_state = app.state::<AppState>().peek_edge.clone();
     std::thread::spawn(move || {
         let mut last_ignore: Option<bool> = None;
@@ -4629,6 +4643,10 @@ fn start_hit_test_loop(
             }
 
             let over_banner = is_banner && inside && ry <= banner_hit_ry_limit(win_log_h);
+            let over_bubble = {
+                let hits = status_bubble_hits.lock().unwrap();
+                hit_test::status_bubble_captures_cursor(&hits, rx, ry)
+            };
             // The picker lives inside the pet window, unlike the separate side menu.
             let over_tail_picker =
                 inside && tail_picker_captures_cursor(picker_bounds, rx, ry, !is_win7_ulw);
@@ -4701,15 +4719,13 @@ fn start_hit_test_loop(
             #[cfg(not(windows))]
             let win_drag_armed = false;
 
-            let should_ignore = if is_drag || win_drag_armed || over_banner || over_tail_picker {
-                false
-            } else if effective_locked {
-                true
-            } else if is_win7_ulw {
-                false
-            } else {
-                !over_interactive
-            };
+            let should_ignore = hit_test::cursor_should_ignore(
+                over_interactive,
+                over_bubble,
+                effective_locked,
+                is_drag || win_drag_armed || over_banner || over_tail_picker,
+                is_win7_ulw,
+            );
 
             if last_ignore != Some(should_ignore) {
                 #[cfg(windows)]
@@ -5725,6 +5741,7 @@ pub fn run() {
             settings: settings_arc,
             menu_open,
             tail_picker_bounds: Arc::new(Mutex::new(None)),
+            status_bubble_hits: Arc::new(Mutex::new(Vec::new())),
             menu_creating,
             live_creating: Arc::new(AtomicBool::new(false)),
             menu_close_gen: Arc::new(AtomicU64::new(0)),
@@ -5952,6 +5969,7 @@ pub fn run() {
             preview_opacity,
             set_menu_open,
             set_tail_picker_bounds,
+            set_status_bubble_hits,
             save_tail_picker_selection,
             set_dragging,
             set_peek_edge,

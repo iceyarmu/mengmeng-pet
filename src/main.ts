@@ -255,10 +255,44 @@ function followCollapsedBadge(el: HTMLElement | null): void {
   requestAnimationFrame(tick);
 }
 
+let bubbleHitGen = 0;
+let lastBubbleHitKey = '';
+
+/** Publish the status controls so the pet window stops ignoring the cursor there. */
+function syncStatusBubbleHits(stack: HTMLElement | null): void {
+  if (!('__TAURI_INTERNALS__' in window)) return;
+  const rects: number[][] = [];
+  if (stack && !stack.classList.contains('hidden')) {
+    const w = Math.max(1, window.innerWidth);
+    const h = Math.max(1, window.innerHeight);
+    const pad = 4;
+    stack
+      .querySelectorAll<HTMLElement>(
+        '.agent-bubble-collapse, .agent-bubble, .agent-bubble-more, .agent-status-pill, .agent-status-tip.is-open',
+      )
+      .forEach((node) => {
+        const r = node.getBoundingClientRect();
+        if (r.width < 1 || r.height < 1) return;
+        rects.push([
+          (r.left - pad) / w,
+          (r.top - pad) / h,
+          (r.right + pad) / w,
+          (r.bottom + pad) / h,
+        ]);
+      });
+  }
+  const key = rects.map((rect) => rect.map((n) => n.toFixed(3)).join(',')).join(';');
+  if (key === lastBubbleHitKey) return;
+  lastBubbleHitKey = key;
+  void invoke('set_status_bubble_hits', { rects });
+}
+
 /** Keep a wrapped status bubble above the ears and inside the pet window. */
 async function fitAgentBubbleToWindow(el: HTMLElement | null): Promise<void> {
+  const gen = ++bubbleHitGen;
   if (!el) {
     await applyBubbleHeadroom(0, resizePetSurfaces);
+    if (gen === bubbleHitGen) syncStatusBubbleHits(null);
     return;
   }
   const use3d = Boolean(active3d && engine3d && !canvas3d.classList.contains('hidden'));
@@ -295,9 +329,13 @@ async function fitAgentBubbleToWindow(el: HTMLElement | null): Promise<void> {
     }
   }
   await applyBubbleHeadroom(extra, resizePetSurfaces);
+  if (gen === bubbleHitGen) syncStatusBubbleHits(el);
 }
 
-window.addEventListener('resize', () => engine3d?.resize());
+window.addEventListener('resize', () => {
+  engine3d?.resize();
+  syncStatusBubbleHits(agentBubbleStack);
+});
 
 function bindCanvas3dListeners(el: HTMLCanvasElement): void {
   if (canvas3dMouseDownListener) {
