@@ -587,11 +587,11 @@ export function paintBearEyePatches(
   eyeOffsetY: number,
 ): void {
   const eyeY = -1 + eyeOffsetY * 11;
-  // Flat 2D fill. A step darker than the face fur, not the unlit 3D patch colour.
-  ctx.fillStyle = '#7c6b5e';
+  // Warm brown, clearly browner than the grey-brown face fur. 2D only.
+  ctx.fillStyle = '#8f6242';
   for (const s of [-1, 1] as const) {
     ctx.beginPath();
-    ctx.arc(s * 23 * eyeSpacing, eyeY, 23, 0, Math.PI * 2);
+    ctx.ellipse(s * 23 * eyeSpacing, eyeY + 1, 21, 17.5, 0, 0, Math.PI * 2);
     ctx.fill();
   }
 }
@@ -620,8 +620,8 @@ export function paintBearMuzzle(ctx: CanvasRenderingContext2D): void {
 }
 
 /**
- * One continuous limb: fur from inside the shoulder to the paw, sleeve wrapped
- * over the top of that same stroke, paw overlapping the end.
+ * Short hoodie sleeve, the same length on every arm, then fur only past the cuff.
+ * The sleeve starts inside the blue body so the shoulder stays covered.
  */
 export function paintBearLimb(
   ctx: CanvasRenderingContext2D,
@@ -640,19 +640,21 @@ export function paintBearLimb(
   const nx = -uy;
   const ny = ux;
   const ang = Math.atan2(dy, dx);
-  // Start inside the hoodie so the sleeve grows out of the shoulder.
-  const sx = x0 - ux * 12;
-  const sy = y0 - uy * 4;
-  const span = len + 12;
+  // Same short sleeve on every arm. Fur begins at the cuff, never at the shoulder.
+  const sleeveLen = 26;
+  const cuffDist = Math.min(sleeveLen, Math.max(18, len - 40));
+  const cx = x0 + ux * cuffDist;
+  const cy = y0 + uy * cuffDist;
   ctx.save();
-  ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
+  ctx.lineCap = 'butt';
   ctx.strokeStyle = fur;
-  ctx.lineWidth = 26;
+  ctx.lineWidth = 22;
   ctx.beginPath();
-  ctx.moveTo(sx, sy);
+  ctx.moveTo(cx - ux * 2, cy - uy * 2);
   ctx.lineTo(x1, y1);
   ctx.stroke();
+  ctx.lineCap = 'round';
   ctx.fillStyle = fur;
   ctx.beginPath();
   ctx.ellipse(x1, y1, 16, 13, ang, 0, Math.PI * 2);
@@ -662,19 +664,23 @@ export function paintBearLimb(
   ctx.stroke();
   paintBearPawPads(ctx, x1, y1, 14, 10);
   if (withSleeve) {
-    // Flat tube on the same centerline. Cuff is barely wider than the fur, so the arm fills the opening.
-    const cover = Math.min(span * 0.4, Math.max(30, span - 42));
-    const ex = sx + ux * cover;
-    const ey = sy + uy * cover;
-    const w0 = 16;
-    const w1 = 14;
+    // Same short tube on every arm, painted over the fur so the shoulder stays blue.
+    const w0 = 18;
+    const w1 = 13;
+    const bury = 30;
+    const sx = x0 - ux * bury;
+    const sy = y0 - uy * bury;
     ctx.fillStyle = BEAR_COLORS.hoodie;
     ctx.beginPath();
     ctx.moveTo(sx + nx * w0, sy + ny * w0);
-    ctx.lineTo(ex + nx * w1, ey + ny * w1);
-    ctx.lineTo(ex - nx * w1, ey - ny * w1);
-    ctx.lineTo(sx - nx * w0, sy - ny * w0);
+    ctx.quadraticCurveTo(x0 + nx * (w0 + 3), y0 + ny * (w0 + 3), cx + nx * w1, cy + ny * w1);
+    ctx.lineTo(cx - nx * w1, cy - ny * w1);
+    ctx.quadraticCurveTo(x0 - nx * (w0 + 3), y0 - ny * (w0 + 3), sx - nx * w0, sy - ny * w0);
     ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = BEAR_COLORS.hoodieShade;
+    ctx.beginPath();
+    ctx.ellipse(cx, cy, w1 + 1, 6, ang + Math.PI / 2, 0, Math.PI * 2);
     ctx.fill();
   }
   ctx.restore();
@@ -741,6 +747,12 @@ export function paintBearHoodie(
   ctx.beginPath();
   ctx.ellipse(hcx, midY, 78, halfH, 0, 0, Math.PI * 2);
   ctx.fill();
+  // Rounded shoulders in the same blue, so fur cannot show above the sleeve.
+  for (const s of [-1, 1] as const) {
+    ctx.beginPath();
+    ctx.ellipse(hcx + s * 72, top + 30, 26, 22, s * 0.4, 0, Math.PI * 2);
+    ctx.fill();
+  }
   const neck = top + 16;
   ctx.strokeStyle = BEAR_COLORS.string;
   ctx.lineWidth = 2.2;

@@ -6835,6 +6835,17 @@ export class KuroCatEngine {
       ctx.translate(eyeXs[idx], eyeY);
 
       if (this.privacyClose > 0.45 || this.sleepAmount > 0.52) {
+        if (isBearSkin(s)) {
+          ctx.strokeStyle = '#1a140f';
+          ctx.lineWidth = 2.7;
+          ctx.lineCap = 'round';
+          ctx.beginPath();
+          ctx.moveTo(-11, 0.8);
+          ctx.quadraticCurveTo(0, 6.6, 11, 0.8);
+          ctx.stroke();
+          ctx.restore();
+          continue;
+        }
         ctx.strokeStyle = s.squintColor;
         ctx.lineWidth = 2.9;
         ctx.lineCap = 'round';
@@ -6875,6 +6886,32 @@ export class KuroCatEngine {
         ctx.moveTo(-13.5 * eScale, -0.5);
         ctx.quadraticCurveTo(0, 1.4 * eScale, 13.5 * eScale, 1.2);
         ctx.stroke();
+        ctx.restore();
+        continue;
+      }
+
+      if (isBearSkin(s)) {
+        if (closedness > 0.42) {
+          ctx.strokeStyle = '#1a140f';
+          ctx.lineWidth = 2.7;
+          ctx.lineCap = 'round';
+          ctx.beginPath();
+          ctx.moveTo(-11, 0.8);
+          ctx.quadraticCurveTo(0, 6.6, 11, 0.8);
+          ctx.stroke();
+        } else {
+          ctx.fillStyle = '#0e0c0a';
+          ctx.beginPath();
+          ctx.arc(0, 0.6, 10.2, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = '#ffffff';
+          ctx.beginPath();
+          ctx.arc(-3.3, -3.1, 2.45, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.beginPath();
+          ctx.arc(3.2, 2.7, 1.15, 0, Math.PI * 2);
+          ctx.fill();
+        }
         ctx.restore();
         continue;
       }
@@ -7087,8 +7124,8 @@ export class KuroCatEngine {
     isSmear = false,
   ): void {
     if (isBearSkin(s)) {
-      const ox = side === 'left' ? -6 : 6;
-      paintBearLimb(ctx, sx + ox, sy + 6, px, py, s.furColor, !isSmear);
+      const ox = side === 'left' ? -16 : 16;
+      paintBearLimb(ctx, sx + ox, sy - 2, px, py, s.furColor, !isSmear);
       return;
     }
     // Keep dark-coat tuxedo shoulders cleanly outside the white chest bib
