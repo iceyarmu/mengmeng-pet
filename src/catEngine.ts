@@ -14,6 +14,7 @@ import {
   isBearSkin,
   paintBearEyePatches,
   paintBearHoodie,
+  paintBearLimb,
   paintBearMuzzle,
   paintBearPawPads,
   paintBearSleeve,
@@ -5795,6 +5796,7 @@ export class KuroCatEngine {
       ctx.globalAlpha = Math.min(1, activeArmWeight * 1.2);
 
       for (const sm of paw.smears) {
+        if (this.customSkin && isBearSkin(this.customSkin)) continue;
         ctx.save();
         const smearMult = this.customSkin || this.catBreed === 'ragdoll' ? 0.58 : 1.0;
         ctx.globalAlpha = Math.max(0, sm.alpha * activeArmWeight * smearMult);
@@ -6077,18 +6079,18 @@ export class KuroCatEngine {
     ctx.stroke();
 
     for (const side of [-1, 1] as const) {
-      const ex = side * 30;
-      const ey = -58;
+      const ex = side * 46;
+      const ey = -62;
       ctx.fillStyle = s.furColor;
       ctx.beginPath();
-      ctx.arc(ex, ey, 15, 0, Math.PI * 2);
+      ctx.arc(ex, ey, 24, 0, Math.PI * 2);
       ctx.fill();
       ctx.strokeStyle = outline;
-      ctx.lineWidth = 1.6;
+      ctx.lineWidth = 1.8;
       ctx.stroke();
       ctx.fillStyle = BEAR_COLORS.earInner;
       ctx.beginPath();
-      ctx.ellipse(ex, ey + 1, 9.2, 10, 0, 0, Math.PI * 2);
+      ctx.ellipse(ex, ey + 3, 14, 15, 0, 0, Math.PI * 2);
       ctx.fill();
     }
 
@@ -7084,14 +7086,14 @@ export class KuroCatEngine {
     withCrease: boolean,
     isSmear = false,
   ): void {
+    if (isBearSkin(s)) {
+      const ox = side === 'left' ? -6 : 6;
+      paintBearLimb(ctx, sx + ox, sy + 6, px, py, s.furColor, !isSmear);
+      return;
+    }
     // Keep dark-coat tuxedo shoulders cleanly outside the white chest bib
     if (s.isDarkBase && s.bellyBibColor) {
       sx += side === 'left' ? -5 : 5;
-    }
-    // Leave the sleeve from the outer shoulder so the forearm does not cross the chest print.
-    if (isBearSkin(s) && !isSmear) {
-      sx += side === 'left' ? -16 : 16;
-      sy -= 2;
     }
 
     const dx = px - sx;
@@ -7314,28 +7316,18 @@ export class KuroCatEngine {
     const cp = this.getLiveCurledPawPos(paw, breath);
     const sign = paw.side === 'left' ? -1 : 1;
     if (isBearSkin(s)) {
-      const x0 = sh.x + sign * 34;
-      const y0 = sh.y - 10;
-      const x1 = sh.x + sign * 46;
-      const y1 = sh.y + 54;
+      const head = this.spinePoint(0.24, breath);
       ctx.save();
       ctx.globalAlpha = alpha;
-      ctx.lineCap = 'round';
-      ctx.strokeStyle = s.furColor;
-      ctx.lineWidth = 28;
-      ctx.beginPath();
-      ctx.moveTo(x0, y0 + 16);
-      ctx.lineTo(x1, y1);
-      ctx.stroke();
-      ctx.fillStyle = s.furColor;
-      ctx.strokeStyle = s.outlineColor || '#5c4a3e';
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.ellipse(x1, y1, 17, 14, 0, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.stroke();
-      paintBearPawPads(ctx, x1, y1, 15, 12);
-      paintBearSleeve(ctx, x0, y0, x1, y1);
+      paintBearLimb(
+        ctx,
+        head.x + sign * 74,
+        head.y + 64,
+        head.x + sign * 90,
+        head.y + 128,
+        s.furColor,
+        true,
+      );
       ctx.restore();
       return;
     }
@@ -7439,26 +7431,17 @@ export class KuroCatEngine {
     innerBotX: number,
   ): void {
     if (isBearSkin(s)) {
-      const x0 = topSp.x + sign * 76;
-      const y0 = topSp.y - 12;
-      const x1 = topSp.x + sign * 64;
-      const y1 = botSp.y - 2;
-      ctx.lineCap = 'round';
-      ctx.strokeStyle = s.furColor;
-      ctx.lineWidth = 28;
-      ctx.beginPath();
-      ctx.moveTo(x0 + sign * 4, y0 + 18);
-      ctx.lineTo(x1, y1);
-      ctx.stroke();
-      ctx.fillStyle = s.furColor;
-      ctx.strokeStyle = s.outlineColor || '#5c4a3e';
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.ellipse(x1, y1, 17, 14, 0, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.stroke();
-      paintBearPawPads(ctx, x1, y1, 15, 12);
-      paintBearSleeve(ctx, x0, y0, x1, y1);
+      const head = this.spinePoint(0.24, 0);
+      const base = this.spinePoint(1.0, 0);
+      paintBearLimb(
+        ctx,
+        head.x + sign * 74,
+        head.y + 64,
+        head.x + sign * 82,
+        base.y - 2,
+        s.furColor,
+        true,
+      );
       return;
     }
     const armPart = paw.side === 'left' ? 'leftArm' : 'rightArm';

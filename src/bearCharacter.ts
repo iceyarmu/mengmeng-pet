@@ -587,10 +587,11 @@ export function paintBearEyePatches(
   eyeOffsetY: number,
 ): void {
   const eyeY = -1 + eyeOffsetY * 11;
-  ctx.fillStyle = BEAR_COLORS.eyePatch;
+  // Flat 2D fill. A step darker than the face fur, not the unlit 3D patch colour.
+  ctx.fillStyle = '#7c6b5e';
   for (const s of [-1, 1] as const) {
     ctx.beginPath();
-    ctx.arc(s * 23 * eyeSpacing, eyeY, 20, 0, Math.PI * 2);
+    ctx.arc(s * 23 * eyeSpacing, eyeY, 23, 0, Math.PI * 2);
     ctx.fill();
   }
 }
@@ -615,6 +616,67 @@ export function paintBearMuzzle(ctx: CanvasRenderingContext2D): void {
   ctx.beginPath();
   ctx.arc(0, 27, 9.2, Math.PI * 0.15, Math.PI * 0.85);
   ctx.stroke();
+  ctx.restore();
+}
+
+/**
+ * One continuous limb: fur from inside the shoulder to the paw, sleeve wrapped
+ * over the top of that same stroke, paw overlapping the end.
+ */
+export function paintBearLimb(
+  ctx: CanvasRenderingContext2D,
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+  fur: string,
+  withSleeve: boolean,
+): void {
+  const dx = x1 - x0;
+  const dy = y1 - y0;
+  const len = Math.hypot(dx, dy) || 1;
+  const ux = dx / len;
+  const uy = dy / len;
+  const nx = -uy;
+  const ny = ux;
+  const ang = Math.atan2(dy, dx);
+  // Start inside the hoodie so the sleeve grows out of the shoulder.
+  const sx = x0 - ux * 12;
+  const sy = y0 - uy * 4;
+  const span = len + 12;
+  ctx.save();
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  ctx.strokeStyle = fur;
+  ctx.lineWidth = 26;
+  ctx.beginPath();
+  ctx.moveTo(sx, sy);
+  ctx.lineTo(x1, y1);
+  ctx.stroke();
+  ctx.fillStyle = fur;
+  ctx.beginPath();
+  ctx.ellipse(x1, y1, 16, 13, ang, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = '#5c4a3e';
+  ctx.lineWidth = 1.8;
+  ctx.stroke();
+  paintBearPawPads(ctx, x1, y1, 14, 10);
+  if (withSleeve) {
+    // Flat tube on the same centerline. Cuff is barely wider than the fur, so the arm fills the opening.
+    const cover = Math.min(span * 0.4, Math.max(30, span - 42));
+    const ex = sx + ux * cover;
+    const ey = sy + uy * cover;
+    const w0 = 16;
+    const w1 = 14;
+    ctx.fillStyle = BEAR_COLORS.hoodie;
+    ctx.beginPath();
+    ctx.moveTo(sx + nx * w0, sy + ny * w0);
+    ctx.lineTo(ex + nx * w1, ey + ny * w1);
+    ctx.lineTo(ex - nx * w1, ey - ny * w1);
+    ctx.lineTo(sx - nx * w0, sy - ny * w0);
+    ctx.closePath();
+    ctx.fill();
+  }
   ctx.restore();
 }
 
