@@ -1999,13 +1999,15 @@ export class KuroCatEngine3D {
       'centripetal',
     );
     this.outlineSamplePts = bodyCurve.getSpacedPoints(360);
+    const profileSteps = this.bearActive ? 96 : 48;
+    const latheSegs = this.bearActive ? 80 : 56;
     const profile = bodyCurve
-      .getSpacedPoints(48)
+      .getSpacedPoints(profileSteps)
       .map((q) => new THREE.Vector2(Math.max(0, q.x), q.y));
     profile[0].x = 0;
     profile[profile.length - 1].x = 0;
 
-    const nextBodyGeo = new THREE.LatheGeometry(profile, 56);
+    const nextBodyGeo = new THREE.LatheGeometry(profile, latheSegs);
     const bPos = nextBodyGeo.attributes.position;
     for (let i = 0; i < bPos.count; i++) {
       let x = bPos.getX(i);
@@ -2533,6 +2535,7 @@ export class KuroCatEngine3D {
     mesh.renderOrder = 3;
     mesh.visible = false;
     mesh.userData.followGeo = source;
+    mesh.userData.shellOffset = offset;
     mesh.onBeforeRender = () => {
       this.furSystem.uniforms.uShell.value = offset;
     };
@@ -2569,8 +2572,11 @@ export class KuroCatEngine3D {
       for (const child of hp.mesh.children) child.visible = bear;
     }
     this.bearCostume?.setActive(bear);
-    // Shell copies draw extra silhouette rings. Plush comes from the coat shader.
-    for (const shell of this.furShells) shell.visible = false;
+    // One thin, broken coat. Thicker copies drew solid ghost rings.
+    for (const shell of this.furShells) {
+      const offset = shell.userData.shellOffset as number;
+      shell.visible = bear && offset <= 0.026;
+    }
     if (bear) {
       const eyeX = 0.232 * this.currentContour.eyeSpacing;
       const eyeY = 0.04;

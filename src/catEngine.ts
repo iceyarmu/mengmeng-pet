@@ -6056,7 +6056,7 @@ export class KuroCatEngine {
 
     ctx.fillStyle = BEAR_COLORS.hoodie;
     ctx.beginPath();
-    ctx.ellipse(hcx, hcy + 6, 84, 58, 0, 0, Math.PI * 2);
+    ctx.ellipse(hcx, hcy + 18, 64, 30, 0, 0, Math.PI * 2);
     ctx.fill();
     paintBearHoodie(ctx, hcx, hcy, shoulder.y, base.y);
     const hoodBot = Math.max(hcy + 72, shoulder.y + 16);
