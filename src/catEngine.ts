@@ -6054,6 +6054,10 @@ export class KuroCatEngine {
       paintBearPawPads(ctx, fx, fy, 18, 12);
     }
 
+    ctx.fillStyle = BEAR_COLORS.hoodie;
+    ctx.beginPath();
+    ctx.ellipse(hcx, hcy + 6, 84, 58, 0, 0, Math.PI * 2);
+    ctx.fill();
     paintBearHoodie(ctx, hcx, hcy, shoulder.y, base.y);
     const hoodBot = Math.max(hcy + 72, shoulder.y + 16);
     ctx.fillStyle = BEAR_COLORS.belly;
@@ -6077,18 +6081,18 @@ export class KuroCatEngine {
     ctx.stroke();
 
     for (const side of [-1, 1] as const) {
-      const ex = side * 34;
-      const ey = -46;
+      const ex = side * 40;
+      const ey = -36;
       ctx.fillStyle = s.furColor;
       ctx.beginPath();
-      ctx.arc(ex, ey, 11, 0, Math.PI * 2);
+      ctx.arc(ex, ey, 13, 0, Math.PI * 2);
       ctx.fill();
       ctx.strokeStyle = outline;
       ctx.lineWidth = 1.6;
       ctx.stroke();
       ctx.fillStyle = BEAR_COLORS.earInner;
       ctx.beginPath();
-      ctx.ellipse(ex, ey + 1, 6.6, 7.2, 0, 0, Math.PI * 2);
+      ctx.ellipse(ex, ey + 1, 8.2, 7.4, 0, 0, Math.PI * 2);
       ctx.fill();
     }
 
@@ -6823,8 +6827,8 @@ export class KuroCatEngine {
     let rx = (14.8 * eScale + this.typingHunch * 1.0) * (1 + curious * 0.06 + scruff * 0.09);
     let ry = (13.4 * eScale * eAspect - this.typingHunch * 0.5) * (1 + curious * 0.09 + scruff * 0.13);
     if (isBearSkin(s)) {
-      rx = 11.6;
-      ry = 11.6;
+      rx = 13.2;
+      ry = 13.2;
     }
 
     for (let idx = 0; idx < 2; idx++) {

@@ -718,7 +718,7 @@ export class FurShaderSystem {
                 * smoothstep(-0.02, 0.04, p.z);
           if (uPlush > 0.01) {
             // Rounded velvet patch filling most of the small round ear. No pointed tip.
-            vec2 q = vec2(p.x / 0.105, (p.y - 0.10) / 0.10);
+            vec2 q = vec2(p.x / 0.095, (p.y - 0.07) / 0.072);
             float disc = length(q);
             float front = smoothstep(-0.02, 0.045, p.z);
             inner = (1.0 - smoothstep(0.55, 0.92, disc)) * front;
@@ -845,15 +845,20 @@ export class FurShaderSystem {
         // Soft curly plush (熊熊). Interpolated so it stays a coat, not a checkerboard.
         // uPlush stays 0 for every cat, so their coats are unchanged.
         if (uPlush > 0.01) {
-          float n1 = furNoise(p.xy * 5.5);
-          float n2 = furNoise(p.yz * 6.5 + 2.2);
-          float n3 = furNoise(p.xz * 4.2 + 3.4);
-          float curl = n1 * 0.46 + n2 * 0.32 + n3 * 0.22;
-          col *= 0.90 + 0.18 * curl;
+          float n1 = furNoise(p.xy * 3.4);
+          float n2 = furNoise(p.yz * 4.1 + 1.7);
+          float n3 = furNoise(p.xz * 2.8 + 4.2);
+          float curl = n1 * 0.5 + n2 * 0.3 + n3 * 0.2;
+          col *= 0.78 + 0.38 * curl;
         }
 
         // Designer-vinyl / soft matte-velvet 3D studio lighting (inspired by KuroCat app icon — ZERO KeyCat white outline!)
         vec3 n = normalize(vNormal);
+        if (uPlush > 0.01) {
+          float bump = furNoise(p.xy * 3.2) - 0.5;
+          float bump2 = furNoise(p.yz * 3.6 + 2.0) - 0.5;
+          n = normalize(n + vec3(bump, bump2, bump * 0.5) * 0.85);
+        }
         vec3 v = normalize(vViewDir);
         float ndv = clamp(dot(n, v), 0.0, 1.0);
         // Pre-normalized (-0.28, 0.74, 0.62) and (0.58, 0.24, 0.45)
@@ -892,8 +897,9 @@ export class FurShaderSystem {
         }
 
         if (uPlush > 0.01) {
-          float furRim = pow(1.0 - clamp(ndv, 0.0, 1.0), 2.4);
-          col += vec3(0.04, 0.028, 0.02) * furRim;
+          float furRim = pow(1.0 - clamp(ndv, 0.0, 1.0), 1.35);
+          col += vec3(0.09, 0.065, 0.05) * furRim;
+          col = mix(col, col * vec3(1.04, 0.99, 0.94), 0.4);
         }
 
         float outAlpha = 1.0;

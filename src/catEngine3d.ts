@@ -1752,14 +1752,15 @@ export class KuroCatEngine3D {
   private buildEarGeometry(shape: CatEarShape): THREE.BufferGeometry {
     let earPts: Array<[number, number]>;
     if (this.bearActive) {
-      // Small round ear sitting on the flattened crown.
+      // Short thick dome. The tip stays blunt so it cannot read as a cat point.
       earPts = [
-        [0.11, -0.02],
-        [0.145, 0.03],
-        [0.15, 0.09],
-        [0.12, 0.15],
-        [0.06, 0.20],
-        [0.0, 0.22],
+        [0.05, -0.04],
+        [0.15, 0.02],
+        [0.185, 0.09],
+        [0.17, 0.16],
+        [0.11, 0.22],
+        [0.045, 0.26],
+        [0.0, 0.275],
       ];
     } else switch (shape) {
       case 'round':
@@ -2078,11 +2079,11 @@ export class KuroCatEngine3D {
     this.earMountZ = -0.015;
     if (this.bearActive) {
       // On the crown, spaced apart, sticking up past the round outline.
-      this.earMountX = 0.34;
-      this.earMountY = 0.52;
-      this.earMountZ = 0.02;
+      this.earMountX = 0.42;
+      this.earMountY = 0.50;
+      this.earMountZ = 0.06;
       this.earBaseTilt = 0.0;
-      this.earBaseScale = 0.92;
+      this.earBaseScale = 1.05;
     }
     for (const e of this.ears) {
       e.mesh.geometry = nextEarGeo;
@@ -2099,8 +2100,8 @@ export class KuroCatEngine3D {
     this.eyePatchRx = EYE_MAX_RX * Math.max(1.0, eScale * 1.05);
     this.eyePatchRy = EYE_MAX_RY * Math.max(1.0, eScale * eAspect * 1.05);
     if (this.bearActive) {
-      this.eyePatchRx = 0.108;
-      this.eyePatchRy = 0.108;
+      this.eyePatchRx = 0.118;
+      this.eyePatchRy = 0.118;
     }
     const lyEye = this.bearActive ? 0.04 : 0.105 - contour.eyeOffsetY * 0.085;
     const bScale = contour.blushScale;
@@ -2114,7 +2115,7 @@ export class KuroCatEngine3D {
         ly,
         this.eyePatchRx,
         this.eyePatchRy,
-        this.bearActive ? 0.07 : 0.024,
+        this.bearActive ? 0.10 : 0.024,
         20,
       );
       oldEye.dispose();
@@ -2568,7 +2569,8 @@ export class KuroCatEngine3D {
       for (const child of hp.mesh.children) child.visible = bear;
     }
     this.bearCostume?.setActive(bear);
-    for (const shell of this.furShells) shell.visible = bear;
+    // Shell copies draw extra silhouette rings. Plush comes from the coat shader.
+    for (const shell of this.furShells) shell.visible = false;
     if (bear) {
       const eyeX = 0.232 * this.currentContour.eyeSpacing;
       const eyeY = 0.04;
@@ -4141,7 +4143,7 @@ export class KuroCatEngine3D {
         let irisRx = 0.156 * eScale * (1 + curious * 0.06 + scruff * 0.09);
         let irisRy = Math.max(0.018, 0.136 * eScale * eAspect * (1 + curious * 0.09 + scruff * 0.13) * (1 - lidClose));
         if (this.bearActive) {
-          const button = 0.108;
+          const button = 0.118;
           irisRx = button;
           irisRy = button;
           e.mat.polygonOffsetFactor = -8;
@@ -4202,7 +4204,7 @@ export class KuroCatEngine3D {
           ? 0
           : e.s * -((0.06 + 0.06 * (typingActive ? 1 : 0)) * (1 - scruff * 0.8) + this.currentContour.eyeTilt);
         if (this.bearActive) {
-          e.mat.uniforms.uIs3D.value = 0;
+          e.mat.uniforms.uIs3D.value = 1;
           e.mat.uniforms.uRestSquint.value = 0;
         }
         (e.mat.uniforms.uPupilCenter.value as THREE.Vector2).set(px / irisRx, py / irisRy);
@@ -4505,7 +4507,7 @@ export class KuroCatEngine3D {
         // 熊熊: longer, thicker, floppy limbs than the cat.
         (u) =>
           mix(0.118, mix(0.082, 0.094, peek), smoothstep(0.0, 0.88, u)) *
-          (this.bearActive ? 1.72 : 1) *
+          (this.bearActive ? 1.95 : 1) *
           mix(1.0, 0.76, tuck * (1 - u * 0.4)) *
           mix(1.0, 0.88, scruffBlend * (1 - u * 0.35)) *
           mix(1.0, 0.96, peek),
@@ -4513,7 +4515,7 @@ export class KuroCatEngine3D {
 
       // Soft sculpted plush paw resting cleanly right behind top edge of keyboard when calm,
       // drooping softly in front of chest when scruffed, or gripping screen border flush when peeking!
-      const pawScale = mix(1.0, 0.94, tuck) * (this.bearActive ? 1.65 : 1);
+      const pawScale = mix(1.0, 0.94, tuck) * (this.bearActive ? 1.85 : 1);
       arm.paw.position.set(arm.hand.x, arm.hand.y - 0.010 * peekCalm, arm.hand.z + 0.014 * peekCalm);
       arm.paw.scale.set(
         mix(mix(0.126, 0.114, scruffBlend), 0.102, peek) * pawScale,
