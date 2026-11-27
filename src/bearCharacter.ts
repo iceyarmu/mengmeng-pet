@@ -609,16 +609,16 @@ export function paintBearMuzzle(ctx: CanvasRenderingContext2D): void {
   ctx.beginPath();
   ctx.ellipse(-2.6, 17.4, 2.3, 1.2, -0.45, 0, Math.PI * 2);
   ctx.fill();
-  ctx.strokeStyle = '#5c3a2c';
-  ctx.lineWidth = 1.7;
+  ctx.strokeStyle = '#3f291c';
+  ctx.lineWidth = 2.4;
   ctx.lineCap = 'round';
   ctx.beginPath();
-  ctx.arc(0, 30, 8.2, Math.PI * 0.18, Math.PI * 0.82);
+  ctx.arc(0, 27, 9.2, Math.PI * 0.15, Math.PI * 0.85);
   ctx.stroke();
   ctx.restore();
 }
 
-/** Short blue sleeve that starts on the shoulder and follows the arm. */
+/** Short sleeve that overlaps the hoodie body and ends in a cuff on the upper arm. */
 export function paintBearSleeve(
   ctx: CanvasRenderingContext2D,
   x0: number,
@@ -631,26 +631,35 @@ export function paintBearSleeve(
   const len = Math.hypot(dx, dy) || 1;
   const ux = dx / len;
   const uy = dy / len;
-  const reach = Math.min(40, Math.max(28, len * 0.28));
-  const ex = x0 + ux * reach;
-  const ey = y0 + uy * reach;
   const nx = -uy;
   const ny = ux;
+  const reach = 26;
+  const sx = x0 - ux * 12;
+  const sy = y0 - uy * 4;
+  const ex = x0 + ux * reach;
+  const ey = y0 + uy * reach;
   ctx.save();
   ctx.fillStyle = BEAR_COLORS.hoodie;
   ctx.beginPath();
-  ctx.ellipse(x0, y0, 26, 20, Math.atan2(dy, dx), 0, Math.PI * 2);
-  ctx.fill();
-  ctx.beginPath();
-  ctx.moveTo(x0 + nx * 18, y0 + ny * 18);
-  ctx.quadraticCurveTo(x0 + ux * reach * 0.45 + nx * 17, y0 + uy * reach * 0.45 + ny * 17, ex + nx * 14, ey + ny * 14);
-  ctx.quadraticCurveTo(ex + ux * 8, ey + uy * 8, ex - nx * 14, ey - ny * 14);
-  ctx.quadraticCurveTo(x0 + ux * reach * 0.45 - nx * 17, y0 + uy * reach * 0.45 - ny * 17, x0 - nx * 18, y0 - ny * 18);
+  ctx.moveTo(sx + nx * 24, sy + ny * 24);
+  ctx.quadraticCurveTo(
+    x0 + ux * reach * 0.45 + nx * 20,
+    y0 + uy * reach * 0.45 + ny * 20,
+    ex + nx * 14,
+    ey + ny * 14,
+  );
+  ctx.quadraticCurveTo(ex + ux * 5, ey + uy * 5, ex - nx * 14, ey - ny * 14);
+  ctx.quadraticCurveTo(
+    x0 + ux * reach * 0.45 - nx * 20,
+    y0 + uy * reach * 0.45 - ny * 20,
+    sx - nx * 24,
+    sy - ny * 24,
+  );
   ctx.closePath();
   ctx.fill();
   ctx.fillStyle = BEAR_COLORS.hoodieShade;
   ctx.beginPath();
-  ctx.ellipse(ex, ey, 13.5, 7.2, Math.atan2(dy, dx) + Math.PI / 2, 0, Math.PI * 2);
+  ctx.ellipse(ex, ey, 15, 8, Math.atan2(dy, dx) + Math.PI / 2, 0, Math.PI * 2);
   ctx.fill();
   ctx.restore();
 }
@@ -670,36 +679,37 @@ export function paintBearHoodie(
   ctx.beginPath();
   ctx.ellipse(hcx, midY, 78, halfH, 0, 0, Math.PI * 2);
   ctx.fill();
+  const neck = top + 16;
   ctx.strokeStyle = BEAR_COLORS.string;
-  ctx.lineWidth = 2.4;
+  ctx.lineWidth = 2.2;
   ctx.lineCap = 'round';
   ctx.beginPath();
-  ctx.moveTo(hcx - 7, top - 4);
-  ctx.quadraticCurveTo(hcx - 16, midY, hcx - 4, bot - 2);
-  ctx.moveTo(hcx + 7, top - 4);
-  ctx.quadraticCurveTo(hcx + 16, midY + 2, hcx + 5, bot);
+  ctx.moveTo(hcx - 3, neck);
+  ctx.lineTo(hcx - 3.4, neck + 8);
+  ctx.moveTo(hcx + 3, neck);
+  ctx.lineTo(hcx + 3.4, neck + 8);
   ctx.stroke();
   ctx.fillStyle = BEAR_COLORS.string;
   ctx.beginPath();
-  ctx.arc(hcx - 4, bot - 2, 2.3, 0, Math.PI * 2);
-  ctx.arc(hcx + 5, bot, 2.3, 0, Math.PI * 2);
+  ctx.arc(hcx - 3.4, neck + 8, 2, 0, Math.PI * 2);
+  ctx.arc(hcx + 3.4, neck + 8, 2, 0, Math.PI * 2);
   ctx.fill();
 
-  ctx.font = '800 30px "Segoe UI", sans-serif';
+  ctx.font = '800 44px "Segoe UI", sans-serif';
   ctx.textAlign = 'left';
   ctx.textBaseline = 'middle';
   const letters: Array<[string, string]> = [
     ['l', '#e23d4a'],
     ['o', '#f0a020'],
     ['v', '#3cba4a'],
-    ['e', '#ff4fa3'],
+    ['e', '#2a78d0'],
   ];
   const gap = 1;
   const wordW = letters.reduce((w, [ch]) => w + ctx.measureText(ch).width, 0) + gap * (letters.length - 1);
   let x = hcx - wordW * 0.5;
   for (const [ch, col] of letters) {
     ctx.fillStyle = col;
-    ctx.fillText(ch, x, midY + 8);
+    ctx.fillText(ch, x, midY + 12);
     x += ctx.measureText(ch).width + gap;
   }
 }

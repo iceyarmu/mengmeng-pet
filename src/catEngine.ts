@@ -7088,12 +7088,10 @@ export class KuroCatEngine {
     if (s.isDarkBase && s.bellyBibColor) {
       sx += side === 'left' ? -5 : 5;
     }
-    // Bear sleeves leave the cropped hoodie, so the forearm starts under the hem
-    // instead of a full-length limb drawn across the chest.
+    // Leave the sleeve from the outer shoulder so the forearm does not cross the chest print.
     if (isBearSkin(s) && !isSmear) {
-      const pull = 0.42;
-      sx += (px - sx) * pull;
-      sy += (py - sy) * pull;
+      sx += side === 'left' ? -16 : 16;
+      sy -= 2;
     }
 
     const dx = px - sx;
@@ -7233,8 +7231,7 @@ export class KuroCatEngine {
     if (isBearSkin(s)) {
       paintBearPawPads(ctx, px, py, pawRx * 0.92, pawRy * 0.92);
       if (!isSmear) {
-        const toward = side === 'left' ? 16 : -16;
-        paintBearSleeve(ctx, sx + toward, sy - 2, px, py);
+        paintBearSleeve(ctx, sx, sy, px, py);
         const edge = s.outlineColor || '#5c4a3e';
         ctx.strokeStyle = edge;
         ctx.lineWidth = 2;
@@ -7317,17 +7314,17 @@ export class KuroCatEngine {
     const cp = this.getLiveCurledPawPos(paw, breath);
     const sign = paw.side === 'left' ? -1 : 1;
     if (isBearSkin(s)) {
-      const x0 = sh.x + sign * 4;
-      const y0 = sh.y + 2;
-      const x1 = sh.x + sign * 32;
-      const y1 = sh.y + 50;
+      const x0 = sh.x + sign * 34;
+      const y0 = sh.y - 10;
+      const x1 = sh.x + sign * 46;
+      const y1 = sh.y + 54;
       ctx.save();
       ctx.globalAlpha = alpha;
       ctx.lineCap = 'round';
       ctx.strokeStyle = s.furColor;
-      ctx.lineWidth = 32;
+      ctx.lineWidth = 28;
       ctx.beginPath();
-      ctx.moveTo(x0, y0);
+      ctx.moveTo(x0, y0 + 16);
       ctx.lineTo(x1, y1);
       ctx.stroke();
       ctx.fillStyle = s.furColor;
@@ -7338,7 +7335,7 @@ export class KuroCatEngine {
       ctx.fill();
       ctx.stroke();
       paintBearPawPads(ctx, x1, y1, 15, 12);
-      paintBearSleeve(ctx, x0 - sign * 16, y0 - 4, x1, y1);
+      paintBearSleeve(ctx, x0, y0, x1, y1);
       ctx.restore();
       return;
     }
@@ -7442,15 +7439,15 @@ export class KuroCatEngine {
     innerBotX: number,
   ): void {
     if (isBearSkin(s)) {
-      const x0 = topSp.x + sign * 10;
-      const y0 = topSp.y + 2;
-      const x1 = x0 + sign * 26;
-      const y1 = y0 + 52;
+      const x0 = topSp.x + sign * 76;
+      const y0 = topSp.y - 12;
+      const x1 = topSp.x + sign * 64;
+      const y1 = botSp.y - 2;
       ctx.lineCap = 'round';
       ctx.strokeStyle = s.furColor;
-      ctx.lineWidth = 32;
+      ctx.lineWidth = 28;
       ctx.beginPath();
-      ctx.moveTo(x0, y0);
+      ctx.moveTo(x0 + sign * 4, y0 + 18);
       ctx.lineTo(x1, y1);
       ctx.stroke();
       ctx.fillStyle = s.furColor;
@@ -7461,7 +7458,7 @@ export class KuroCatEngine {
       ctx.fill();
       ctx.stroke();
       paintBearPawPads(ctx, x1, y1, 15, 12);
-      paintBearSleeve(ctx, x0 - sign * 16, y0 - 4, x1, y1);
+      paintBearSleeve(ctx, x0, y0, x1, y1);
       return;
     }
     const armPart = paw.side === 'left' ? 'leftArm' : 'rightArm';
