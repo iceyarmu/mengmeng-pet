@@ -1266,6 +1266,11 @@ function initPlayground(): void {
 
   // Kick off gentle live demo on load! `?demo=0` keeps a still pose for screenshots.
   if (bootQuery.get('demo') !== '0') startAutoDemo();
+  if (preferredRenderMode === '2d') {
+    const pose = bootQuery.get('pose');
+    if (pose === 'type') engine.onKeyDown(0x46, false);
+    if (pose === 'sleep') engine.triggerSleepDemo();
+  }
   if (bootQuery.get('stage') === 'shot') {
     document.body.replaceChildren(viewport);
     engine.resize();

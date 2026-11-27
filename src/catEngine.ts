@@ -10,11 +10,13 @@ import {
 import { catAudio } from './audio';
 import { resolveCustomSkin, type CatSkinConfig, type ResolvedSkin } from './catSkins';
 import {
+  BEAR_COLORS,
   isBearSkin,
   paintBearEyePatches,
   paintBearHoodie,
   paintBearMuzzle,
   paintBearPawPads,
+  paintBearSleeve,
 } from './bearCharacter';
 import { DaFeiYuRenderer, type DaFeiYuLayout } from './dafeiyuRenderer';
 
@@ -6008,12 +6010,105 @@ export class KuroCatEngine {
     }
   }
 
+  /** Round plush teddy, matching the 3D 熊熊 instead of the cat spine silhouette. */
+  private drawBearFigure(
+    ctx: CanvasRenderingContext2D,
+    s: ResolvedSkin,
+    breath: number,
+    purrShift: number,
+  ): void {
+    const head = this.spinePoint(0.24, breath);
+    const shoulder = this.spinePoint(0.65, breath);
+    const base = this.spinePoint(1.0, breath);
+    const hcx = head.x + purrShift;
+    const hcy = head.y;
+    const outline = s.outlineColor || '#5c4a3e';
+
+    ctx.save();
+    const bodyTop = hcy + 36;
+    const bodyBot = base.y - 6;
+    const bodyCy = (bodyTop + bodyBot) * 0.5;
+    const bodyRy = Math.max(48, (bodyBot - bodyTop) * 0.5);
+    ctx.fillStyle = colorWithAlpha(s.furColor, 0.28);
+    ctx.beginPath();
+    ctx.ellipse(hcx, bodyCy, 78, bodyRy + 6, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = s.furColor;
+    ctx.beginPath();
+    ctx.ellipse(hcx, bodyCy, 72, bodyRy, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = outline;
+    ctx.lineWidth = 2.2;
+    ctx.stroke();
+
+    const scruffFootDrop = Math.min(1, this.scruffAmount) * 12;
+    const scruffFootSway = Math.min(1, this.scruffAmount) * this.scruffSwing * 10;
+    ctx.fillStyle = s.pawColor;
+    for (const [fx, fy] of [
+      [hcx - 30 + scruffFootSway, base.y - 4 + scruffFootDrop],
+      [hcx + 30 + scruffFootSway, base.y - 2 + scruffFootDrop],
+    ] as const) {
+      ctx.beginPath();
+      ctx.ellipse(fx, fy, 20, 14, 0, 0, Math.PI * 2);
+      ctx.fill();
+      paintBearPawPads(ctx, fx, fy, 18, 12);
+    }
+
+    paintBearHoodie(ctx, hcx, hcy, shoulder.y, base.y);
+    const hoodBot = Math.max(hcy + 72, shoulder.y + 16);
+    ctx.fillStyle = BEAR_COLORS.belly;
+    ctx.beginPath();
+    ctx.ellipse(hcx, hoodBot + 18, 26, 22, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.save();
+    ctx.translate(hcx, hcy);
+    ctx.rotate(this.headTilt);
+    ctx.fillStyle = colorWithAlpha(s.furColor, 0.3);
+    ctx.beginPath();
+    ctx.ellipse(0, -8, 74, 64, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = s.furColor;
+    ctx.beginPath();
+    ctx.ellipse(0, -8, 68, 58, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = outline;
+    ctx.lineWidth = 2;
+    ctx.stroke();
+
+    for (const side of [-1, 1] as const) {
+      const ex = side * 30;
+      const ey = -58;
+      ctx.fillStyle = s.furColor;
+      ctx.beginPath();
+      ctx.arc(ex, ey, 15, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = outline;
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
+      ctx.fillStyle = BEAR_COLORS.earInner;
+      ctx.beginPath();
+      ctx.ellipse(ex, ey + 1, 9.2, 10, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    paintBearEyePatches(ctx, s.contour.eyeSpacing, s.contour.eyeOffsetY);
+    this.drawCustomEyes(ctx, s, 0, -1 + s.contour.eyeOffsetY * 11);
+    paintBearMuzzle(ctx);
+    ctx.restore();
+    ctx.restore();
+  }
+
   private drawCustomCatBody(
     ctx: CanvasRenderingContext2D,
     s: ResolvedSkin,
     breath: number,
     purrShift: number,
   ): void {
+    if (isBearSkin(s)) {
+      this.drawBearFigure(ctx, s, breath, purrShift);
+      return;
+    }
     const leftPts: Vec2[] = [];
     const rightPts: Vec2[] = [];
     const scruffSlim = Math.min(1, this.scruffAmount) * 0.14;
@@ -6728,9 +6823,8 @@ export class KuroCatEngine {
     let rx = (14.8 * eScale + this.typingHunch * 1.0) * (1 + curious * 0.06 + scruff * 0.09);
     let ry = (13.4 * eScale * eAspect - this.typingHunch * 0.5) * (1 + curious * 0.09 + scruff * 0.13);
     if (isBearSkin(s)) {
-      const button = 16.2 * eScale;
-      rx = button;
-      ry = button;
+      rx = 15.4;
+      ry = 15.4;
     }
 
     for (let idx = 0; idx < 2; idx++) {
@@ -6994,6 +7088,13 @@ export class KuroCatEngine {
     if (s.isDarkBase && s.bellyBibColor) {
       sx += side === 'left' ? -5 : 5;
     }
+    // Bear sleeves leave the cropped hoodie, so the forearm starts under the hem
+    // instead of a full-length limb drawn across the chest.
+    if (isBearSkin(s) && !isSmear) {
+      const pull = 0.42;
+      sx += (px - sx) * pull;
+      sy += (py - sy) * pull;
+    }
 
     const dx = px - sx;
     const dy = py - sy;
@@ -7006,10 +7107,10 @@ export class KuroCatEngine {
     const wx = sx + ux * wristDist;
     const wy = sy + uy * wristDist;
     const bearArm = isBearSkin(s);
-    const rShoulder = (s.isDarkBase && s.bellyBibColor ? 13.8 : 15.2) * (bearArm ? 1.38 : 1);
-    const rWrist = 10.8 * (bearArm ? 1.42 : 1);
-    const pawRx = 14.8 * (1 + squash * 0.14) * (bearArm ? 1.36 : 1);
-    const pawRy = 12.0 * (1 - squash * 0.12) * (bearArm ? 1.3 : 1);
+    const rShoulder = (s.isDarkBase && s.bellyBibColor ? 13.8 : 15.2) * (bearArm ? 1.85 : 1);
+    const rWrist = 10.8 * (bearArm ? 1.9 : 1);
+    const pawRx = 14.8 * (1 + squash * 0.14) * (bearArm ? 1.5 : 1);
+    const pawRy = 12.0 * (1 - squash * 0.12) * (bearArm ? 1.42 : 1);
 
     // Subtle organic plush kitten-arm bow (eliminates stiff straight-stick look!)
     const bowSide = side === 'left' ? -1 : 1;
@@ -7078,6 +7179,9 @@ export class KuroCatEngine {
       armGrad.addColorStop(0.0, colorWithAlpha(s.armColor, 0.0));
       armGrad.addColorStop(0.04, colorWithAlpha(s.armColor, 1.0));
       armGrad.addColorStop(1.0, colorWithAlpha(s.armColor, 1.0));
+    } else if (bearArm) {
+      armGrad.addColorStop(0.0, s.armColor);
+      armGrad.addColorStop(1.0, s.armColor);
     } else {
       // Same-coat light skins (Orange Tabby, solid): brisk seamless shoulder merge with ZERO body-outline bleed!
       armGrad.addColorStop(0.0, colorWithAlpha(s.armColor, 0.0));
@@ -7126,7 +7230,19 @@ export class KuroCatEngine {
     ctx.beginPath();
     ctx.ellipse(px, py, pawRx, pawRy, 0, 0, Math.PI * 2);
     ctx.fill();
-    if (isBearSkin(s)) paintBearPawPads(ctx, px, py, pawRx * 0.92, pawRy * 0.92);
+    if (isBearSkin(s)) {
+      paintBearPawPads(ctx, px, py, pawRx * 0.92, pawRy * 0.92);
+      if (!isSmear) {
+        const toward = side === 'left' ? 16 : -16;
+        paintBearSleeve(ctx, sx + toward, sy - 2, px, py);
+        const edge = s.outlineColor || '#5c4a3e';
+        ctx.strokeStyle = edge;
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.ellipse(px, py, pawRx, pawRy, 0, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+    }
     ctx.restore();
 
     const edgeColor = s.pawOutlineColor || s.outlineColor;
@@ -7200,6 +7316,32 @@ export class KuroCatEngine {
     const sh = this.getLiveShoulder(paw, breath);
     const cp = this.getLiveCurledPawPos(paw, breath);
     const sign = paw.side === 'left' ? -1 : 1;
+    if (isBearSkin(s)) {
+      const x0 = sh.x + sign * 4;
+      const y0 = sh.y + 2;
+      const x1 = sh.x + sign * 32;
+      const y1 = sh.y + 50;
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      ctx.lineCap = 'round';
+      ctx.strokeStyle = s.furColor;
+      ctx.lineWidth = 32;
+      ctx.beginPath();
+      ctx.moveTo(x0, y0);
+      ctx.lineTo(x1, y1);
+      ctx.stroke();
+      ctx.fillStyle = s.furColor;
+      ctx.strokeStyle = s.outlineColor || '#5c4a3e';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.ellipse(x1, y1, 17, 14, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      paintBearPawPads(ctx, x1, y1, 15, 12);
+      paintBearSleeve(ctx, x0 - sign * 16, y0 - 4, x1, y1);
+      ctx.restore();
+      return;
+    }
     const elbowX = sh.x + sign * 8;
     const elbowY = cp.y + 8;
 
@@ -7233,6 +7375,9 @@ export class KuroCatEngine {
       bentGrad.addColorStop(0.56, colorWithAlpha(midMocha, 1.0));
       bentGrad.addColorStop(0.86, colorWithAlpha(s.armColor, 1.0));
       bentGrad.addColorStop(1.0, colorWithAlpha(s.pawColor, 1.0));
+    } else if (isBearSkin(s)) {
+      bentGrad.addColorStop(0.0, s.armColor);
+      bentGrad.addColorStop(1.0, s.armColor);
     } else {
       bentGrad.addColorStop(0.0, colorWithAlpha(s.armColor, 0.0));
       bentGrad.addColorStop(0.16, colorWithAlpha(s.armColor, 1.0));
@@ -7261,6 +7406,10 @@ export class KuroCatEngine {
     ctx.beginPath();
     ctx.ellipse(cp.x, cp.y, 12.8, 11.2, sign * 0.2, 0, Math.PI * 2);
     ctx.fill();
+    if (isBearSkin(s)) {
+      paintBearPawPads(ctx, cp.x, cp.y, 12, 10);
+      paintBearSleeve(ctx, sh.x, sh.y, cp.x, cp.y);
+    }
 
     const outlineCol = s.pawOutlineColor || s.legLineColor;
     const outlineGrad = ctx.createLinearGradient(elbowX, elbowY - 12, cp.x, cp.y + 12);
@@ -7292,6 +7441,29 @@ export class KuroCatEngine {
     innerTopX: number,
     innerBotX: number,
   ): void {
+    if (isBearSkin(s)) {
+      const x0 = topSp.x + sign * 10;
+      const y0 = topSp.y + 2;
+      const x1 = x0 + sign * 26;
+      const y1 = y0 + 52;
+      ctx.lineCap = 'round';
+      ctx.strokeStyle = s.furColor;
+      ctx.lineWidth = 32;
+      ctx.beginPath();
+      ctx.moveTo(x0, y0);
+      ctx.lineTo(x1, y1);
+      ctx.stroke();
+      ctx.fillStyle = s.furColor;
+      ctx.strokeStyle = s.outlineColor || '#5c4a3e';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.ellipse(x1, y1, 17, 14, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      paintBearPawPads(ctx, x1, y1, 15, 12);
+      paintBearSleeve(ctx, x0 - sign * 16, y0 - 4, x1, y1);
+      return;
+    }
     const armPart = paw.side === 'left' ? 'leftArm' : 'rightArm';
     for (const sp of s.spots) {
       if (sp.part !== armPart) continue;
