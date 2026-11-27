@@ -495,7 +495,6 @@ export class FurShaderSystem {
       attribute vec3 rest;
       attribute float along;
       uniform float uShell;
-      uniform float uPlush;
       #ifdef CAT_BODY
         uniform vec4 uBend;
         uniform vec3 uHeadRot;
@@ -719,7 +718,7 @@ export class FurShaderSystem {
                 * smoothstep(-0.02, 0.04, p.z);
           if (uPlush > 0.01) {
             // Rounded velvet patch filling most of the small round ear. No pointed tip.
-            vec2 q = vec2(p.x / 0.072, (p.y - 0.09) / 0.055);
+            vec2 q = vec2(p.x / 0.128, (p.y - 0.13) / 0.125);
             float disc = length(q);
             float front = smoothstep(-0.02, 0.045, p.z);
             inner = (1.0 - smoothstep(0.55, 0.92, disc)) * front;
@@ -843,24 +842,17 @@ export class FurShaderSystem {
           col = mix(col, uTailTip, smoothstep(0.70, 0.90, vAlong) * uTailTipAmt);
         #endif
 
-        // Short even pile (熊熊 only). Cells are small and the swing stays under about 8%.
-        // No smoothstep blobs, no sine lattice, no comb lines.
-        float plushPile = 0.5;
-        float tuftA = 0.0;
-        float tuftB = 0.0;
-        float tuftC = 0.0;
+        // Soft curly plush (熊熊). Interpolated so it stays a coat, not a checkerboard.
+        // uPlush stays 0 for every cat, so their coats are unchanged.
         if (uPlush > 0.01) {
-          tuftA = furNoise(p.xy * 74.0 + p.z * 18.0);
-          tuftB = furNoise(p.yz * 82.0 + p.x * 13.0);
-          tuftC = furNoise(p.xz * 66.0 + 4.4);
-          plushPile = tuftA * 0.4 + tuftB * 0.34 + tuftC * 0.26;
+          float n1 = furNoise(p.xy * 8.0);
+          float n2 = furNoise(p.yz * 10.0 + 2.2);
+          float curl = n1 * 0.6 + n2 * 0.4;
+          col *= 0.88 + 0.16 * curl;
         }
 
         // Designer-vinyl / soft matte-velvet 3D studio lighting (inspired by KuroCat app icon — ZERO KeyCat white outline!)
         vec3 n = normalize(vNormal);
-        if (uPlush > 0.01) {
-          n = normalize(n + vec3(tuftA - 0.5, tuftB - 0.5, tuftC - 0.5) * 0.16);
-        }
         vec3 v = normalize(vViewDir);
         float ndv = clamp(dot(n, v), 0.0, 1.0);
         // Pre-normalized (-0.28, 0.74, 0.62) and (0.58, 0.24, 0.45)
@@ -870,31 +862,17 @@ export class FurShaderSystem {
         // Keep crown-to-ear join seamlessly unified in value
         #ifdef CAT_BODY
           float earJoin = smoothstep(1.66, 1.94, p.y);
-          if (uPlush < 0.01) keyLit = mix(keyLit, max(keyLit, 0.56), earJoin * 0.55);
+          keyLit = mix(keyLit, max(keyLit, 0.56), earJoin * 0.55);
           // Subtle cozy contact AO right at desk base
           float baseAO = mix(0.84, 1.0, smoothstep(0.0, 0.24, p.y));
         #else
           float baseAO = 1.0;
         #endif
         #ifdef EAR
-          if (uPlush < 0.01) keyLit = mix(keyLit, 0.56, 0.48);
+          keyLit = mix(keyLit, 0.56, 0.48);
         #endif
 
-        if (uPlush > 0.01) {
-          float wrap = clamp(keyLit * 0.32 + 0.68, 0.0, 1.0);
-          col *= mix(0.90, 1.05, wrap) * baseAO;
-          col *= 0.955 + 0.075 * plushPile;
-          float tip = pow(plushPile, 2.2) * max(keyLit, 0.0);
-          col += vec3(0.04, 0.032, 0.024) * tip;
-          float furRim = pow(1.0 - clamp(ndv, 0.0, 1.0), 1.15);
-          float rimBreak = 0.4 + 0.6 * furNoise(p.xy * 36.0 + p.yz * 14.0);
-          #ifdef EAR
-            furRim = pow(1.0 - clamp(ndv, 0.0, 1.0), 0.8);
-            rimBreak = 0.2 + 0.8 * furNoise(p.xy * 30.0 + p.z * 8.0);
-            col *= 0.93 + 0.1 * furNoise(p.xz * 46.0 + p.y * 12.0);
-          #endif
-          col += vec3(0.22, 0.17, 0.13) * furRim * rimBreak;
-        } else if (uIsDarkFur > 0.5) {
+        if (uIsDarkFur > 0.5) {
           // True deep velvety jet-black in linear space (gamma-correct subtle sheen + crisp dark-velvet silhouette rim!)
           float velvetKey = pow(max(0.0, keyLit), 1.65);
           float velvetFill = max(0.0, fillLit) * 0.16;
@@ -912,26 +890,19 @@ export class FurShaderSystem {
           col *= 1.0 - uShade * 0.14 * pow(1.0 - ndv, 2.2);
         }
 
+        if (uPlush > 0.01) {
+          float furRim = pow(1.0 - clamp(ndv, 0.0, 1.0), 2.4);
+          col += vec3(0.04, 0.028, 0.02) * furRim;
+        }
+
         float outAlpha = 1.0;
         if (uShell > 0.001) {
+          // Even short pile. Smooth falloff only — no high-frequency cuts that read as scratches.
           float rim = pow(1.0 - clamp(ndv, 0.0, 1.0), 1.15);
-          if (uPlush > 0.01) {
-            // Outline only. Noise breaks the rim into fuzz; the facing surface stays discarded.
-            float bits = furNoise(p.xy * 42.0 + p.yz * 17.0);
-            float fuzz = 0.3 + 0.7 * bits;
-            #ifdef EAR
-              outAlpha = pow(rim, 2.6) * fuzz * 0.85;
-            #else
-              outAlpha = rim * rim * fuzz * 0.62;
-            #endif
-            col *= 0.9 + 0.12 * bits;
-            if (outAlpha < 0.06) discard;
-          } else {
-            float soft = 0.9 + 0.1 * furNoise(p.xy * 2.2);
-            outAlpha = rim * soft * 0.72;
-            col *= 0.96 + 0.06 * soft;
-            if (outAlpha < 0.04) discard;
-          }
+          float soft = 0.9 + 0.1 * furNoise(p.xy * 2.2);
+          outAlpha = rim * soft * 0.72;
+          col *= 0.96 + 0.06 * soft;
+          if (outAlpha < 0.04) discard;
         }
         gl_FragColor = vec4(col, outAlpha);
         #include <colorspace_fragment>

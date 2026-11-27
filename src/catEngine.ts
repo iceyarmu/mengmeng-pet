@@ -6054,15 +6054,11 @@ export class KuroCatEngine {
       paintBearPawPads(ctx, fx, fy, 18, 12);
     }
 
-    ctx.fillStyle = BEAR_COLORS.hoodie;
-    ctx.beginPath();
-    ctx.ellipse(hcx, hcy + 18, 64, 30, 0, 0, Math.PI * 2);
-    ctx.fill();
     paintBearHoodie(ctx, hcx, hcy, shoulder.y, base.y);
     const hoodBot = Math.max(hcy + 72, shoulder.y + 16);
     ctx.fillStyle = BEAR_COLORS.belly;
     ctx.beginPath();
-    ctx.ellipse(hcx, hoodBot + 8, 28, 18, 0, 0, Math.PI * 2);
+    ctx.ellipse(hcx, hoodBot + 18, 26, 22, 0, 0, Math.PI * 2);
     ctx.fill();
 
     ctx.save();
@@ -6070,29 +6066,29 @@ export class KuroCatEngine {
     ctx.rotate(this.headTilt);
     ctx.fillStyle = colorWithAlpha(s.furColor, 0.3);
     ctx.beginPath();
-    ctx.ellipse(0, -2, 78, 56, 0, 0, Math.PI * 2);
+    ctx.ellipse(0, -8, 74, 64, 0, 0, Math.PI * 2);
     ctx.fill();
     ctx.fillStyle = s.furColor;
     ctx.beginPath();
-    ctx.ellipse(0, -2, 72, 50, 0, 0, Math.PI * 2);
+    ctx.ellipse(0, -8, 68, 58, 0, 0, Math.PI * 2);
     ctx.fill();
     ctx.strokeStyle = outline;
     ctx.lineWidth = 2;
     ctx.stroke();
 
     for (const side of [-1, 1] as const) {
-      const ex = side * 40;
-      const ey = -36;
+      const ex = side * 30;
+      const ey = -58;
       ctx.fillStyle = s.furColor;
       ctx.beginPath();
-      ctx.arc(ex, ey, 13, 0, Math.PI * 2);
+      ctx.arc(ex, ey, 15, 0, Math.PI * 2);
       ctx.fill();
       ctx.strokeStyle = outline;
       ctx.lineWidth = 1.6;
       ctx.stroke();
       ctx.fillStyle = BEAR_COLORS.earInner;
       ctx.beginPath();
-      ctx.ellipse(ex, ey + 1, 8.2, 7.4, 0, 0, Math.PI * 2);
+      ctx.ellipse(ex, ey + 1, 9.2, 10, 0, 0, Math.PI * 2);
       ctx.fill();
     }
 
@@ -6827,8 +6823,8 @@ export class KuroCatEngine {
     let rx = (14.8 * eScale + this.typingHunch * 1.0) * (1 + curious * 0.06 + scruff * 0.09);
     let ry = (13.4 * eScale * eAspect - this.typingHunch * 0.5) * (1 + curious * 0.09 + scruff * 0.13);
     if (isBearSkin(s)) {
-      rx = 13.2;
-      ry = 13.2;
+      rx = 15.4;
+      ry = 15.4;
     }
 
     for (let idx = 0; idx < 2; idx++) {
@@ -7095,7 +7091,7 @@ export class KuroCatEngine {
     // Bear sleeves leave the cropped hoodie, so the forearm starts under the hem
     // instead of a full-length limb drawn across the chest.
     if (isBearSkin(s) && !isSmear) {
-      const pull = 0.12;
+      const pull = 0.42;
       sx += (px - sx) * pull;
       sy += (py - sy) * pull;
     }
@@ -7111,8 +7107,8 @@ export class KuroCatEngine {
     const wx = sx + ux * wristDist;
     const wy = sy + uy * wristDist;
     const bearArm = isBearSkin(s);
-    const rShoulder = (s.isDarkBase && s.bellyBibColor ? 13.8 : 15.2) * (bearArm ? 2.15 : 1);
-    const rWrist = 10.8 * (bearArm ? 2.2 : 1);
+    const rShoulder = (s.isDarkBase && s.bellyBibColor ? 13.8 : 15.2) * (bearArm ? 1.85 : 1);
+    const rWrist = 10.8 * (bearArm ? 1.9 : 1);
     const pawRx = 14.8 * (1 + squash * 0.14) * (bearArm ? 1.5 : 1);
     const pawRy = 12.0 * (1 - squash * 0.12) * (bearArm ? 1.42 : 1);
 
