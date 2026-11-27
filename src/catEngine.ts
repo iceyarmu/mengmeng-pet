@@ -13,6 +13,9 @@ import {
   BEAR_COLORS,
   isBearSkin,
   paintBearEyePatches,
+  BEAR_SHOULDER_X,
+  BEAR_SHOULDER_Y,
+  bearSleeveCuff,
   paintBearHoodie,
   paintBearLimb,
   paintBearMuzzle,
@@ -6012,6 +6015,41 @@ export class KuroCatEngine {
     }
   }
 
+  private bearBreath(): number {
+    return Math.sin(this.breathPhase) * (1.0 + this.sleepAmount * 0.65);
+  }
+
+  /** Shoulder joint and where the arm is reaching, in the same space as the hoodie. */
+  private bearArmAim(paw: PawState, breath: number): {
+    joint: { x: number; y: number };
+    end: { x: number; y: number };
+    idle: { x: number; y: number };
+    curl: { x: number; y: number };
+  } {
+    const sign: -1 | 1 = paw.side === 'left' ? -1 : 1;
+    const head = this.spinePoint(0.24, breath);
+    const base = this.spinePoint(1.0, breath);
+    const purr = this.squintAmount > 0.4 ? Math.sin(this.elapsed * 22) * 0.45 * this.squintAmount : 0;
+    const joint = { x: head.x + purr + sign * BEAR_SHOULDER_X, y: head.y + BEAR_SHOULDER_Y };
+    const idle = { x: joint.x + sign * 14, y: base.y - 4 };
+    const curl = { x: joint.x + sign * 20, y: joint.y + 64 };
+    const drop =
+      paw.mode === 'mouse'
+        ? Math.max(this.mouseLeftPress, this.mouseRightPress, this.mouseMiddlePress) * 1.8
+        : 0;
+    const active = { x: paw.pos.x, y: paw.pos.y + drop };
+    const activeW = paw.mode === 'peek' ? 0 : Math.max(0, 1 - paw.idleWeight - paw.curlWeight);
+    const w = paw.idleWeight + paw.curlWeight + activeW;
+    const end =
+      w < 0.001
+        ? idle
+        : {
+            x: (idle.x * paw.idleWeight + curl.x * paw.curlWeight + active.x * activeW) / w,
+            y: (idle.y * paw.idleWeight + curl.y * paw.curlWeight + active.y * activeW) / w,
+          };
+    return { joint, end, idle, curl };
+  }
+
   /** Round plush teddy, matching the 3D 熊熊 instead of the cat spine silhouette. */
   private drawBearFigure(
     ctx: CanvasRenderingContext2D,
@@ -6056,7 +6094,9 @@ export class KuroCatEngine {
       paintBearPawPads(ctx, fx, fy, 18, 12);
     }
 
-    paintBearHoodie(ctx, hcx, hcy, shoulder.y, base.y);
+    const leftAim = this.bearArmAim(this.leftPaw, breath);
+    const rightAim = this.bearArmAim(this.rightPaw, breath);
+    paintBearHoodie(ctx, hcx, hcy, shoulder.y, base.y, leftAim.end, rightAim.end);
     const hoodBot = Math.max(hcy + 72, shoulder.y + 16);
     ctx.fillStyle = BEAR_COLORS.belly;
     ctx.beginPath();
@@ -7124,8 +7164,9 @@ export class KuroCatEngine {
     isSmear = false,
   ): void {
     if (isBearSkin(s)) {
-      const ox = side === 'left' ? -16 : 16;
-      paintBearLimb(ctx, sx + ox, sy - 2, px, py, s.furColor, !isSmear);
+      const aim = this.bearArmAim(side === 'left' ? this.leftPaw : this.rightPaw, this.bearBreath());
+      const cuff = bearSleeveCuff(aim.joint.x, aim.joint.y, aim.end.x, aim.end.y, side === 'left' ? -1 : 1);
+      paintBearLimb(ctx, cuff.x, cuff.y, px, py, s.furColor, false);
       return;
     }
     // Keep dark-coat tuxedo shoulders cleanly outside the white chest bib
@@ -7353,18 +7394,11 @@ export class KuroCatEngine {
     const cp = this.getLiveCurledPawPos(paw, breath);
     const sign = paw.side === 'left' ? -1 : 1;
     if (isBearSkin(s)) {
-      const head = this.spinePoint(0.24, breath);
+      const aim = this.bearArmAim(paw, breath);
+      const cuff = bearSleeveCuff(aim.joint.x, aim.joint.y, aim.end.x, aim.end.y, sign);
       ctx.save();
       ctx.globalAlpha = alpha;
-      paintBearLimb(
-        ctx,
-        head.x + sign * 74,
-        head.y + 64,
-        head.x + sign * 90,
-        head.y + 128,
-        s.furColor,
-        true,
-      );
+      paintBearLimb(ctx, cuff.x, cuff.y, aim.curl.x, aim.curl.y, s.furColor, false);
       ctx.restore();
       return;
     }
@@ -7468,17 +7502,9 @@ export class KuroCatEngine {
     innerBotX: number,
   ): void {
     if (isBearSkin(s)) {
-      const head = this.spinePoint(0.24, 0);
-      const base = this.spinePoint(1.0, 0);
-      paintBearLimb(
-        ctx,
-        head.x + sign * 74,
-        head.y + 64,
-        head.x + sign * 82,
-        base.y - 2,
-        s.furColor,
-        true,
-      );
+      const aim = this.bearArmAim(paw, this.bearBreath());
+      const cuff = bearSleeveCuff(aim.joint.x, aim.joint.y, aim.end.x, aim.end.y, sign);
+      paintBearLimb(ctx, cuff.x, cuff.y, aim.idle.x, aim.idle.y, s.furColor, false);
       return;
     }
     const armPart = paw.side === 'left' ? 'leftArm' : 'rightArm';
