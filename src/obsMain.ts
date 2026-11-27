@@ -104,10 +104,19 @@ function layoutObsBubble(el: HTMLElement | null): void {
   const use3d = Boolean(active3d && engine3d && !canvas3d.classList.contains('hidden'));
   const canvasEl = use3d ? canvas3d : canvas;
   const collapsed = el.classList.contains('is-collapsed');
-  const restEar = use3d ? engine3d!.restEarTopCssY() : engine.restEarTopCssY();
   const { extra } = collapsed
-    ? layoutStatusBadge(el, canvasEl.clientWidth, canvasEl.clientHeight, restEar)
-    : layoutStatusBubble(el, restEar, canvasEl.clientHeight, use3d);
+    ? layoutStatusBadge(
+        el,
+        canvasEl.clientWidth,
+        canvasEl.clientHeight,
+        use3d ? engine3d!.restBadgeCornerCss() : engine.restBadgeCornerCss(),
+      )
+    : layoutStatusBubble(
+        el,
+        use3d ? engine3d!.restEarTopCssY() : engine.restEarTopCssY(),
+        canvasEl.clientHeight,
+        use3d,
+      );
   void applyBubbleHeadroom(extra, () => {
     engine.resize();
     engine3d?.resize();

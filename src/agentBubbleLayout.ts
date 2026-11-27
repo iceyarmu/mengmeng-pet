@@ -10,8 +10,17 @@ export interface BubbleLayout {
   extra: number;
 }
 
-/** Inset of the collapsed pill from the stage's top and right edges. */
-export const BADGE_INSET = 10;
+/** Gap between the collapsed pill and the ear's reach. */
+export const BADGE_GAP = 8;
+/** Keep the pill this far inside the stage edge. */
+export const BADGE_INSET = 8;
+
+export interface RestEarCorner {
+  /** CSS x of the right ear's outer reach, canvas-relative. Rest pose plus sway. */
+  right: number;
+  /** CSS y of the right ear's highest reach, canvas-relative. Rest pose plus lift. */
+  top: number;
+}
 
 /**
  * Place a status bubble. In 3D (and whenever a top-pinned bubble would cover
@@ -59,37 +68,43 @@ export function layoutStatusBubble(
 }
 
 /**
- * Pin the collapsed badge to the stage's top-right corner.
- * `restEarTop` is the ear top in the bear's rest pose, canvas-relative.
- * It only decides whether the window needs a little headroom so the pill
- * clears the ears. It is not an animation sample, and the pill's pixel
- * position does not follow the head.
+ * Pin the collapsed badge just above the right ear.
+ * `corner` is the ear's reach in the rest pose, already padded for typing
+ * sway and ear lift. It is not a live sample, so the pill does not follow the bob.
  */
 export function layoutStatusBadge(
   el: HTMLElement,
-  _canvasWidth: number,
+  canvasWidth: number,
   canvasHeight: number,
-  restEarTop: number,
+  corner: RestEarCorner,
 ): BubbleLayout {
+  const width = Math.max(1, canvasWidth);
   const height = Math.max(1, canvasHeight);
   el.classList.add('anchor-badge');
   el.classList.remove('anchor-above');
-  el.style.left = 'auto';
   el.style.transform = 'none';
-  el.style.right = `${BADGE_INSET}px`;
+  el.style.right = 'auto';
 
   const pill = el.querySelector<HTMLElement>('.agent-status-pill');
+  const pillW = Math.max(28, Math.round(pill?.offsetWidth || el.offsetWidth || 55));
   const pillH = Math.max(22, Math.round(pill?.offsetHeight || 24));
   const tip = el.querySelector<HTMLElement>('.agent-status-tip.is-open');
   const tipH = tip && tip.offsetHeight > 0 ? Math.round(tip.offsetHeight) + 6 : 0;
-  const ear = Number.isFinite(restEarTop) ? restEarTop : height * 0.12;
-  // Lift only as far as the rest pose needs. Typing bob does not change this.
-  const overlap = Math.max(0, BADGE_INSET + pillH + BUBBLE_EAR_GAP - ear);
-  const pillTop = BADGE_INSET - overlap;
+
+  const earRight = Number.isFinite(corner.right) ? corner.right : width * 0.62;
+  const earTop = Number.isFinite(corner.top) ? corner.top : height * 0.2;
+  // Just past the ear's outer top corner. The reach pad already clears the bob.
+  let pillLeft = Math.round(earRight + BADGE_GAP);
+  let pillTop = Math.round(earTop - BADGE_GAP - pillH);
+  const maxLeft = width - BADGE_INSET - pillW;
+  if (pillLeft > maxLeft) pillLeft = maxLeft;
+  if (pillLeft < BADGE_INSET) pillLeft = BADGE_INSET;
+
   const tipTop = pillTop - tipH;
   const aboveCanvas = Math.max(0, -Math.min(pillTop, tipTop));
   const extra = aboveCanvas > 0 ? Math.ceil(aboveCanvas + BUBBLE_TOP_MARGIN) : 0;
 
+  el.style.left = `${pillLeft}px`;
   el.style.top = 'auto';
   el.style.bottom = `${Math.round(height - pillTop - pillH)}px`;
   return { anchored: true, extra };

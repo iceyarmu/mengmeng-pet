@@ -2308,6 +2308,56 @@ export class KuroCatEngine3D {
   }
 
   /**
+   * Viewer's right ear at rest, padded by the ear-perk lift.
+   * A fixed screen corner for the collapsed pill. Not the live pose.
+   */
+  public restBadgeCornerCss(): { right: number; top: number } {
+    const h = Math.max(1, this.canvas.clientHeight);
+    const w = Math.max(1, this.canvas.clientWidth);
+    const cam = this.camera.clone();
+    const el = (this.orbitElevTarget * Math.PI) / 180;
+    const az = (this.orbitAzimuthTarget * Math.PI) / 180;
+    const is108 = this.desk.getLayoutId() === '108';
+    const baseDist = is108 ? 9.7 : 8.1;
+    const reqHalfW = is108 ? 1.98 : 1.56;
+    const tanHalfFov = Math.tan((cam.fov * Math.PI) / 360);
+    const aspectFitDist = reqHalfW / (tanHalfFov * Math.max(0.55, cam.aspect));
+    const dist = Math.max(baseDist, aspectFitDist) / Math.max(0.25, this.renderScale);
+    cam.position.set(
+      this.camAnchor.x + Math.sin(az) * Math.cos(el) * dist,
+      this.camAnchor.y + Math.sin(el) * dist,
+      this.camAnchor.z + Math.cos(az) * Math.cos(el) * dist,
+    );
+    cam.lookAt(this.camAnchor);
+    cam.updateMatrixWorld(true);
+    const scale = this.catRoot.scale.y || 1;
+    const project = (lx: number, ly: number, lz: number) => {
+      const p = this.tmpV1.set(lx, ly, lz).multiplyScalar(scale).add(this.homePos).project(cam);
+      return { x: (p.x * 0.5 + 0.5) * w, y: (1 - p.y) * 0.5 * h };
+    };
+    let best: { right: number; top: number; cx: number } | null = null;
+    for (const e of this.ears) {
+      const geo = e.mesh.geometry;
+      if (!geo.boundingBox) geo.computeBoundingBox();
+      const maxY = geo.boundingBox?.max.y ?? 0.32;
+      const maxX = Math.max(Math.abs(geo.boundingBox?.min.x ?? 0), geo.boundingBox?.max.x ?? 0.12);
+      const baseY = HEAD_CY + this.earMountY + maxY * e.group.scale.y;
+      const tip = project(e.s * this.earMountX, baseY, this.earMountZ);
+      const raised = project(e.s * this.earMountX, baseY + maxY * e.group.scale.y * 0.22, this.earMountZ);
+      const side = project(
+        e.s * (this.earMountX + maxX * e.group.scale.x),
+        baseY,
+        this.earMountZ,
+      );
+      const top = Math.min(tip.y, raised.y);
+      const right = Math.max(tip.x, side.x);
+      if (!best || right > best.cx) best = { right, top, cx: right };
+    }
+    if (!best || !Number.isFinite(best.top)) return { right: w * 0.68, top: h * 0.18 };
+    return { right: best.right, top: best.top };
+  }
+
+  /**
    * Highest ear tip with the head at rest: no hunch, squash, or ear flick.
    * Used to reserve bubble headroom without following the typing bob.
    */
