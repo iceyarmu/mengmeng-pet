@@ -2572,11 +2572,8 @@ export class KuroCatEngine3D {
       for (const child of hp.mesh.children) child.visible = bear;
     }
     this.bearCostume?.setActive(bear);
-    // One thin, broken coat. Thicker copies drew solid ghost rings.
-    for (const shell of this.furShells) {
-      const offset = shell.userData.shellOffset as number;
-      shell.visible = bear && offset <= 0.026;
-    }
+    // Extra coats read as rings or speckles. Fuzz is the soft rim in the coat shader.
+    for (const shell of this.furShells) shell.visible = false;
     if (bear) {
       const eyeX = 0.232 * this.currentContour.eyeSpacing;
       const eyeY = 0.04;

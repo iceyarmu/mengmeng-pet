@@ -843,24 +843,23 @@ export class FurShaderSystem {
           col = mix(col, uTailTip, smoothstep(0.70, 0.90, vAlong) * uTailTipAmt);
         #endif
 
-        // Curly plush pile (熊熊 only). Two soft scales: clumps plus short fiber. Cats stay at uPlush 0.
+        // Even fine plush (熊熊 only). High frequency, low contrast — no large blotches. Cats stay at 0.
         float plushPile = 0.0;
         if (uPlush > 0.01) {
-          float a = furNoise(p.xy * 9.5 + p.z * 4.0);
-          float b = furNoise(p.yz * 11.0 + 2.4);
-          float c = furNoise(p.xz * 8.5 + 6.2);
-          float clump = smoothstep(0.28, 0.74, a * 0.5 + b * 0.3 + c * 0.2);
-          float fiber = furNoise(p.xy * 22.0 + vec2(p.z * 6.0, 1.3));
-          plushPile = clump * 0.7 + fiber * 0.3;
+          float f1 = furNoise(p.xy * 30.0 + p.z * 8.0);
+          float f2 = furNoise(p.yz * 34.0 + 2.7);
+          float f3 = furNoise(p.xz * 27.0 + 5.1);
+          float fiber = f1 * 0.42 + f2 * 0.34 + f3 * 0.24;
+          plushPile = smoothstep(0.40, 0.68, fiber);
         }
 
         // Designer-vinyl / soft matte-velvet 3D studio lighting (inspired by KuroCat app icon — ZERO KeyCat white outline!)
         vec3 n = normalize(vNormal);
         if (uPlush > 0.01) {
-          float bx = furNoise(p.xy * 9.0) - 0.5;
-          float by = furNoise(p.yz * 10.5 + 2.1) - 0.5;
-          float bz = furNoise(p.xz * 8.5 + 4.8) - 0.5;
-          n = normalize(n + vec3(bx, by, bz) * 1.15);
+          float bx = furNoise(p.xy * 28.0) - 0.5;
+          float by = furNoise(p.yz * 32.0 + 1.7) - 0.5;
+          float bz = furNoise(p.xz * 26.0 + 4.2) - 0.5;
+          n = normalize(n + vec3(bx, by, bz) * 0.52);
         }
         vec3 v = normalize(vViewDir);
         float ndv = clamp(dot(n, v), 0.0, 1.0);
@@ -882,14 +881,13 @@ export class FurShaderSystem {
         #endif
 
         if (uPlush > 0.01) {
-          float wrap = clamp(keyLit * 0.7 + 0.3, 0.0, 1.0);
-          col *= mix(0.66, 1.0, wrap) * baseAO;
-          col *= mix(0.74, 1.22, plushPile);
-          float tip = pow(clamp(plushPile, 0.0, 1.0), 1.45) * max(keyLit, 0.0);
-          col += vec3(0.055, 0.044, 0.034) * tip;
-          float furRim = pow(1.0 - clamp(ndv, 0.0, 1.0), 1.5);
-          float rimBreak = 0.22 + 0.78 * furNoise(p.xy * 19.0 + p.yz * 2.5);
-          col += vec3(0.07, 0.052, 0.040) * furRim * rimBreak;
+          float wrap = clamp(keyLit * 0.5 + 0.5, 0.0, 1.0);
+          col *= mix(0.82, 1.04, wrap) * baseAO;
+          col *= mix(0.93, 1.07, plushPile);
+          float tip = pow(clamp(plushPile, 0.0, 1.0), 1.6) * max(keyLit, 0.0);
+          col += vec3(0.028, 0.022, 0.016) * tip;
+          float furRim = pow(1.0 - clamp(ndv, 0.0, 1.0), 1.9);
+          col += vec3(0.05, 0.038, 0.030) * furRim;
         } else if (uIsDarkFur > 0.5) {
           // True deep velvety jet-black in linear space (gamma-correct subtle sheen + crisp dark-velvet silhouette rim!)
           float velvetKey = pow(max(0.0, keyLit), 1.65);
