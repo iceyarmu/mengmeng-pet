@@ -66,7 +66,7 @@ const liveCloseBtnEl = document.getElementById('live-close-btn') as HTMLButtonEl
 const liveSwatchButtons = Array.from(
   document.querySelectorAll<HTMLButtonElement>('#live-toolbar [data-chroma]'),
 );
-const agentBubbleEl = document.getElementById('agent-bubble') as HTMLDivElement | null;
+const agentBubbleStack = document.getElementById('agent-bubble-stack');
 const engine = new KuroCatEngine(canvas);
 
 let engine3d: KuroCatEngine3D | null = null;
@@ -77,7 +77,7 @@ let privacyActive = false;
 let gameActive = false;
 
 const obsAgentCompanion = new AgentCompanionController({
-  bubbleEl: agentBubbleEl,
+  stackEl: agentBubbleStack,
   getTarget: () => (active3d && engine3d ? engine3d : engine),
   is3DTarget: () => Boolean(active3d && engine3d),
   allowSound: () => false,

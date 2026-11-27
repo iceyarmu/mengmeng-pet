@@ -260,10 +260,19 @@ KuroCat 单文件原生内置 **Stdio** 与 **本机 Streamable HTTP（`127.0.0.
 | `switch_cat` | 按 ID 立即切换桌面当前显示的猫咪 |
 | `delete_cat` | 删除自定义猫咪（或重置被覆写的内置皮肤） |
 | `get_settings` / `update_settings` | 读取或修改缩放比例、键盘配列、气泡、呼噜声、穿透锁定与开机自启 |
-| `set_agent_status` | 同步 AI 编程代理状态（思考/编码/执行命令/待确认/出错/完工） |
+| `set_agent_status` | 同步 AI 编程代理状态（思考/编码/执行命令/待确认/出错/完工）。可选 `taskId`：不同任务叠多个气泡，缺省时每个来源仍只有一个气泡 |
 | `trigger_action` | 触发摸头、开心、生气、打瞌睡等桌面互动动作 |
 
 自定义猫咪配置保存在 `%APPDATA%\kuro-cat-pet\cats.json`（Windows）或 `~/Library/Application Support/kuro-cat-pet/cats.json`（macOS），支持手动编辑热重载。
+
+**并行任务气泡。** `POST http://127.0.0.1:27420/hook`（以及 `/agent/event`、`set_agent_status`）接受可选字段 `taskId`（也接受 `task_id`）和短标签 `taskLabel`。同一个来源下，不同 `taskId` 各占一个气泡，自下而上叠在宠物头顶，最新的一条离耳朵最近；相同 `taskId` 原地更新；`done` / `idle` / 清空只收起那一条。不带 `taskId` 时行为和以前一样：每个来源只保留一个气泡。Codex / Claude 的 `--hook` 会从钩子 stdin 里读取已有的 `turn_id`、`thread-id` 或 `session_id`，有就当成任务编号。同时最多露出 4 条，更早的收成 `+N`。
+
+```bash
+curl -s -X POST http://127.0.0.1:27420/hook -H 'Content-Type: application/json' \
+  -d '{"status":"working","source":"Codex","taskId":"turn-a","taskLabel":"接口","text":"正在改登录接口"}'
+curl -s -X POST http://127.0.0.1:27420/hook -H 'Content-Type: application/json' \
+  -d '{"status":"thinking","source":"Codex","taskId":"turn-b","text":"正在读一条很长的路径 src/agentCompanion.ts 并确认气泡会换行而不是被省略"}'
+```
 
 </details>
 

@@ -485,6 +485,10 @@ function initPlayground(): void {
     document.documentElement.style.background = '#14161c';
     document.body.style.margin = '0';
     document.body.style.background = '#14161c';
+    const shotHint = document.getElementById('stage-hint');
+    if (shotHint) shotHint.style.display = 'none';
+    const shotPill = document.getElementById('stage-status-pill');
+    if (shotPill) shotPill.style.display = 'none';
   }
   let currentTailMode: TailKeyMode = 'smart';
   let currentTailKeyIds: string[] = [...DEFAULT_TAIL_KEY_IDS];
@@ -609,7 +613,7 @@ function initPlayground(): void {
       webTailPickerBar.classList.toggle('hidden', !tailPickerOpen);
     }
     if (stageHint) {
-      stageHint.style.display = tailPickerOpen ? 'none' : '';
+      stageHint.style.display = tailPickerOpen || shotStage ? 'none' : '';
     }
     if (webTailPickerTitle) {
       webTailPickerTitle.textContent = tailPickerHintOverride
@@ -1285,25 +1289,36 @@ function initPlayground(): void {
     if (pose === 'sleep') engine.triggerSleepDemo();
   }
   const placeShotBubble = () => {
-    const bubbleText = bootQuery.get('bubble');
-    const bubbleEl = document.getElementById('agent-bubble');
-    if (!bubbleText || !bubbleEl) return;
-    const full = bubbleText.replace(/\s+/g, ' ').trim();
-    bubbleEl.textContent = full;
-    bubbleEl.title = full;
-    bubbleEl.setAttribute('aria-label', full);
-    bubbleEl.dataset.tone = bootQuery.get('tone') || 'working';
-    bubbleEl.classList.remove('hidden', 'is-clamped');
+    const stack = document.getElementById('agent-bubble-stack');
+    const items = readShotBubbles(bootQuery);
+    if (!stack || items.length === 0) return;
+    stack.replaceChildren();
+    stack.classList.remove('hidden');
+    items.forEach((item, index) => {
+      const el = document.createElement('div');
+      el.className = 'agent-bubble';
+      el.dataset.tone = item.tone;
+      el.dataset.taskId = item.taskId;
+      const full = item.text.replace(/\s+/g, ' ').trim();
+      el.textContent = full;
+      el.title = full;
+      el.setAttribute('aria-label', full);
+      el.style.opacity = index === items.length - 1 ? '1' : index === items.length - 2 ? '0.9' : '0.78';
+      stack.appendChild(el);
+    });
     const hint = document.getElementById('stage-hint');
     if (hint) hint.style.display = 'none';
     let tries = 0;
     const settle = () => {
-      const style = getComputedStyle(bubbleEl);
-      const line = parseFloat(style.lineHeight) || 15;
-      const pad = (parseFloat(style.paddingTop) || 0) + (parseFloat(style.paddingBottom) || 0);
-      const border = (parseFloat(style.borderTopWidth) || 0) + (parseFloat(style.borderBottomWidth) || 0);
-      bubbleEl.classList.remove('is-clamped');
-      if (bubbleEl.scrollHeight > line * 5 + pad + border + 1) bubbleEl.classList.add('is-clamped');
+      const pills = [...stack.querySelectorAll<HTMLElement>('.agent-bubble')];
+      for (const el of pills) {
+        const style = getComputedStyle(el);
+        const line = parseFloat(style.lineHeight) || 15;
+        const pad = (parseFloat(style.paddingTop) || 0) + (parseFloat(style.paddingBottom) || 0);
+        const border = (parseFloat(style.borderTopWidth) || 0) + (parseFloat(style.borderBottomWidth) || 0);
+        el.classList.remove('is-clamped');
+        if (el.scrollHeight > line * 5 + pad + border + 1) el.classList.add('is-clamped');
+      }
       const use3d = Boolean(active3d && engine3d && canvas3d && !canvas3d.classList.contains('hidden'));
       const canvasEl = use3d ? canvas3d! : canvas;
       const ear = use3d ? engine3d!.earTopCssY() : engine.earTopCssY();
@@ -1311,7 +1326,7 @@ function initPlayground(): void {
         requestAnimationFrame(settle);
         return;
       }
-      const { extra, anchored } = layoutStatusBubble(bubbleEl, ear, canvasEl.clientHeight, use3d);
+      const { extra, anchored } = layoutStatusBubble(stack, ear, canvasEl.clientHeight, use3d);
       if (extra > 0) {
         const base = canvasEl.clientHeight;
         viewport.style.height = `${base + extra}px`;
@@ -1324,17 +1339,18 @@ function initPlayground(): void {
         if (use3d) engine3d!.resize();
         else engine.resize();
       }
-      const bubbleRect = bubbleEl.getBoundingClientRect();
+      const bubbleRect = stack.getBoundingClientRect();
       const canvasRect = canvasEl.getBoundingClientRect();
       (window as unknown as { __bubbleMetrics?: unknown }).__bubbleMetrics = {
         extra,
         anchored,
         ear: Math.round(ear),
+        count: pills.length,
         bubbleTop: Math.round(bubbleRect.top - canvasRect.top),
         bubbleBottom: Math.round(bubbleRect.bottom - canvasRect.top),
         bubbleH: Math.round(bubbleRect.height),
         bubbleW: Math.round(bubbleRect.width),
-        lines: bubbleEl.classList.contains('is-clamped') ? 'clamped' : 'open',
+        gapToEar: Math.round(canvasRect.top + ear - bubbleRect.bottom),
       };
     };
     requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(settle)));
@@ -1345,6 +1361,37 @@ function initPlayground(): void {
     engine.resize();
     engine3d?.resize();
   }
+}
+
+function readShotBubbles(query: URLSearchParams): Array<{ text: string; tone: string; taskId: string }> {
+  const raw = query.get('bubbles');
+  if (raw) {
+    try {
+      const parsed = JSON.parse(raw) as unknown;
+      if (Array.isArray(parsed)) {
+        return parsed.flatMap((item, index) => {
+          if (typeof item === 'string') {
+            const text = item.trim();
+            return text ? [{ text, tone: 'working', taskId: String(index + 1) }] : [];
+          }
+          if (!item || typeof item !== 'object') return [];
+          const rec = item as { text?: string; tone?: string; taskId?: string; task_id?: string };
+          const text = String(rec.text || '').trim();
+          if (!text) return [];
+          return [{
+            text,
+            tone: rec.tone || 'working',
+            taskId: String(rec.taskId || rec.task_id || index + 1),
+          }];
+        });
+      }
+    } catch {
+      /* Fall through to the single-bubble query. */
+    }
+  }
+  const one = query.get('bubble');
+  if (!one) return [];
+  return [{ text: one, tone: query.get('tone') || 'working', taskId: '' }];
 }
 
 function initMcpCodeTabs(): void {

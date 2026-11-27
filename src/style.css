@@ -980,13 +980,46 @@ html.win7-ulw-mode .floating-side-menu {
   background: rgba(255, 92, 92, 0.18);
 }
 
-/* AI Coding Companion floating status pill. Short text stays a compact pill;
-   longer text grows, then wraps, and only clamps after five lines. */
-.agent-bubble {
+/* Stack of status pills. The column is anchored; each pill wraps like before.
+   Newest task sits at the bottom, closest to the pet. */
+.agent-bubble-stack {
   position: fixed;
   top: 8px;
   left: 50%;
   transform: translateX(-50%);
+  z-index: 45;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  box-sizing: border-box;
+  width: max-content;
+  max-width: min(360px, calc(100vw - 16px));
+  pointer-events: none;
+}
+
+.agent-bubble-stack.anchor-above {
+  top: auto;
+}
+
+.agent-bubble-stack.hidden {
+  display: none;
+}
+
+.agent-bubble-more {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(20, 22, 28, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  color: #f2f4f8;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.3;
+  pointer-events: auto;
+}
+
+.agent-bubble {
+  position: relative;
   box-sizing: border-box;
   width: max-content;
   max-width: min(360px, calc(100vw - 16px));
@@ -1005,13 +1038,7 @@ html.win7-ulw-mode .floating-side-menu {
   line-break: strict;
   pointer-events: auto;
   box-shadow: 0 4px 14px rgba(0, 0, 0, 0.34);
-  z-index: 45;
   animation: agentBubbleIn 0.18s ease-out;
-}
-
-.agent-bubble.anchor-above {
-  top: auto;
-  bottom: 8px;
 }
 
 .agent-bubble.is-clamped {
@@ -1065,11 +1092,11 @@ html.agent-bubble-room #obs-canvas-3d {
 @keyframes agentBubbleIn {
   from {
     opacity: 0;
-    transform: translate(-50%, -4px) scale(0.96);
+    transform: translateY(-4px) scale(0.96);
   }
   to {
     opacity: 1;
-    transform: translate(-50%, 0) scale(1);
+    transform: none;
   }
 }
 

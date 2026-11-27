@@ -200,7 +200,7 @@ const btnTailDoneEl = document.getElementById('btn-tail-done') as HTMLButtonElem
 const btnTailCancelEl = document.getElementById('btn-tail-cancel') as HTMLButtonElement;
 const tailModeBadgeEl = document.getElementById('tail-mode-badge') as HTMLSpanElement;
 const tailKeysCountEl = document.getElementById('tail-keys-count') as HTMLSpanElement;
-const agentBubbleEl = document.getElementById('agent-bubble') as HTMLDivElement | null;
+const agentBubbleStack = document.getElementById('agent-bubble-stack');
 const engine = new KuroCatEngine(canvas);
 engine.onDeepSleep = () => {
   void invoke('trim_idle_memory').catch(() => {});
@@ -218,7 +218,7 @@ let privacyActive = false;
 let gameActive = false;
 
 const agentCompanion = new AgentCompanionController({
-  bubbleEl: agentBubbleEl,
+  stackEl: agentBubbleStack,
   getTarget: () => (active3d && engine3d ? engine3d : engine),
   is3DTarget: () => Boolean(active3d && engine3d),
   allowSound: () => settings.soundEnabled !== false,
@@ -233,7 +233,7 @@ function resizePetSurfaces(): void {
 }
 
 /** Keep a wrapped status bubble above the ears and inside the pet window. */
-async function fitAgentBubbleToWindow(el: HTMLDivElement | null): Promise<void> {
+async function fitAgentBubbleToWindow(el: HTMLElement | null): Promise<void> {
   if (!el) {
     await applyBubbleHeadroom(0, resizePetSurfaces);
     return;

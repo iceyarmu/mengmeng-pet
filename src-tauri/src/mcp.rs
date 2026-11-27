@@ -39,6 +39,12 @@ pub struct AgentCompanionEvent {
     pub sound: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ttl_ms: Option<u64>,
+    /// Parallel tasks stack their own bubbles. Missing means one bubble per source.
+    #[serde(default, skip_serializing_if = "Option::is_none", alias = "task_id")]
+    pub task_id: Option<String>,
+    /// Short label drawn on that task's bubble, when the client sends one.
+    #[serde(default, skip_serializing_if = "Option::is_none", alias = "task_label")]
+    pub task_label: Option<String>,
     #[serde(default)]
     pub ts: u64,
 }
@@ -134,6 +140,42 @@ fn label_for_tool(tool_name: &str) -> (&'static str, bool) {
     }
 }
 
+fn json_str<'a>(raw: &'a Value, keys: &[&str]) -> Option<&'a str> {
+    keys.iter().find_map(|key| {
+        raw.get(*key)
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    })
+}
+
+/// Explicit `taskId` / `task_id` wins. Otherwise a Codex/Claude hook stdin id
+/// (`turn_id`, `thread-id`, `session_id`, …) keeps parallel tasks apart.
+fn extract_task_id(raw: &Value) -> Option<String> {
+    json_str(
+        raw,
+        &[
+            "taskId",
+            "task_id",
+            "turnId",
+            "turn_id",
+            "threadId",
+            "thread_id",
+            "thread-id",
+            "conversationId",
+            "conversation_id",
+            "sessionId",
+            "session_id",
+        ],
+    )
+    .and_then(|s| clean_short_text(s, 64))
+}
+
+fn extract_task_label(raw: &Value) -> Option<String> {
+    json_str(raw, &["taskLabel", "task_label", "taskName", "task_name"])
+        .and_then(|s| clean_short_text(s, 24))
+}
+
 fn detect_hook_source(raw: &Value, source_hint: Option<&str>) -> String {
     if let Some(s) = source_hint.and_then(|v| clean_short_text(v, 24)) {
         return s;
@@ -193,6 +235,8 @@ pub fn parse_hook_payload(
 ) -> Option<AgentCompanionEvent> {
     let ts = now_epoch_ms();
     let source = detect_hook_source(raw, source_hint);
+    let task_id = extract_task_id(raw);
+    let task_label = extract_task_label(raw);
     let override_text = text_hint
         .or_else(|| raw.get("text").and_then(|v| v.as_str()))
         .or_else(|| raw.get("message").and_then(|v| v.as_str()))
@@ -211,7 +255,9 @@ pub fn parse_hook_payload(
                 kind: "action".to_string(),
                 status: None,
                 action: Some(action.to_string()),
-                source: Some(source),
+                source: Some(source.clone()),
+                task_id: task_id.clone(),
+                task_label: task_label.clone(),
                 text: override_text,
                 tool: None,
                 auto_type: Some(false),
@@ -236,7 +282,9 @@ pub fn parse_hook_payload(
                 kind: "status".to_string(),
                 status: Some(status.to_string()),
                 action: None,
-                source: Some(source),
+                source: Some(source.clone()),
+                task_id: task_id.clone(),
+                task_label: task_label.clone(),
                 text: override_text.or(default_text),
                 tool: raw
                     .get("tool")
@@ -257,7 +305,9 @@ pub fn parse_hook_payload(
                 kind: "status".to_string(),
                 status: Some("done".to_string()),
                 action: None,
-                source: Some(source),
+                source: Some(source.clone()),
+                task_id: task_id.clone(),
+                task_label: task_label.clone(),
                 text: override_text.or_else(|| Some("任务完成！".to_string())),
                 tool: None,
                 auto_type: Some(false),
@@ -284,7 +334,9 @@ pub fn parse_hook_payload(
                 kind: "bubble".to_string(),
                 status: None,
                 action: None,
-                source: Some(source),
+                source: Some(source.clone()),
+                task_id: task_id.clone(),
+                task_label: task_label.clone(),
                 text: Some(txt),
                 tool: None,
                 auto_type: Some(false),
@@ -321,7 +373,9 @@ pub fn parse_hook_payload(
             kind: "status".to_string(),
             status: Some("idle".to_string()),
             action: None,
-            source: Some(source),
+            source: Some(source.clone()),
+            task_id: task_id.clone(),
+            task_label: task_label.clone(),
             text: override_text.or_else(|| Some("已连接，待命中".to_string())),
             tool: None,
             auto_type: Some(false),
@@ -333,7 +387,9 @@ pub fn parse_hook_payload(
             kind: "status".to_string(),
             status: Some("idle".to_string()),
             action: None,
-            source: Some(source),
+            source: Some(source.clone()),
+            task_id: task_id.clone(),
+            task_label: task_label.clone(),
             text: None,
             tool: None,
             auto_type: Some(false),
@@ -345,7 +401,9 @@ pub fn parse_hook_payload(
             kind: "status".to_string(),
             status: Some("working".to_string()),
             action: None,
-            source: Some(source),
+            source: Some(source.clone()),
+            task_id: task_id.clone(),
+            task_label: task_label.clone(),
             text: override_text.or_else(|| Some("思考写代码中…".to_string())),
             tool: None,
             auto_type: Some(explicit_auto_type.unwrap_or(true)),
@@ -360,7 +418,9 @@ pub fn parse_hook_payload(
                     kind: "status".to_string(),
                     status: Some("error".to_string()),
                     action: None,
-                    source: Some(source),
+                    source: Some(source.clone()),
+                    task_id: task_id.clone(),
+                    task_label: task_label.clone(),
                     text: override_text.or_else(|| Some("工具执行出错".to_string())),
                     tool: clean_short_text(tool_name, 36),
                     auto_type: Some(false),
@@ -374,7 +434,9 @@ pub fn parse_hook_payload(
                 kind: "status".to_string(),
                 status: Some("working".to_string()),
                 action: None,
-                source: Some(source),
+                source: Some(source.clone()),
+                task_id: task_id.clone(),
+                task_label: task_label.clone(),
                 text: override_text.or_else(|| Some(label.to_string())),
                 tool: clean_short_text(tool_name, 36),
                 auto_type: Some(explicit_auto_type.unwrap_or(auto_type)),
@@ -387,7 +449,9 @@ pub fn parse_hook_payload(
             kind: "status".to_string(),
             status: Some("error".to_string()),
             action: None,
-            source: Some(source),
+            source: Some(source.clone()),
+            task_id: task_id.clone(),
+            task_label: task_label.clone(),
             text: override_text.or_else(|| Some("工具执行失败".to_string())),
             tool: clean_short_text(tool_name, 36),
             auto_type: Some(false),
@@ -399,7 +463,9 @@ pub fn parse_hook_payload(
             kind: "status".to_string(),
             status: Some("waiting".to_string()),
             action: None,
-            source: Some(source),
+            source: Some(source.clone()),
+            task_id: task_id.clone(),
+            task_label: task_label.clone(),
             text: override_text.or_else(|| Some("等你确认操作".to_string())),
             tool: clean_short_text(tool_name, 36),
             auto_type: Some(false),
@@ -413,7 +479,9 @@ pub fn parse_hook_payload(
                     kind: "status".to_string(),
                     status: Some("idle".to_string()),
                     action: None,
-                    source: Some(source),
+                    source: Some(source.clone()),
+                    task_id: task_id.clone(),
+                    task_label: task_label.clone(),
                     text: None,
                     tool: None,
                     auto_type: Some(false),
@@ -427,7 +495,9 @@ pub fn parse_hook_payload(
                     kind: "status".to_string(),
                     status: Some("error".to_string()),
                     action: None,
-                    source: Some(source),
+                    source: Some(source.clone()),
+                    task_id: task_id.clone(),
+                    task_label: task_label.clone(),
                     text: override_text.or_else(|| Some("任务出错了".to_string())),
                     tool: None,
                     auto_type: Some(false),
@@ -440,7 +510,9 @@ pub fn parse_hook_payload(
                 kind: "status".to_string(),
                 status: Some("done".to_string()),
                 action: None,
-                source: Some(source),
+                source: Some(source.clone()),
+                task_id: task_id.clone(),
+                task_label: task_label.clone(),
                 text: override_text.or_else(|| Some("任务完成！".to_string())),
                 tool: None,
                 auto_type: Some(false),
@@ -795,6 +867,8 @@ fn tool_definitions() -> Value {
                     },
                     "text": { "type": "string", "description": "Short status text shown in the floating pill bubble (<=72 chars), e.g. '正在修复登录 Bug…' or '构建通过！'" },
                     "source": { "type": "string", "description": "Optional agent badge name, e.g. '豆包工作版', 'WorkBuddy', 'DeepSeek', 'Codex', '千问', 'Antigravity', 'Claude'" },
+                    "taskId": { "type": "string", "description": "Optional task id. Different ids stack as separate bubbles; omit it to keep one bubble per source. `task_id` is accepted too. Hook stdin also reads turn_id, thread-id, and session_id." },
+                    "taskLabel": { "type": "string", "description": "Optional short label shown on that task's bubble. `task_label` is accepted too." },
                     "autoType": { "type": "boolean", "description": "Whether the cat should virtually type on its keyboard (defaults to true for 'working')." },
                     "sound": { "type": "boolean", "description": "Play a gentle chime if sound is enabled (defaults to true for done/waiting/error)." },
                     "ttlMs": { "type": "integer", "minimum": 1000, "maximum": 300000, "description": "Auto-clear timeout in milliseconds." }
@@ -815,6 +889,8 @@ fn tool_definitions() -> Value {
                     },
                     "text": { "type": "string", "description": "Optional floating bubble message to show with the action." },
                     "source": { "type": "string", "description": "Optional agent badge name." },
+                    "taskId": { "type": "string", "description": "Optional task id so this action's bubble does not replace another task. `task_id` is accepted too." },
+                    "taskLabel": { "type": "string", "description": "Optional short label for that bubble." },
                     "sound": { "type": "boolean", "description": "Play a gentle sound if enabled." },
                     "ttlMs": { "type": "integer", "minimum": 1000, "maximum": 60000 }
                 }
@@ -1626,6 +1702,62 @@ mod tests {
         let ev2 = parse_hook_payload(&codex_notify, None, None, None).unwrap();
         assert_eq!(ev2.source.as_deref(), Some("Codex"));
         assert_eq!(ev2.status.as_deref(), Some("done"));
+        assert_eq!(ev2.task_id.as_deref(), Some("t1"));
+    }
+
+    #[test]
+    fn task_id_is_optional_and_keeps_parallel_tasks_apart() {
+        let legacy = parse_hook_payload(
+            &json!({"status":"working","source":"Codex","text":"solo"}),
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        assert!(legacy.task_id.is_none());
+        assert!(legacy.task_label.is_none());
+
+        let snake = parse_hook_payload(
+            &json!({"status":"working","source":"Codex","task_id":"turn-a","task_label":"lint","text":"one"}),
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        let camel = parse_hook_payload(
+            &json!({"status":"thinking","source":"Codex","taskId":"turn-b","text":"two"}),
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(snake.task_id.as_deref(), Some("turn-a"));
+        assert_eq!(snake.task_label.as_deref(), Some("lint"));
+        assert_eq!(camel.task_id.as_deref(), Some("turn-b"));
+        assert_ne!(snake.task_id, camel.task_id);
+
+        let from_session = parse_hook_payload(
+            &json!({"hook_event_name":"Stop","session_id":"sess-9","transcript_path":"/tmp/claude.jsonl"}),
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(from_session.task_id.as_deref(), Some("sess-9"));
+
+        let direct: AgentCompanionEvent = serde_json::from_value(json!({
+            "kind": "status",
+            "status": "working",
+            "task_id": "raw"
+        }))
+        .unwrap();
+        assert_eq!(direct.task_id.as_deref(), Some("raw"));
+        let missing: AgentCompanionEvent = serde_json::from_value(json!({
+            "kind": "status",
+            "status": "done"
+        }))
+        .unwrap();
+        assert!(missing.task_id.is_none());
     }
 
     #[test]

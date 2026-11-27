@@ -227,10 +227,19 @@ KuroCat ships a zero-dependency **Stdio** and local **Streamable HTTP (`127.0.0.
 | `switch_cat` | Immediately switch the active desktop pet by ID |
 | `delete_cat` | Remove a custom cat (or reset an overridden built-in skin) |
 | `get_settings` / `update_settings` | Read or update scale, keyboard layout, bubbles, purring, click-through &amp; autostart |
-| `set_agent_status` | Sync AI coding agent state (thinking, coding, running command, waiting, error, done) |
+| `set_agent_status` | Sync AI coding agent state (thinking, coding, running command, waiting, error, done). Optional `taskId`: different ids stack; omit it to keep one bubble per source |
 | `trigger_action` | Trigger interactive desktop animations (pet, happy, cross, sleep) |
 
 Custom skins are stored in `%APPDATA%\kuro-cat-pet\cats.json` (Windows) or `~/Library/Application Support/kuro-cat-pet/cats.json` (macOS) with live hot-reload.
+
+**Parallel task bubbles.** `POST http://127.0.0.1:27420/hook` (and `/agent/event`, `set_agent_status`) accepts an optional `taskId` (alias `task_id`) and a short `taskLabel`. For one source, each distinct `taskId` gets its own bubble, stacked above the pet with the latest update closest to the ears. The same id updates in place. `done`, `idle`, or an empty clear removes only that bubble. Payloads without `taskId` stay as before: one bubble per source. Codex and Claude `--hook` read `turn_id`, `thread-id`, or `session_id` from hook stdin when the host sends one. At most four bubbles show; older ones collapse to `+N`.
+
+```bash
+curl -s -X POST http://127.0.0.1:27420/hook -H 'Content-Type: application/json' \
+  -d '{"status":"working","source":"Codex","taskId":"turn-a","taskLabel":"api","text":"editing the login handler"}'
+curl -s -X POST http://127.0.0.1:27420/hook -H 'Content-Type: application/json' \
+  -d '{"status":"thinking","source":"Codex","taskId":"turn-b","text":"reading a very long path src/agentCompanion.ts and checking the bubble wraps instead of truncating"}'
+```
 
 </details>
 

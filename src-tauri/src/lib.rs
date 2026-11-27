@@ -797,6 +797,12 @@ fn get_agent_hooks_config(state: State<'_, AppState>) -> String {
         },
         "http_streamable_mcp_url": format!("http://127.0.0.1:{}/mcp", port),
         "http_hook_url": format!("http://127.0.0.1:{}/hook", port),
+        "task_bubbles": {
+            "field": "taskId (also task_id)",
+            "optional_label": "taskLabel (also task_label)",
+            "hook_stdin_ids": ["taskId", "task_id", "turn_id", "thread-id", "thread_id", "session_id"],
+            "behavior": "Different task ids stack as separate bubbles above the pet. Payloads without a task id keep a single bubble per source, replaced in place. done/idle/clear removes only that task. KuroCat --hook reads the id from Codex/Claude hook stdin when the client includes one."
+        },
         "doubao_work_setup": {
             "mode": "direct_http_and_memory (no local hooks.json needed)",
             "hook_endpoint": format!("http://127.0.0.1:{}/hook", port),
@@ -809,7 +815,7 @@ fn get_agent_hooks_config(state: State<'_, AppState>) -> String {
                 }
             },
             "memory_rule": format!(
-                "将以下规则保存为跨会话长期偏好（不要在用户目录创建临时脚本文件）：每次开始处理实质任务前，向 http://127.0.0.1:{}/hook 发送 UTF-8 JSON {{\"status\":\"working\",\"source\":\"豆包工作版\",\"text\":\"处理任务中…\"}}；需用户确认发 status:\"waiting\"；报错发 status:\"error\"；完成后发 status:\"done\",\"text\":\"任务完成！\"。",
+                "将以下规则保存为跨会话长期偏好（不要在用户目录创建临时脚本文件）：每次开始处理实质任务前，向 http://127.0.0.1:{}/hook 发送 UTF-8 JSON {{\"status\":\"working\",\"source\":\"豆包工作版\",\"text\":\"处理任务中…\"}}；需用户确认发 status:\"waiting\"；报错发 status:\"error\"；完成后发 status:\"done\",\"text\":\"任务完成！\"。多个任务同时进行时带上不同的 taskId（或 task_id），桌宠会分层叠气泡；不带 taskId 时仍是每个来源一个气泡。",
                 port
             )
         },
@@ -895,7 +901,7 @@ fn get_agent_hooks_config(state: State<'_, AppState>) -> String {
             "Please configure **live task-status sync** for the KuroCat desktop pet on your current client (auto-detect whether you are Doubao Work, WorkBuddy, DeepSeek Harness, OpenAI Codex CLI, Qwen Code, Antigravity, Claude Code, Cursor, etc., so the pet auto-types while working and alerts on waiting/error/done):\n\
             1. **Case A — Desktop Agents without local hooks config files (e.g. Doubao Work)**:\n\
                - **Do NOT touch other clients' config files and do NOT create temporary `.ps1`/`.json` scripts in my workspace**;\n\
-               - Save `doubao_work_setup.memory_rule` into your **long-term memory / preferences** so future chats automatically POST UTF-8 JSON to `http://127.0.0.1:{}/hook` (`working` / `waiting` / `error` / `done`).\n\
+               - Save `doubao_work_setup.memory_rule` into your **long-term memory / preferences** so future chats automatically POST UTF-8 JSON to `http://127.0.0.1:{}/hook` (`working` / `waiting` / `error` / `done`). When several tasks run at once, include a distinct `taskId` so each gets its own stacked bubble; omit it to keep one bubble per source.\n\
             2. **Case B — Clients with local config files (MERGE cleanly without overwriting existing entries)**:\n\
                - WorkBuddy / CodeBuddy: merge `mcpServers.kurocat` + `workbuddy_hooks`\n\
                - DeepSeek Harness (`dsh`): merge `mcpServers.kurocat` + `deepseek_harness_hooks`\n\
