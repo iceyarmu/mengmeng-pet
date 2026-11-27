@@ -6,6 +6,7 @@ import {
 } from './catEngine';
 import { catAudio } from './audio';
 import { AgentCompanionController, type AgentCompanionEvent } from './agentCompanion';
+import { applyBubbleHeadroom, layoutStatusBubble } from './agentBubbleLayout';
 import { DEFAULT_BUILTIN_CATS, type CatSkinConfig } from './catSkins';
 import type { KeyboardLayoutId } from './keyboardLayout';
 import type { CollarColorId, KuroCatEngine3D } from './catEngine3d';
@@ -80,6 +81,23 @@ const obsAgentCompanion = new AgentCompanionController({
   getTarget: () => (active3d && engine3d ? engine3d : engine),
   is3DTarget: () => Boolean(active3d && engine3d),
   allowSound: () => false,
+  onBubbleFrame: (el) => {
+    if (!el) {
+      void applyBubbleHeadroom(0, () => {
+        engine.resize();
+        engine3d?.resize();
+      });
+      return;
+    }
+    const use3d = Boolean(active3d && engine3d && !canvas3d.classList.contains('hidden'));
+    const canvasEl = use3d ? canvas3d : canvas;
+    const ear = use3d ? engine3d!.earTopCssY() : engine.earTopCssY();
+    const { extra } = layoutStatusBubble(el, ear, canvasEl.clientHeight, use3d);
+    void applyBubbleHeadroom(extra, () => {
+      engine.resize();
+      engine3d?.resize();
+    });
+  },
 });
 
 // Mute audio inside OBS Browser Source and Live Companion Capture Window so sounds never double-play on stream

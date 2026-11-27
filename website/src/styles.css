@@ -1199,6 +1199,54 @@ main {
   color: #f9ffdc;
 }
 
+/* Same status pill as the desktop pet: compact when short, wrapping when long. */
+.agent-bubble {
+  position: absolute;
+  top: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 6;
+  box-sizing: border-box;
+  width: max-content;
+  max-width: min(360px, calc(100% - 16px));
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: rgba(20, 22, 28, 0.88);
+  border: 1px solid rgba(200, 245, 56, 0.65);
+  color: #e9ff9b;
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.3;
+  text-align: center;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: normal;
+  line-break: strict;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.34);
+  pointer-events: auto;
+}
+
+.agent-bubble.anchor-above {
+  top: auto;
+  bottom: 8px;
+}
+
+.agent-bubble.hidden {
+  display: none;
+}
+
+.agent-bubble.is-clamped {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 5;
+  overflow: hidden;
+}
+
+.agent-bubble[data-tone='thinking'] { border-color: rgba(114, 196, 255, 0.65); color: #cdeaff; }
+.agent-bubble[data-tone='waiting'] { border-color: rgba(255, 191, 71, 0.78); color: #ffe09e; }
+.agent-bubble[data-tone='done'] { border-color: rgba(110, 231, 154, 0.78); color: #c7ffd9; }
+.agent-bubble[data-tone='error'] { border-color: rgba(255, 102, 102, 0.8); color: #ffc5c5; }
+
 .stage-hint {
   position: absolute;
   top: 12px;

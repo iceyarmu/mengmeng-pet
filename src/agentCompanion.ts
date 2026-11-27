@@ -46,6 +46,8 @@ export interface AgentCompanionOptions {
   getTarget: () => AgentCompanionTarget | null;
   is3DTarget: () => boolean;
   allowSound: () => boolean;
+  /** Called after the bubble is shown or hidden so the window can keep it on screen. */
+  onBubbleFrame?: (el: HTMLDivElement | null) => void;
 }
 
 export class AgentCompanionController {
@@ -53,6 +55,7 @@ export class AgentCompanionController {
   private readonly getTarget: () => AgentCompanionTarget | null;
   private readonly is3DTarget: () => boolean;
   private readonly allowSound: () => boolean;
+  private readonly onBubbleFrame: ((el: HTMLDivElement | null) => void) | null;
 
   private activeStatus: AgentStatusKind = 'idle';
   private privacyPaused = false;
@@ -70,6 +73,7 @@ export class AgentCompanionController {
     this.getTarget = opts.getTarget;
     this.is3DTarget = opts.is3DTarget;
     this.allowSound = opts.allowSound;
+    this.onBubbleFrame = opts.onBubbleFrame ?? null;
   }
 
   public setPrivacyMode(active: boolean): void {
@@ -330,13 +334,30 @@ export class AgentCompanionController {
                 ? '❌'
                 : '🐾';
     el.dataset.tone = tone;
-    el.textContent = `${icon} ${prefix}${text}`;
-    el.classList.remove('hidden');
+    const full = `${icon} ${prefix}${text}`.replace(/\s+/g, ' ').trim();
+    el.textContent = full;
+    el.title = full;
+    el.setAttribute('aria-label', full);
+    el.classList.remove('hidden', 'is-clamped');
+    // Let the browser wrap, then clamp only once the text exceeds five lines.
+    requestAnimationFrame(() => {
+      if (el.classList.contains('hidden')) return;
+      const style = getComputedStyle(el);
+      const line = parseFloat(style.lineHeight) || 15;
+      const pad = (parseFloat(style.paddingTop) || 0) + (parseFloat(style.paddingBottom) || 0);
+      const border = (parseFloat(style.borderTopWidth) || 0) + (parseFloat(style.borderBottomWidth) || 0);
+      if (el.scrollHeight > line * 5 + pad + border + 1) {
+        el.classList.add('is-clamped');
+      }
+      this.onBubbleFrame?.(el);
+    });
   }
 
   private hideBubble(): void {
     if (!this.bubbleEl) return;
     this.bubbleEl.classList.add('hidden');
+    this.bubbleEl.classList.remove('is-clamped');
+    this.onBubbleFrame?.(null);
   }
 
   private clearTtlTimer(): void {

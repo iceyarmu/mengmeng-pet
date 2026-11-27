@@ -19,6 +19,7 @@ import {
 } from './i18n';
 import { keyboardEventToVk } from './webKeyMap';
 import type { CollarColorId, KuroCatEngine3D } from '../../src/catEngine3d';
+import { layoutStatusBubble } from '../../src/agentBubbleLayout';
 
 const LOCAL_MIRROR_VERSION = 'v5.1.3';
 const LOCAL_MIRROR_VER_NUM = '5.1.3';
@@ -463,13 +464,24 @@ function initPlayground(): void {
     const bootMode = bootQuery.get('mode');
     if (bootMode === '2d' || bootMode === '3d') preferredRenderMode = bootMode;
   }
-  if (bootQuery.get('stage') === 'shot') {
+  const shotStage = bootQuery.get('stage') === 'shot';
+  const petFrame = bootQuery.get('frame') === 'pet';
+  if (shotStage) {
     viewport.style.position = 'fixed';
-    viewport.style.inset = '0';
-    viewport.style.width = '100vw';
-    viewport.style.height = '100vh';
+    viewport.style.top = '0';
     viewport.style.margin = '0';
     viewport.style.zIndex = '50';
+    viewport.style.overflow = 'visible';
+    if (petFrame) {
+      viewport.style.left = '50%';
+      viewport.style.width = '420px';
+      viewport.style.height = '440px';
+      viewport.style.transform = 'translateX(-50%)';
+    } else {
+      viewport.style.left = '0';
+      viewport.style.width = '100vw';
+      viewport.style.height = '100vh';
+    }
     document.documentElement.style.background = '#14161c';
     document.body.style.margin = '0';
     document.body.style.background = '#14161c';
@@ -562,6 +574,7 @@ function initPlayground(): void {
             engine3d.onKeyDown(0x46, false);
           }
           if (pose === 'pat') engine3d.triggerHappyDemo(6);
+          placeShotBubble();
         })
         .catch(() => {
           webgl3dBlocked = true;
@@ -1271,7 +1284,63 @@ function initPlayground(): void {
     if (pose === 'type') engine.onKeyDown(0x46, false);
     if (pose === 'sleep') engine.triggerSleepDemo();
   }
-  if (bootQuery.get('stage') === 'shot') {
+  const placeShotBubble = () => {
+    const bubbleText = bootQuery.get('bubble');
+    const bubbleEl = document.getElementById('agent-bubble');
+    if (!bubbleText || !bubbleEl) return;
+    const full = bubbleText.replace(/\s+/g, ' ').trim();
+    bubbleEl.textContent = full;
+    bubbleEl.title = full;
+    bubbleEl.setAttribute('aria-label', full);
+    bubbleEl.dataset.tone = bootQuery.get('tone') || 'working';
+    bubbleEl.classList.remove('hidden', 'is-clamped');
+    const hint = document.getElementById('stage-hint');
+    if (hint) hint.style.display = 'none';
+    let tries = 0;
+    const settle = () => {
+      const style = getComputedStyle(bubbleEl);
+      const line = parseFloat(style.lineHeight) || 15;
+      const pad = (parseFloat(style.paddingTop) || 0) + (parseFloat(style.paddingBottom) || 0);
+      const border = (parseFloat(style.borderTopWidth) || 0) + (parseFloat(style.borderBottomWidth) || 0);
+      bubbleEl.classList.remove('is-clamped');
+      if (bubbleEl.scrollHeight > line * 5 + pad + border + 1) bubbleEl.classList.add('is-clamped');
+      const use3d = Boolean(active3d && engine3d && canvas3d && !canvas3d.classList.contains('hidden'));
+      const canvasEl = use3d ? canvas3d! : canvas;
+      const ear = use3d ? engine3d!.earTopCssY() : engine.earTopCssY();
+      if (use3d && tries++ < 30 && (ear < 8 || ear > canvasEl.clientHeight * 0.45)) {
+        requestAnimationFrame(settle);
+        return;
+      }
+      const { extra, anchored } = layoutStatusBubble(bubbleEl, ear, canvasEl.clientHeight, use3d);
+      if (extra > 0) {
+        const base = canvasEl.clientHeight;
+        viewport.style.height = `${base + extra}px`;
+        canvasEl.style.position = 'absolute';
+        canvasEl.style.left = '0';
+        canvasEl.style.width = '100%';
+        canvasEl.style.top = 'auto';
+        canvasEl.style.bottom = '0';
+        canvasEl.style.height = `${base}px`;
+        if (use3d) engine3d!.resize();
+        else engine.resize();
+      }
+      const bubbleRect = bubbleEl.getBoundingClientRect();
+      const canvasRect = canvasEl.getBoundingClientRect();
+      (window as unknown as { __bubbleMetrics?: unknown }).__bubbleMetrics = {
+        extra,
+        anchored,
+        ear: Math.round(ear),
+        bubbleTop: Math.round(bubbleRect.top - canvasRect.top),
+        bubbleBottom: Math.round(bubbleRect.bottom - canvasRect.top),
+        bubbleH: Math.round(bubbleRect.height),
+        bubbleW: Math.round(bubbleRect.width),
+        lines: bubbleEl.classList.contains('is-clamped') ? 'clamped' : 'open',
+      };
+    };
+    requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(settle)));
+  };
+  if (preferredRenderMode !== '3d') placeShotBubble();
+  if (shotStage) {
     document.body.replaceChildren(viewport);
     engine.resize();
     engine3d?.resize();

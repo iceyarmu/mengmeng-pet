@@ -1,7 +1,8 @@
 import './style.css';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import { getCurrentWindow } from '@tauri-apps/api/window';
+import { currentMonitor, getCurrentWindow } from '@tauri-apps/api/window';
+import { applyBubbleHeadroom, layoutStatusBubble } from './agentBubbleLayout';
 import {
   DEFAULT_TAIL_KEY_IDS,
   KuroCatEngine,
@@ -221,7 +222,50 @@ const agentCompanion = new AgentCompanionController({
   getTarget: () => (active3d && engine3d ? engine3d : engine),
   is3DTarget: () => Boolean(active3d && engine3d),
   allowSound: () => settings.soundEnabled !== false,
+  onBubbleFrame: (el) => {
+    void fitAgentBubbleToWindow(el);
+  },
 });
+
+function resizePetSurfaces(): void {
+  engine.resize();
+  engine3d?.resize();
+}
+
+/** Keep a wrapped status bubble above the ears and inside the pet window. */
+async function fitAgentBubbleToWindow(el: HTMLDivElement | null): Promise<void> {
+  if (!el) {
+    await applyBubbleHeadroom(0, resizePetSurfaces);
+    return;
+  }
+  const use3d = Boolean(active3d && engine3d && !canvas3d.classList.contains('hidden'));
+  const canvasEl = use3d ? canvas3d : canvas;
+  const ear = use3d ? engine3d!.earTopCssY() : engine.earTopCssY();
+  const { extra } = layoutStatusBubble(el, ear, canvasEl.clientHeight, use3d);
+  if ('__TAURI_INTERNALS__' in window) {
+    try {
+      const win = getCurrentWindow();
+      const factor = (await win.scaleFactor()) || 1;
+      const pos = await win.outerPosition();
+      const inner = await win.innerSize();
+      const mon = await currentMonitor();
+      const winW = inner.width / factor;
+      const winLeft = pos.x / factor;
+      let center = winW / 2;
+      if (mon) {
+        const monLeft = mon.position.x / factor;
+        const monRight = (mon.position.x + mon.size.width) / factor;
+        const visLeft = Math.max(0, monLeft - winLeft);
+        const visRight = Math.min(winW, monRight - winLeft);
+        if (visRight > visLeft + 24) center = (visLeft + visRight) / 2;
+      }
+      el.style.left = `${winW > 0 ? (center / winW) * 100 : 50}%`;
+    } catch {
+      /* Browser preview has no monitor to hug. */
+    }
+  }
+  await applyBubbleHeadroom(extra, resizePetSurfaces);
+}
 
 window.addEventListener('resize', () => engine3d?.resize());
 

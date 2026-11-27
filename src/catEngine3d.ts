@@ -2299,12 +2299,29 @@ export class KuroCatEngine3D {
 
   public resize(): void {
     const parent = this.canvas.parentElement;
-    const w = Math.max(1, parent ? parent.clientWidth : this.canvas.clientWidth || 640);
-    const h = Math.max(1, parent ? parent.clientHeight : this.canvas.clientHeight || 420);
+    const w = Math.max(1, this.canvas.clientWidth || parent?.clientWidth || 640);
+    const h = Math.max(1, this.canvas.clientHeight || parent?.clientHeight || 420);
     this.renderer.setSize(w, h, false);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     this.lastCamKey = '';
+  }
+
+  /** CSS pixels from the canvas top to the highest ear tip. */
+  public earTopCssY(): number {
+    const h = Math.max(1, this.canvas.clientHeight);
+    this.camera.updateMatrixWorld();
+    let top = h;
+    for (const e of this.ears) {
+      const geo = e.mesh.geometry;
+      if (!geo.boundingBox) geo.computeBoundingBox();
+      const maxY = geo.boundingBox?.max.y ?? 0.3;
+      e.mesh.updateWorldMatrix(true, false);
+      const tip = this.tmpV1.set(0, maxY, 0).applyMatrix4(e.mesh.matrixWorld).project(this.camera);
+      const y = (1 - tip.y) * 0.5 * h;
+      if (y < top) top = y;
+    }
+    return top;
   }
 
   public start(): void {

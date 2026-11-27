@@ -1307,10 +1307,21 @@ export class KuroCatEngine {
     window.addEventListener('resize', () => this.resize());
   }
 
+  /** CSS pixels from the canvas top to the top of the ears. */
+  public earTopCssY(): number {
+    const bear = Boolean(this.customSkin && isBearSkin(this.customSkin));
+    const logicalY = bear ? this.spinePoint(0.24, 0).y - 86 : this.spinePoint(0, 0).y;
+    const { offsetY, uniformScale } = this.getViewportTransform();
+    const canvasPx = offsetY + logicalY * uniformScale;
+    return canvasPx * (this.canvas.clientHeight / Math.max(1, this.canvas.height));
+  }
+
   public resize(): void {
     const dpr = Math.min(2, Math.max(window.devicePixelRatio || 1, 1));
-    const cssW = Math.max(1, this.embedded ? (this.canvas.clientWidth || 420) : window.innerWidth);
-    const cssH = Math.max(1, this.embedded ? (this.canvas.clientHeight || 440) : window.innerHeight);
+    // Prefer the canvas box so a taller status bubble can extend the window
+    // without stretching the pet. A hidden canvas falls back to the window.
+    const cssW = Math.max(1, this.canvas.clientWidth || (this.embedded ? 420 : window.innerWidth));
+    const cssH = Math.max(1, this.canvas.clientHeight || (this.embedded ? 440 : window.innerHeight));
     const nextW = Math.round(cssW * dpr);
     const nextH = Math.round(cssH * dpr);
     if (this.canvas.width !== nextW || this.canvas.height !== nextH) {
