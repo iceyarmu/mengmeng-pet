@@ -429,21 +429,30 @@ export class BearCostume3D {
     headMount.add(this.nose);
     this.headParts.push(this.nose);
 
-    const smileSpan = Math.PI * 0.85;
-    const smileGeo = new THREE.TorusGeometry(0.10, 0.014, 6, 16, smileSpan);
-    smileGeo.rotateZ(-Math.PI / 2 - smileSpan / 2);
+    // Printed on the muzzle ellipsoid (unit sphere, then the muzzle scale).
+    // Center sits under the nose; the ends curl up. Lifted just outside the surface.
+    const smilePts: THREE.Vector3[] = [];
+    const smileSteps = 14;
+    for (let i = 0; i <= smileSteps; i++) {
+      const u = (i / smileSteps) * 2 - 1;
+      const x = u * 0.32;
+      const y = -0.16 + 0.10 * u * u;
+      const z = Math.sqrt(Math.max(0.25, 1 - x * x - y * y));
+      const lift = 1.09;
+      smilePts.push(new THREE.Vector3(x * lift, y * lift, z * lift));
+    }
     this.smile = new THREE.Mesh(
-      smileGeo,
+      new THREE.TubeGeometry(new THREE.CatmullRomCurve3(smilePts), 24, 0.055, 6, false),
       new THREE.MeshBasicMaterial({
-        color: '#5c3a2c',
+        color: '#3f291c',
         depthTest: true,
         polygonOffset: true,
-        polygonOffsetFactor: -4,
-        polygonOffsetUnits: -4,
+        polygonOffsetFactor: -2,
+        polygonOffsetUnits: -2,
       }),
     );
-    this.smile.renderOrder = 9;
-    headMount.add(this.smile);
+    this.smile.renderOrder = 8;
+    this.muzzle.add(this.smile);
     this.headParts.push(this.smile);
 
     const shine = new THREE.Mesh(
@@ -556,7 +565,6 @@ export class BearCostume3D {
     const faceZ = surfaceZ(0, my);
     this.muzzle.position.set(0, my, faceZ + 0.10);
     this.nose.position.set(0, my + 0.08, faceZ + 0.38);
-    this.smile.position.set(0, my - 0.12, faceZ + 0.36);
     this.patches.forEach((patch, i) => {
       const s = i === 0 ? -1 : 1;
       const x = s * eyeX;
