@@ -75,7 +75,7 @@ export const XIONG_XIONG_SKIN: CatSkinConfig = {
   mouthShape: 'none',
   whiskerLength: 0,
   eyebrowStyle: 'none',
-  blushAlways: true,
+  blushAlways: false,
   blushScale: 0.62,
   bodyChubbiness: 1.22,
   spots: [],
@@ -341,12 +341,12 @@ export class BearCostume3D {
     const hoodieGeo = squashZ(
       new THREE.LatheGeometry(
         [
-          // Cropped tee that hugs the torso. Sleeves are separate tubes on the arms.
-          new THREE.Vector2(0.86, 0.66),
-          new THREE.Vector2(0.84, 0.78),
-          new THREE.Vector2(0.80, 0.92),
-          new THREE.Vector2(0.76, 1.06),
-          new THREE.Vector2(0.73, 1.16),
+          // Cropped tee. The shoulder band is wide enough to meet the armhole caps.
+          new THREE.Vector2(0.90, 0.64),
+          new THREE.Vector2(0.94, 0.76),
+          new THREE.Vector2(0.98, 0.90),
+          new THREE.Vector2(0.88, 1.04),
+          new THREE.Vector2(0.76, 1.16),
         ],
         40,
       ),
@@ -357,26 +357,37 @@ export class BearCostume3D {
     catRoot.add(hoodie);
     this.rootParts.push(hoodie);
 
-    const hem = squashZ(new THREE.TorusGeometry(0.86, 0.032, 8, 28));
+    const hem = squashZ(new THREE.TorusGeometry(0.90, 0.032, 8, 28));
     hem.rotateX(Math.PI / 2);
-    hem.translate(0, 0.66, 0);
+    hem.translate(0, 0.64, 0);
     const hemMesh = new THREE.Mesh(hem, cloth(BEAR_COLORS.hoodieShade, 0.04));
     hemMesh.frustumCulled = false;
     hemMesh.renderOrder = 3;
     catRoot.add(hemMesh);
     this.rootParts.push(hemMesh);
 
+    // Armhole caps share the hoodie material and sit on the shoulder so the sleeve
+    // tube can start inside them and read as one garment.
+    for (const s of [-1, 1] as const) {
+      const cap = new THREE.Mesh(new THREE.SphereGeometry(1, 20, 16), hoodieMat);
+      cap.scale.set(0.42, 0.34, 0.36);
+      cap.position.set(s * 0.82, 0.90, 0.28);
+      cap.frustumCulled = false;
+      cap.renderOrder = 3;
+      catRoot.add(cap);
+      this.rootParts.push(cap);
+    }
+
     const sleeveParent = catRoot.parent ?? catRoot;
-    const sleeveCloth = createHeadMaterial(BEAR_COLORS.hoodie, 0.06);
+    const sleeveCloth = createHeadMaterial(BEAR_COLORS.hoodie, 0.04);
     const cuffCloth = createHeadMaterial(BEAR_COLORS.hoodieShade, 0);
     for (const _s of [-1, 1] as const) {
-      // Tube follows the upper-arm bezier, so it wraps the limb instead of sitting as a slab.
-      const tube = new TaperTube3D(10, 14, sleeveCloth, 4);
+      const tube = new TaperTube3D(12, 16, sleeveCloth, 4);
       sleeveParent.add(tube.mesh);
       this.sleeveTubes.push(tube);
-      const cuff = new THREE.Mesh(new THREE.TorusGeometry(0.225, 0.03, 8, 18), cuffCloth);
+      const cuff = new THREE.Mesh(new THREE.TorusGeometry(0.25, 0.026, 8, 18), cuffCloth);
       cuff.frustumCulled = false;
-      cuff.renderOrder = 4;
+      cuff.renderOrder = 5;
       sleeveParent.add(cuff);
       this.sleeveCuffs.push(cuff);
     }
@@ -405,13 +416,13 @@ export class BearCostume3D {
 
     // Hood is a thick arc around the back of the skull, open at the face.
     // Inner radius sits inside the head; the outer rim is what the camera sees.
-    const hoodSpan = Math.PI * 1.35;
-    const hoodGeo = new THREE.TorusGeometry(0.58, 0.10, 12, 28, hoodSpan);
+    const hoodSpan = Math.PI * 1.15;
+    const hoodGeo = new THREE.TorusGeometry(0.52, 0.08, 12, 24, hoodSpan);
     hoodGeo.rotateZ(Math.PI / 2 - hoodSpan / 2);
     const hood = new THREE.Mesh(hoodGeo, hoodMat);
-    // Wider than the skull, short enough that the rim sits on the crown instead of floating.
-    hood.scale.set(1.58, 0.78, 0.48);
-    hood.position.set(0, 0.04, -0.22);
+    // Behind the skull only, so it does not join the ears into a heart-shaped crown.
+    hood.scale.set(1.05, 0.42, 0.32);
+    hood.position.set(0, 0.08, -0.78);
     hood.renderOrder = 1;
     headMount.add(hood);
     this.headParts.push(hood);
@@ -421,23 +432,6 @@ export class BearCostume3D {
     this.muzzle.renderOrder = 6;
     headMount.add(this.muzzle);
     this.headParts.push(this.muzzle);
-    for (const s of [-1, 1] as const) {
-      const cheek = new THREE.Mesh(
-        new THREE.CircleGeometry(0.26, 18),
-        new THREE.MeshBasicMaterial({
-          color: '#f4a8a0',
-          transparent: true,
-          opacity: 0.7,
-          depthWrite: false,
-          polygonOffset: true,
-          polygonOffsetFactor: -3,
-          polygonOffsetUnits: -3,
-        }),
-      );
-      cheek.position.set(s * 0.52, -0.18, 0.9);
-      cheek.renderOrder = 8;
-      this.muzzle.add(cheek);
-    }
 
     this.nose = new THREE.Mesh(new THREE.SphereGeometry(1, 20, 14), noseMat);
     this.nose.scale.set(0.15, 0.12, 0.11);
@@ -527,11 +521,11 @@ export class BearCostume3D {
     cuff.visible = this.active;
     if (!this.active) return;
     // Upper arm only: from the shoulder out to a short cuff.
-    const start = 0.02;
-    const span = 0.40;
+    const start = 0;
+    const span = 0.38;
     tube.update(
       (u, out) => this.sampleArm(start + u * span, shoulder, c1, c2, hand, out),
-      (u) => 0.27 - u * 0.05,
+      (u) => 0.32 - u * 0.08,
     );
     this.sampleArm(start + span, shoulder, c1, c2, hand, this.sleeveA);
     this.sampleArm(start + span - 0.05, shoulder, c1, c2, hand, this.sleeveB);

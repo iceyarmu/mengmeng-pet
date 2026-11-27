@@ -717,8 +717,8 @@ export class FurShaderSystem {
                 * (1.0 - smoothstep(0.22, 0.25, p.y))
                 * smoothstep(-0.02, 0.04, p.z);
           if (uPlush > 0.01) {
-            // Rounded velvet patch filling most of the ear front. No pointed tip.
-            vec2 q = vec2(p.x / 0.162, (p.y - 0.112) / 0.150);
+            // Rounded velvet patch filling most of the small round ear. No pointed tip.
+            vec2 q = vec2(p.x / 0.128, (p.y - 0.13) / 0.125);
             float disc = length(q);
             float front = smoothstep(-0.02, 0.045, p.z);
             inner = (1.0 - smoothstep(0.55, 0.92, disc)) * front;
@@ -845,13 +845,10 @@ export class FurShaderSystem {
         // Soft curly plush (熊熊). Interpolated so it stays a coat, not a checkerboard.
         // uPlush stays 0 for every cat, so their coats are unchanged.
         if (uPlush > 0.01) {
-          float n1 = furNoise(p.xy * 16.0);
-          float n2 = furNoise(p.yz * 28.0 + 3.1);
-          float n3 = furNoise(p.xz * 44.0 + 8.4);
-          float curl = n1 * 0.46 + n2 * 0.32 + n3 * 0.22;
-          float tuft = smoothstep(0.38, 0.74, n1);
-          col *= 0.76 + 0.42 * curl;
-          col += vec3(0.07, 0.048, 0.032) * (tuft - 0.35);
+          float n1 = furNoise(p.xy * 8.0);
+          float n2 = furNoise(p.yz * 10.0 + 2.2);
+          float curl = n1 * 0.6 + n2 * 0.4;
+          col *= 0.88 + 0.16 * curl;
         }
 
         // Designer-vinyl / soft matte-velvet 3D studio lighting (inspired by KuroCat app icon — ZERO KeyCat white outline!)
@@ -894,18 +891,18 @@ export class FurShaderSystem {
         }
 
         if (uPlush > 0.01) {
-          float furRim = pow(1.0 - clamp(ndv, 0.0, 1.0), 2.05);
-          col += vec3(0.075, 0.055, 0.04) * furRim;
+          float furRim = pow(1.0 - clamp(ndv, 0.0, 1.0), 2.4);
+          col += vec3(0.04, 0.028, 0.02) * furRim;
         }
 
         float outAlpha = 1.0;
         if (uShell > 0.001) {
-          float fuzzN = furNoise(p.xy * 36.0 + p.zx * 11.0);
-          float rim = pow(1.0 - clamp(ndv, 0.0, 1.0), 1.05);
-          float strand = smoothstep(0.28, 0.62, fuzzN);
-          outAlpha = rim * strand * 0.9;
-          if (outAlpha < 0.08) discard;
-          col = mix(col, min(col * 1.14 + vec3(0.05, 0.035, 0.028), vec3(1.0)), 0.5);
+          // Even short pile. Smooth falloff only — no high-frequency cuts that read as scratches.
+          float rim = pow(1.0 - clamp(ndv, 0.0, 1.0), 1.15);
+          float soft = 0.9 + 0.1 * furNoise(p.xy * 2.2);
+          outAlpha = rim * soft * 0.72;
+          col *= 0.96 + 0.06 * soft;
+          if (outAlpha < 0.04) discard;
         }
         gl_FragColor = vec4(col, outAlpha);
         #include <colorspace_fragment>

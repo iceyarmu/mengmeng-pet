@@ -1394,14 +1394,11 @@ export class KuroCatEngine3D {
     this.angerSprite.visible = false;
     this.scene.add(this.angerSprite);
 
-    this.addFurShell(this.bodyMesh, 'CAT_BODY', 0, 0.018);
-    this.addFurShell(this.bodyMesh, 'CAT_BODY', 0, 0.036);
-    this.addFurShell(this.bodyMesh, 'CAT_BODY', 0, 0.056);
-    this.addFurShell(this.bodyMesh, 'CAT_BODY', 0, 0.078);
+    this.addFurShell(this.bodyMesh, 'CAT_BODY', 0, 0.022);
+    this.addFurShell(this.bodyMesh, 'CAT_BODY', 0, 0.042);
+    this.addFurShell(this.bodyMesh, 'CAT_BODY', 0, 0.062);
     for (const e of this.ears) {
       this.addFurShell(e.mesh, 'EAR', e.s, 0.012);
-      this.addFurShell(e.mesh, 'EAR', e.s, 0.024);
-      this.addFurShell(e.mesh, 'EAR', e.s, 0.038);
     }
     for (const arm of this.arms) {
       this.addFurShell(arm.limb.fill.mesh, 'ARM', arm.s, 0.016);
@@ -1755,16 +1752,15 @@ export class KuroCatEngine3D {
   private buildEarGeometry(shape: CatEarShape): THREE.BufferGeometry {
     let earPts: Array<[number, number]>;
     if (this.bearActive) {
-      // Semicircular plush ear. The lathe closes at the crown, but the dome is round, not a cat tip.
+      // Small round ear, tall enough to rise above the crown.
       earPts = [
-        [0.20, -0.01],
-        [0.232, 0.055],
-        [0.236, 0.115],
-        [0.205, 0.17],
-        [0.15, 0.21],
-        [0.08, 0.238],
-        [0.025, 0.252],
-        [0.0, 0.256],
+        [0.155, -0.02],
+        [0.195, 0.05],
+        [0.20, 0.12],
+        [0.165, 0.19],
+        [0.105, 0.25],
+        [0.04, 0.29],
+        [0.0, 0.30],
       ];
     } else switch (shape) {
       case 'round':
@@ -1963,21 +1959,24 @@ export class KuroCatEngine3D {
 
     const ctrlPts: Array<[number, number]> = this.bearActive
       ? [
-          // Round teddy: big head, thick neck, barrel chest, wide hips. Head center stays at HEAD_CY.
+          // Round head, only slightly wider than it is tall. Crown continues past BODY_H
+          // so the outline is a circle and the ears can sit on top of it.
           [0.0, 0.0],
           [0.62, 0.02],
-          [0.84, 0.12],
-          [0.90, 0.32],
-          [0.84, 0.52],
-          [0.78, 0.74],
-          [0.72, 0.96],
-          [0.66, 1.16],
-          [0.78, 1.34],
-          [0.96, 1.50],
-          [1.02, 1.66],
-          [0.88, 1.84],
-          [0.48, 1.95],
-          [0.0, BODY_H],
+          [0.86, 0.14],
+          [0.90, 0.34],
+          [0.84, 0.56],
+          [0.76, 0.78],
+          [0.68, 1.00],
+          [0.56, 1.16],
+          [0.72, 1.30],
+          [0.84, 1.46],
+          [0.90, 1.64],
+          [0.86, 1.82],
+          [0.74, 1.98],
+          [0.52, 2.12],
+          [0.26, 2.22],
+          [0.0, 2.28],
         ]
       : [
       [0.0, 0.0],
@@ -2081,18 +2080,18 @@ export class KuroCatEngine3D {
     this.earBaseScale = contour.earScale;
     this.earMountZ = -0.015;
     if (this.bearActive) {
-      // Round ears sit on the upper sides of the bigger head, not as tall cat tips.
-      this.earMountX = 0.55;
-      this.earMountY = 0.28;
-      this.earMountZ = 0.02;
-      this.earBaseTilt = 0.02;
-      this.earBaseScale = 1.48;
+      // On the crown, spaced apart, sticking up past the round outline.
+      this.earMountX = 0.28;
+      this.earMountY = 0.62;
+      this.earMountZ = 0.04;
+      this.earBaseTilt = 0.0;
+      this.earBaseScale = 1.15;
     }
     for (const e of this.ears) {
       e.mesh.geometry = nextEarGeo;
       e.tilt = this.earBaseTilt;
       e.group.scale.set(this.earBaseScale, this.earBaseScale * 1.04, this.earBaseScale);
-      e.mesh.scale.set(1, 1, this.bearActive ? 1.08 : 0.56);
+      e.mesh.scale.set(1, 1, this.bearActive ? 1.0 : 0.56);
     }
     this.syncFurShellGeometry();
     oldEarGeo.dispose();
@@ -2533,7 +2532,7 @@ export class KuroCatEngine3D {
     mat.depthWrite = false;
     const mesh = new THREE.Mesh(source.geometry, mat);
     mesh.frustumCulled = false;
-    mesh.renderOrder = Math.max(1, source.renderOrder);
+    mesh.renderOrder = 3;
     mesh.visible = false;
     mesh.userData.followGeo = source;
     mesh.onBeforeRender = () => {
