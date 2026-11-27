@@ -2309,7 +2309,8 @@ export class KuroCatEngine3D {
 
   /**
    * Fixed screen corner for the collapsed pill. Not the live pose.
-   * The bear's pill sits on the viewer's right shoulder. Other skins keep the ear tip.
+   * The bear's pill keeps the right sleeve's X and the ear-top's Y,
+   * so it floats above the shoulder at the height of the crown.
    */
   public restBadgeCornerCss(): { right: number; top: number } {
     const h = Math.max(1, this.canvas.clientHeight);
@@ -2336,18 +2337,29 @@ export class KuroCatEngine3D {
       return { x: (p.x * 0.5 + 0.5) * w, y: (1 - p.y) * 0.5 * h };
     };
     if (this.bearActive) {
-      // Rest-pose sleeve crown. Layout tucks the box 6px down-left onto this corner,
-      // so the badge ends up just above the viewer's right shoulder.
-      let crown: { x: number; y: number } | null = null;
+      // Sleeve X, ear-top Y. Both from the rest pose, so typing does not move the pill.
+      let sleeveX = -1;
       for (const s of [-1, 1] as const) {
         const top = project(s * 0.86, 0.86 + 0.32, 0.32);
-        if (!crown || top.x > crown.x) crown = top;
+        if (top.x > sleeveX) sleeveX = top.x;
       }
-      if (!crown || !Number.isFinite(crown.x)) return { right: w * 0.74, top: h * 0.38 };
+      let headTop = h;
+      for (const e of this.ears) {
+        const geo = e.mesh.geometry;
+        if (!geo.boundingBox) geo.computeBoundingBox();
+        const maxY = geo.boundingBox?.max.y ?? 0.32;
+        const tip = project(
+          e.s * this.earMountX,
+          HEAD_CY + this.earMountY + maxY * e.group.scale.y,
+          this.earMountZ,
+        );
+        if (Number.isFinite(tip.y) && tip.y < headTop) headTop = tip.y;
+      }
+      if (sleeveX < 0 || !Number.isFinite(headTop)) return { right: w * 0.74, top: h * 0.12 };
+      // Layout tucks the box 6px down-left onto this corner.
       const tuck = 6;
-      const pillLeft = crown.x - 10;
-      // The sleeve mesh crown sits a little inside the puffy shoulder, so lift clear of the cloth.
-      const pillBottom = crown.y - 16;
+      const pillLeft = sleeveX - 10;
+      const pillBottom = headTop;
       return { right: pillLeft + tuck, top: pillBottom - tuck };
     }
     let best: { right: number; top: number; cx: number } | null = null;
