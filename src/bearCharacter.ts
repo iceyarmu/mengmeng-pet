@@ -335,7 +335,7 @@ export class BearCostume3D {
     const noseMat = createHeadMaterial(BEAR_COLORS.nose, 0);
     const patchMat = createHeadMaterial(BEAR_COLORS.eyePatch, 0.12);
     const bellyMat = cloth(BEAR_COLORS.belly, 0.35);
-    const stringMat = createHeadMaterial(BEAR_COLORS.string, 0);
+    const stringMat = cloth(BEAR_COLORS.string, 0);
     const padMat = createHeadMaterial(BEAR_COLORS.pad, 0.05);
 
     const hoodieGeo = squashZ(
@@ -465,13 +465,14 @@ export class BearCostume3D {
     }
 
     this.stringPivot = new THREE.Group();
-    headMount.add(this.stringPivot);
-    this.headParts.push(this.stringPivot);
+    catRoot.add(this.stringPivot);
+    this.rootParts.push(this.stringPivot);
     for (const s of [-1, 1] as const) {
+      // Collar of the cropped hoodie, then down the chest beside the print.
       const curve = new THREE.CatmullRomCurve3([
-        new THREE.Vector3(s * 0.055, -0.38, 0.62),
-        new THREE.Vector3(s * 0.09, -0.58, 0.78),
-        new THREE.Vector3(s * 0.05, -0.82, 0.86),
+        new THREE.Vector3(s * 0.46, 1.04, 0.78),
+        new THREE.Vector3(s * 0.48, 0.90, 0.94),
+        new THREE.Vector3(s * 0.50, 0.74, 1.06),
       ]);
       const rope = new THREE.Mesh(new THREE.TubeGeometry(curve, 14, 0.016, 6, false), stringMat);
       rope.renderOrder = 6;
