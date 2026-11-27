@@ -22,6 +22,7 @@ import {
   paintBearPawPads,
   paintBearSleeve,
 } from './bearCharacter';
+import { bearGazePose } from './bearGaze';
 import { DaFeiYuRenderer, type DaFeiYuLayout } from './dafeiyuRenderer';
 
 export const LOGICAL_W = 420;
@@ -3296,6 +3297,32 @@ export class KuroCatEngine {
       const huffX = this.crossHuffDir * 0.72 * this.crossAmount;
       targetGazeX = targetGazeX * (1 - this.crossAmount * 0.62) + huffX * 0.62;
     }
+    // The teddy keeps the same global-cursor gaze as the cats, then eases home
+    // once the pointer has been still, with a shared micro-saccade so both eyes move together.
+    if (
+      this.customSkin &&
+      isBearSkin(this.customSkin) &&
+      this.sleepAmount < 0.45 &&
+      this.privacyClose < 0.4 &&
+      pureTypingGlance < 0.25 &&
+      this.tailGlanceAmount < 0.2 &&
+      this.crossAmount < 0.2 &&
+      !(act && (act.kind === 'look' || act.kind === 'doze'))
+    ) {
+      const idleFor = now - this.lastCursorEyeAt;
+      const settle = idleFor > 1600 ? Math.min(1, (idleFor - 1600) / 1200) : 0;
+      targetGazeX *= 1 - settle;
+      targetGazeY *= 1 - settle;
+      if (settle > 0.65) {
+        const wobble = Math.sin(now * 0.00072);
+        const gate = Math.max(0, Math.abs(wobble) - 0.78) / 0.22;
+        if (gate > 0) {
+          const sign = wobble >= 0 ? 1 : -1;
+          targetGazeX += sign * gate * 0.2 * settle;
+          targetGazeY += Math.sin(now * 0.00115) * gate * 0.1 * settle;
+        }
+      }
+    }
     this.eyeLookX = Math.max(-1.05, Math.min(1.05, this.eyeXSpring.step(targetGazeX, dt)));
     this.eyeLookY = Math.max(-1.05, Math.min(1.05, this.eyeYSpring.step(targetGazeY, dt)));
 
@@ -6172,7 +6199,10 @@ export class KuroCatEngine {
 
     paintBearEyePatches(ctx, s.contour.eyeSpacing, s.contour.eyeOffsetY);
     this.drawCustomEyes(ctx, s, 0, -1 + s.contour.eyeOffsetY * 11);
+    ctx.save();
+    ctx.translate(this.faceTurnX * 0.16, this.eyeLookY * 1.15);
     paintBearMuzzle(ctx);
+    ctx.restore();
     ctx.restore();
     ctx.restore();
   }
@@ -6976,17 +7006,25 @@ export class KuroCatEngine {
           ctx.quadraticCurveTo(0, 6.6, 11, 0.8);
           ctx.stroke();
         } else {
+          const crossEyeDir = idx === 0 ? 1 : -1;
+          const gazeX = this.eyeLookX * (1 - this.boopCrossEye) + crossEyeDir * 0.72 * this.boopCrossEye;
+          const gazeY = this.eyeLookY * (1 - this.boopCrossEye) + 0.28 * this.boopCrossEye;
+          const pose = bearGazePose(gazeX, gazeY);
+          ctx.save();
+          ctx.beginPath();
+          ctx.ellipse(0, 1, 19.6, 16.1, 0, 0, Math.PI * 2);
+          ctx.clip();
           ctx.fillStyle = '#0e0c0a';
           ctx.beginPath();
-          ctx.arc(0, 0.6, 10.2, 0, Math.PI * 2);
+          ctx.arc(pose.pupilX, pose.pupilY, pose.pupilR, 0, Math.PI * 2);
           ctx.fill();
           ctx.fillStyle = '#ffffff';
-          ctx.beginPath();
-          ctx.arc(-3.3, -3.1, 2.45, 0, Math.PI * 2);
-          ctx.fill();
-          ctx.beginPath();
-          ctx.arc(3.2, 2.7, 1.15, 0, Math.PI * 2);
-          ctx.fill();
+          for (const spot of pose.highlights) {
+            ctx.beginPath();
+            ctx.arc(spot.x, spot.y, spot.r, 0, Math.PI * 2);
+            ctx.fill();
+          }
+          ctx.restore();
         }
         ctx.restore();
         continue;
