@@ -718,7 +718,7 @@ export class FurShaderSystem {
                 * smoothstep(-0.02, 0.04, p.z);
           if (uPlush > 0.01) {
             // Rounded velvet patch filling most of the small round ear. No pointed tip.
-            vec2 q = vec2(p.x / 0.128, (p.y - 0.13) / 0.125);
+            vec2 q = vec2(p.x / 0.105, (p.y - 0.10) / 0.10);
             float disc = length(q);
             float front = smoothstep(-0.02, 0.045, p.z);
             inner = (1.0 - smoothstep(0.55, 0.92, disc)) * front;
@@ -845,10 +845,11 @@ export class FurShaderSystem {
         // Soft curly plush (熊熊). Interpolated so it stays a coat, not a checkerboard.
         // uPlush stays 0 for every cat, so their coats are unchanged.
         if (uPlush > 0.01) {
-          float n1 = furNoise(p.xy * 8.0);
-          float n2 = furNoise(p.yz * 10.0 + 2.2);
-          float curl = n1 * 0.6 + n2 * 0.4;
-          col *= 0.88 + 0.16 * curl;
+          float n1 = furNoise(p.xy * 5.5);
+          float n2 = furNoise(p.yz * 6.5 + 2.2);
+          float n3 = furNoise(p.xz * 4.2 + 3.4);
+          float curl = n1 * 0.46 + n2 * 0.32 + n3 * 0.22;
+          col *= 0.90 + 0.18 * curl;
         }
 
         // Designer-vinyl / soft matte-velvet 3D studio lighting (inspired by KuroCat app icon — ZERO KeyCat white outline!)

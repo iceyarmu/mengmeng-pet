@@ -259,11 +259,6 @@ function makeLoveTexture(): THREE.CanvasTexture {
     g.fillText(ch, x, 74);
     x += g.measureText(ch).width + 2;
   }
-  g.fillStyle = '#e23d4a';
-  g.beginPath();
-  g.arc(286, 40, 8, 0, Math.PI * 2);
-  g.arc(298, 40, 8, 0, Math.PI * 2);
-  g.fill();
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.needsUpdate = true;
@@ -314,6 +309,7 @@ export class BearCostume3D {
   private readonly stringPivot: THREE.Group;
   private readonly sleeveTubes: TaperTube3D[] = [];
   private readonly sleeveCuffs: THREE.Mesh[] = [];
+  private readonly sleevePuffs: THREE.Mesh[][] = [];
   private readonly sleeveA = new THREE.Vector3();
   private readonly sleeveB = new THREE.Vector3();
   private readonly sleeveDir = new THREE.Vector3();
@@ -342,11 +338,11 @@ export class BearCostume3D {
       new THREE.LatheGeometry(
         [
           // Cropped tee. The shoulder band is wide enough to meet the armhole caps.
-          new THREE.Vector2(0.90, 0.64),
-          new THREE.Vector2(0.94, 0.76),
-          new THREE.Vector2(0.98, 0.90),
-          new THREE.Vector2(0.88, 1.04),
-          new THREE.Vector2(0.76, 1.16),
+          new THREE.Vector2(0.98, 0.70),
+          new THREE.Vector2(0.96, 0.82),
+          new THREE.Vector2(0.94, 0.94),
+          new THREE.Vector2(0.84, 1.06),
+          new THREE.Vector2(0.70, 1.14),
         ],
         40,
       ),
@@ -361,8 +357,8 @@ export class BearCostume3D {
     // tube can start inside them and read as one garment.
     for (const s of [-1, 1] as const) {
       const cap = new THREE.Mesh(new THREE.SphereGeometry(1, 20, 16), hoodieMat);
-      cap.scale.set(0.42, 0.34, 0.36);
-      cap.position.set(s * 0.82, 0.90, 0.28);
+      cap.scale.set(0.32, 0.22, 0.26);
+      cap.position.set(s * 0.78, 0.94, 0.20);
       cap.frustumCulled = false;
       cap.renderOrder = 3;
       catRoot.add(cap);
@@ -371,22 +367,30 @@ export class BearCostume3D {
 
     const sleeveParent = catRoot.parent ?? catRoot;
     const sleeveCloth = createHeadMaterial(BEAR_COLORS.hoodie, 0.04);
-    const cuffCloth = createHeadMaterial(BEAR_COLORS.hoodieShade, 0);
     for (const _s of [-1, 1] as const) {
-      const tube = new TaperTube3D(12, 16, sleeveCloth, 4);
+      const tube = new TaperTube3D(8, 8, sleeveCloth, 4);
+      tube.mesh.visible = false;
       sleeveParent.add(tube.mesh);
       this.sleeveTubes.push(tube);
-      const cuff = new THREE.Mesh(new THREE.TorusGeometry(0.25, 0.026, 8, 18), cuffCloth);
-      cuff.frustumCulled = false;
-      cuff.renderOrder = 5;
+      const cuff = new THREE.Mesh(new THREE.SphereGeometry(1, 16, 12), sleeveCloth);
+      cuff.visible = false;
       sleeveParent.add(cuff);
       this.sleeveCuffs.push(cuff);
+      const puffs: THREE.Mesh[] = [];
+      for (let i = 0; i < 6; i++) {
+        const puff = new THREE.Mesh(new THREE.SphereGeometry(1, 18, 14), sleeveCloth);
+        puff.frustumCulled = false;
+        puff.renderOrder = 4;
+        sleeveParent.add(puff);
+        puffs.push(puff);
+      }
+      this.sleevePuffs.push(puffs);
     }
 
     const belly = new THREE.SphereGeometry(1, 24, 16);
     // Final body space: Z is already the squashed depth used by the cat lathe.
-    belly.scale(0.44, 0.28, 0.13);
-    belly.translate(0, 0.34, 0.80);
+    belly.scale(0.34, 0.18, 0.11);
+    belly.translate(0, 0.42, 0.78);
     belly.computeVertexNormals();
     const bellyMesh = new THREE.Mesh(belly, bellyMat);
     bellyMesh.frustumCulled = false;
@@ -395,7 +399,7 @@ export class BearCostume3D {
     this.rootParts.push(bellyMesh);
 
     const love = new THREE.PlaneGeometry(0.40, 0.16);
-    love.translate(0, 0.96, 0.80);
+    love.translate(0, 0.90, 0.96);
     const loveMesh = new THREE.Mesh(
       love,
       createDeformMaterial(BEAR_COLORS.hoodie, 0, bend, headRot, makeLoveTexture()),
@@ -419,19 +423,19 @@ export class BearCostume3D {
     this.headParts.push(hood);
 
     this.muzzle = new THREE.Mesh(new THREE.SphereGeometry(1, 28, 20), muzzleMat);
-    this.muzzle.scale.set(0.38, 0.30, 0.30);
+    this.muzzle.scale.set(0.46, 0.28, 0.32);
     this.muzzle.renderOrder = 6;
     headMount.add(this.muzzle);
     this.headParts.push(this.muzzle);
 
     this.nose = new THREE.Mesh(new THREE.SphereGeometry(1, 20, 14), noseMat);
-    this.nose.scale.set(0.15, 0.12, 0.11);
+    this.nose.scale.set(0.16, 0.125, 0.11);
     this.nose.renderOrder = 7;
     headMount.add(this.nose);
     this.headParts.push(this.nose);
 
-    const smileSpan = Math.PI * 0.85;
-    const smileGeo = new THREE.TorusGeometry(0.10, 0.014, 6, 16, smileSpan);
+    const smileSpan = Math.PI * 0.72;
+    const smileGeo = new THREE.TorusGeometry(0.075, 0.012, 6, 16, smileSpan);
     smileGeo.rotateZ(-Math.PI / 2 - smileSpan / 2);
     this.smile = new THREE.Mesh(
       smileGeo,
@@ -469,9 +473,9 @@ export class BearCostume3D {
     this.headParts.push(this.stringPivot);
     for (const s of [-1, 1] as const) {
       const curve = new THREE.CatmullRomCurve3([
-        new THREE.Vector3(s * 0.055, -0.38, 0.62),
-        new THREE.Vector3(s * 0.09, -0.58, 0.78),
-        new THREE.Vector3(s * 0.05, -0.82, 0.86),
+        new THREE.Vector3(s * 0.04, -0.52, 0.52),
+        new THREE.Vector3(s * 0.07, -0.70, 0.68),
+        new THREE.Vector3(s * 0.03, -0.90, 0.76),
       ]);
       const rope = new THREE.Mesh(new THREE.TubeGeometry(curve, 14, 0.016, 6, false), stringMat);
       rope.renderOrder = 6;
@@ -491,8 +495,11 @@ export class BearCostume3D {
     this.active = on;
     for (const obj of this.rootParts) obj.visible = on;
     for (const obj of this.headParts) obj.visible = on;
-    for (const tube of this.sleeveTubes) tube.mesh.visible = on;
-    for (const cuff of this.sleeveCuffs) cuff.visible = on;
+    for (const tube of this.sleeveTubes) tube.mesh.visible = false;
+    for (const cuff of this.sleeveCuffs) cuff.visible = false;
+    for (const puffs of this.sleevePuffs) {
+      for (const puff of puffs) puff.visible = on;
+    }
   }
 
   /**
@@ -508,23 +515,19 @@ export class BearCostume3D {
     const tube = this.sleeveTubes[index];
     const cuff = this.sleeveCuffs[index];
     if (!tube || !cuff) return;
-    tube.mesh.visible = this.active;
-    cuff.visible = this.active;
+    tube.mesh.visible = false;
+    cuff.visible = false;
+    const puffs = this.sleevePuffs[index];
+    if (!puffs) return;
+    for (const puff of puffs) puff.visible = this.active;
     if (!this.active) return;
-    // Upper arm only: from the shoulder out to a short cuff.
-    const start = 0;
-    const span = 0.38;
-    tube.update(
-      (u, out) => this.sampleArm(start + u * span, shoulder, c1, c2, hand, out),
-      (u) => 0.32 - u * 0.08,
-    );
-    this.sampleArm(start + span, shoulder, c1, c2, hand, this.sleeveA);
-    this.sampleArm(start + span - 0.05, shoulder, c1, c2, hand, this.sleeveB);
-    this.sleeveDir.subVectors(this.sleeveA, this.sleeveB);
-    if (this.sleeveDir.lengthSq() < 1e-8) return;
-    this.sleeveDir.normalize();
-    cuff.position.copy(this.sleeveA);
-    cuff.quaternion.setFromUnitVectors(this.sleeveAxis, this.sleeveDir);
+    puffs.forEach((puff, i) => {
+      const u = 0.04 + i * 0.055;
+      this.sampleArm(u, shoulder, c1, c2, hand, this.sleeveA);
+      puff.position.copy(this.sleeveA);
+      const s = 0.29 - i * 0.016;
+      puff.scale.set(s, s * 0.86, s);
+    });
   }
 
   private sampleArm(
@@ -551,17 +554,17 @@ export class BearCostume3D {
     eyeX: number,
     eyeY: number,
   ): void {
-    const my = eyeY - 0.32;
+    const my = eyeY - 0.34;
     const faceZ = surfaceZ(0, my);
-    this.muzzle.position.set(0, my, faceZ + 0.10);
-    this.nose.position.set(0, my + 0.08, faceZ + 0.38);
-    this.smile.position.set(0, my - 0.12, faceZ + 0.36);
+    this.muzzle.position.set(0, my, faceZ + 0.14);
+    this.nose.position.set(0, my + 0.06, faceZ + 0.42);
+    this.smile.position.set(0, my - 0.08, faceZ + 0.40);
     this.patches.forEach((patch, i) => {
       const s = i === 0 ? -1 : 1;
       const x = s * eyeX;
       const y = eyeY + 0.01;
-      patch.position.set(x, y, surfaceZ(x, y) + 0.016);
-      patch.scale.set(0.21, 0.21, 1);
+      patch.position.set(x, y, surfaceZ(x, y) + 0.012);
+      patch.scale.set(0.165, 0.16, 1);
     });
   }
 
@@ -581,7 +584,7 @@ export function paintBearEyePatches(
   ctx.fillStyle = BEAR_COLORS.eyePatch;
   for (const s of [-1, 1] as const) {
     ctx.beginPath();
-    ctx.arc(s * 23 * eyeSpacing, eyeY, 20, 0, Math.PI * 2);
+    ctx.arc(s * 23 * eyeSpacing, eyeY, 16.5, 0, Math.PI * 2);
     ctx.fill();
   }
 }
@@ -590,21 +593,21 @@ export function paintBearMuzzle(ctx: CanvasRenderingContext2D): void {
   ctx.save();
   ctx.fillStyle = BEAR_COLORS.muzzle;
   ctx.beginPath();
-  ctx.ellipse(0, 28, 30, 17, 0, 0, Math.PI * 2);
+  ctx.ellipse(0, 20, 36, 22, 0, 0, Math.PI * 2);
   ctx.fill();
   ctx.fillStyle = BEAR_COLORS.nose;
   ctx.beginPath();
-  ctx.ellipse(0, 20, 10, 7.4, 0, 0, Math.PI * 2);
+  ctx.ellipse(0, 12, 13, 9.2, 0, 0, Math.PI * 2);
   ctx.fill();
   ctx.fillStyle = 'rgba(255,255,255,0.42)';
   ctx.beginPath();
-  ctx.ellipse(-2.6, 17.4, 2.3, 1.2, -0.45, 0, Math.PI * 2);
+  ctx.ellipse(-3.2, 9.2, 2.8, 1.4, -0.4, 0, Math.PI * 2);
   ctx.fill();
   ctx.strokeStyle = '#5c3a2c';
   ctx.lineWidth = 1.7;
   ctx.lineCap = 'round';
   ctx.beginPath();
-  ctx.arc(0, 30, 8.2, Math.PI * 0.18, Math.PI * 0.82);
+  ctx.arc(0, 24, 7.2, Math.PI * 0.22, Math.PI * 0.78);
   ctx.stroke();
   ctx.restore();
 }
@@ -622,7 +625,7 @@ export function paintBearSleeve(
   const len = Math.hypot(dx, dy) || 1;
   const ux = dx / len;
   const uy = dy / len;
-  const reach = Math.min(40, Math.max(28, len * 0.28));
+  const reach = Math.min(32, Math.max(22, len * 0.22));
   const ex = x0 + ux * reach;
   const ey = y0 + uy * reach;
   const nx = -uy;
@@ -630,13 +633,13 @@ export function paintBearSleeve(
   ctx.save();
   ctx.fillStyle = BEAR_COLORS.hoodie;
   ctx.beginPath();
-  ctx.ellipse(x0, y0, 26, 20, Math.atan2(dy, dx), 0, Math.PI * 2);
+  ctx.ellipse(x0, y0, 18, 14, Math.atan2(dy, dx), 0, Math.PI * 2);
   ctx.fill();
   ctx.beginPath();
-  ctx.moveTo(x0 + nx * 18, y0 + ny * 18);
-  ctx.quadraticCurveTo(x0 + ux * reach * 0.45 + nx * 17, y0 + uy * reach * 0.45 + ny * 17, ex + nx * 14, ey + ny * 14);
-  ctx.quadraticCurveTo(ex + ux * 8, ey + uy * 8, ex - nx * 14, ey - ny * 14);
-  ctx.quadraticCurveTo(x0 + ux * reach * 0.45 - nx * 17, y0 + uy * reach * 0.45 - ny * 17, x0 - nx * 18, y0 - ny * 18);
+  ctx.moveTo(x0 + nx * 14, y0 + ny * 14);
+  ctx.quadraticCurveTo(x0 + ux * reach * 0.45 + nx * 13, y0 + uy * reach * 0.45 + ny * 13, ex + nx * 11, ey + ny * 11);
+  ctx.quadraticCurveTo(ex + ux * 6, ey + uy * 6, ex - nx * 11, ey - ny * 11);
+  ctx.quadraticCurveTo(x0 + ux * reach * 0.45 - nx * 13, y0 + uy * reach * 0.45 - ny * 13, x0 - nx * 14, y0 - ny * 14);
   ctx.closePath();
   ctx.fill();
   ctx.fillStyle = BEAR_COLORS.hoodieShade;
@@ -653,13 +656,14 @@ export function paintBearHoodie(
   chestY: number,
   _bellyY: number,
 ): void {
-  const top = hcy + 32;
-  const bot = Math.max(top + 40, chestY + 16);
+  const top = hcy + 30;
+  const bot = top + 48;
   const midY = (top + bot) * 0.5;
-  const halfH = Math.max(20, (bot - top) * 0.5);
+  const halfH = (bot - top) * 0.5;
+  void chestY;
   ctx.fillStyle = BEAR_COLORS.hoodie;
   ctx.beginPath();
-  ctx.ellipse(hcx, midY, 78, halfH, 0, 0, Math.PI * 2);
+  ctx.ellipse(hcx, midY, 70, halfH, 0, 0, Math.PI * 2);
   ctx.fill();
   ctx.strokeStyle = BEAR_COLORS.string;
   ctx.lineWidth = 2.4;

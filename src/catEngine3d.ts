@@ -1394,9 +1394,9 @@ export class KuroCatEngine3D {
     this.angerSprite.visible = false;
     this.scene.add(this.angerSprite);
 
-    this.addFurShell(this.bodyMesh, 'CAT_BODY', 0, 0.022);
-    this.addFurShell(this.bodyMesh, 'CAT_BODY', 0, 0.042);
-    this.addFurShell(this.bodyMesh, 'CAT_BODY', 0, 0.062);
+    this.addFurShell(this.bodyMesh, 'CAT_BODY', 0, 0.026);
+    this.addFurShell(this.bodyMesh, 'CAT_BODY', 0, 0.048);
+    this.addFurShell(this.bodyMesh, 'CAT_BODY', 0, 0.072);
     for (const e of this.ears) {
       this.addFurShell(e.mesh, 'EAR', e.s, 0.012);
     }
@@ -1752,15 +1752,14 @@ export class KuroCatEngine3D {
   private buildEarGeometry(shape: CatEarShape): THREE.BufferGeometry {
     let earPts: Array<[number, number]>;
     if (this.bearActive) {
-      // Small round ear, tall enough to rise above the crown.
+      // Small round ear sitting on the flattened crown.
       earPts = [
-        [0.155, -0.02],
-        [0.195, 0.05],
-        [0.20, 0.12],
-        [0.165, 0.19],
-        [0.105, 0.25],
-        [0.04, 0.29],
-        [0.0, 0.30],
+        [0.11, -0.02],
+        [0.145, 0.03],
+        [0.15, 0.09],
+        [0.12, 0.15],
+        [0.06, 0.20],
+        [0.0, 0.22],
       ];
     } else switch (shape) {
       case 'round':
@@ -1962,21 +1961,19 @@ export class KuroCatEngine3D {
           // Round head, only slightly wider than it is tall. Crown continues past BODY_H
           // so the outline is a circle and the ears can sit on top of it.
           [0.0, 0.0],
-          [0.62, 0.02],
-          [0.86, 0.14],
-          [0.90, 0.34],
-          [0.84, 0.56],
-          [0.76, 0.78],
-          [0.68, 1.00],
-          [0.56, 1.16],
-          [0.72, 1.30],
-          [0.84, 1.46],
-          [0.90, 1.64],
-          [0.86, 1.82],
-          [0.74, 1.98],
-          [0.52, 2.12],
-          [0.26, 2.22],
-          [0.0, 2.28],
+          [0.66, 0.02],
+          [0.88, 0.16],
+          [0.92, 0.38],
+          [0.84, 0.60],
+          [0.70, 0.86],
+          [0.56, 1.06],
+          [0.74, 1.26],
+          [0.90, 1.46],
+          [0.96, 1.64],
+          [0.92, 1.82],
+          [0.74, 1.96],
+          [0.42, 2.08],
+          [0.0, 2.16],
         ]
       : [
       [0.0, 0.0],
@@ -2081,11 +2078,11 @@ export class KuroCatEngine3D {
     this.earMountZ = -0.015;
     if (this.bearActive) {
       // On the crown, spaced apart, sticking up past the round outline.
-      this.earMountX = 0.28;
-      this.earMountY = 0.62;
-      this.earMountZ = 0.04;
+      this.earMountX = 0.34;
+      this.earMountY = 0.52;
+      this.earMountZ = 0.02;
       this.earBaseTilt = 0.0;
-      this.earBaseScale = 1.15;
+      this.earBaseScale = 0.92;
     }
     for (const e of this.ears) {
       e.mesh.geometry = nextEarGeo;
@@ -2102,10 +2099,10 @@ export class KuroCatEngine3D {
     this.eyePatchRx = EYE_MAX_RX * Math.max(1.0, eScale * 1.05);
     this.eyePatchRy = EYE_MAX_RY * Math.max(1.0, eScale * eAspect * 1.05);
     if (this.bearActive) {
-      this.eyePatchRx = 0.136;
-      this.eyePatchRy = 0.136;
+      this.eyePatchRx = 0.108;
+      this.eyePatchRy = 0.108;
     }
-    const lyEye = 0.105 - contour.eyeOffsetY * 0.085;
+    const lyEye = this.bearActive ? 0.04 : 0.105 - contour.eyeOffsetY * 0.085;
     const bScale = contour.blushScale;
 
     for (const e of this.eyes) {
@@ -2574,7 +2571,7 @@ export class KuroCatEngine3D {
     for (const shell of this.furShells) shell.visible = bear;
     if (bear) {
       const eyeX = 0.232 * this.currentContour.eyeSpacing;
-      const eyeY = 0.105 - this.currentContour.eyeOffsetY * 0.085;
+      const eyeY = 0.04;
       this.bearCostume?.layoutFace((x, y) => this.surfaceZ(x, y), eyeX, eyeY);
     }
   }
@@ -4144,7 +4141,7 @@ export class KuroCatEngine3D {
         let irisRx = 0.156 * eScale * (1 + curious * 0.06 + scruff * 0.09);
         let irisRy = Math.max(0.018, 0.136 * eScale * eAspect * (1 + curious * 0.09 + scruff * 0.13) * (1 - lidClose));
         if (this.bearActive) {
-          const button = 0.136;
+          const button = 0.108;
           irisRx = button;
           irisRy = button;
           e.mat.polygonOffsetFactor = -8;
