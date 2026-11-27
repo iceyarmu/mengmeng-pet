@@ -1398,7 +1398,7 @@ export class KuroCatEngine3D {
     this.addFurShell(this.bodyMesh, 'CAT_BODY', 0, 0.048);
     this.addFurShell(this.bodyMesh, 'CAT_BODY', 0, 0.072);
     for (const e of this.ears) {
-      this.addFurShell(e.mesh, 'EAR', e.s, 0.012);
+      this.addFurShell(e.mesh, 'EAR', e.s, 0.02);
     }
     for (const arm of this.arms) {
       this.addFurShell(arm.limb.fill.mesh, 'ARM', arm.s, 0.016);
@@ -1754,13 +1754,13 @@ export class KuroCatEngine3D {
     if (this.bearActive) {
       // Round plush dome, a little fuller at the base so the ear is not a plastic cup.
       earPts = [
-        [0.10, -0.06],
-        [0.21, 0.0],
-        [0.25, 0.09],
-        [0.23, 0.17],
-        [0.16, 0.24],
-        [0.07, 0.30],
-        [0.0, 0.33],
+        [0.13, -0.07],
+        [0.25, 0.0],
+        [0.29, 0.10],
+        [0.26, 0.18],
+        [0.17, 0.27],
+        [0.08, 0.34],
+        [0.0, 0.37],
       ];
     } else switch (shape) {
       case 'round':
@@ -2085,7 +2085,7 @@ export class KuroCatEngine3D {
       this.earMountY = 0.50;
       this.earMountZ = 0.06;
       this.earBaseTilt = 0.0;
-      this.earBaseScale = 1.16;
+      this.earBaseScale = 1.22;
     }
     for (const e of this.ears) {
       e.mesh.geometry = nextEarGeo;
@@ -2535,6 +2535,7 @@ export class KuroCatEngine3D {
     mesh.renderOrder = 3;
     mesh.visible = false;
     mesh.userData.followGeo = source;
+    mesh.userData.shellPart = part;
     mesh.userData.shellOffset = offset;
     mesh.onBeforeRender = () => {
       this.furSystem.uniforms.uShell.value = offset;
@@ -2572,8 +2573,14 @@ export class KuroCatEngine3D {
       for (const child of hp.mesh.children) child.visible = bear;
     }
     this.bearCostume?.setActive(bear);
-    // Extra coats read as rings or speckles. Fuzz is the soft rim in the coat shader.
-    for (const shell of this.furShells) shell.visible = false;
+    // Body coats stay off except one outline shell. Ear shells are a broken fuzz rim, not a second cup.
+    for (const shell of this.furShells) {
+      const part = shell.userData.shellPart as string;
+      const offset = shell.userData.shellOffset as number;
+      const ear = part === 'EAR';
+      const headOutline = part === 'CAT_BODY' && offset < 0.04;
+      shell.visible = bear && (ear || headOutline);
+    }
     if (bear) {
       const eyeX = 0.232 * this.currentContour.eyeSpacing;
       const eyeY = 0.04;
@@ -4534,7 +4541,13 @@ export class KuroCatEngine3D {
       arm.paw.rotation.z =
         peek > 0.01 ? peekEdgeSign * Math.PI * 0.5 * peek : baseRotZ * 0.72 * scruffBlend;
       if (this.bearActive) {
-        this.bearCostume?.placeSleeve(armIndex, arm.shoulder, arm.c1, arm.c2, arm.hand);
+        this.bearCostume?.placeSleeve(armIndex, arm.shoulder, arm.c1, arm.c2, arm.hand, (u) =>
+          mix(0.118, mix(0.082, 0.094, peek), smoothstep(0.0, 0.88, u)) *
+          1.95 *
+          mix(1.0, 0.76, tuck * (1 - u * 0.4)) *
+          mix(1.0, 0.88, scruffBlend * (1 - u * 0.35)) *
+          mix(1.0, 0.96, peek),
+        );
       }
     }
 

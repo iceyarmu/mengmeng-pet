@@ -843,22 +843,23 @@ export class FurShaderSystem {
           col = mix(col, uTailTip, smoothstep(0.70, 0.90, vAlong) * uTailTipAmt);
         #endif
 
-        // Soft even nap (熊熊 only). Fine grain only — no sine ribs, no dimple cells.
+        // Short even pile (熊熊 only). Cells are small and the swing stays under about 8%.
+        // No smoothstep blobs, no sine lattice, no comb lines.
         float plushPile = 0.5;
+        float tuftA = 0.0;
+        float tuftB = 0.0;
+        float tuftC = 0.0;
         if (uPlush > 0.01) {
-          float g1 = furNoise(p.xy * 210.0 + p.z * 70.0);
-          float g2 = furNoise(p.yz * 230.0 + p.x * 40.0);
-          float g3 = furNoise(p.xz * 190.0 + 6.5);
-          plushPile = g1 * 0.42 + g2 * 0.33 + g3 * 0.25;
+          tuftA = furNoise(p.xy * 74.0 + p.z * 18.0);
+          tuftB = furNoise(p.yz * 82.0 + p.x * 13.0);
+          tuftC = furNoise(p.xz * 66.0 + 4.4);
+          plushPile = tuftA * 0.4 + tuftB * 0.34 + tuftC * 0.26;
         }
 
         // Designer-vinyl / soft matte-velvet 3D studio lighting (inspired by KuroCat app icon — ZERO KeyCat white outline!)
         vec3 n = normalize(vNormal);
         if (uPlush > 0.01) {
-          float gx = furNoise(p.xy * 200.0) - 0.5;
-          float gy = furNoise(p.yz * 220.0 + 1.3) - 0.5;
-          float gz = furNoise(p.xz * 180.0 + 5.0) - 0.5;
-          n = normalize(n + vec3(gx, gy, gz) * 0.04);
+          n = normalize(n + vec3(tuftA - 0.5, tuftB - 0.5, tuftC - 0.5) * 0.16);
         }
         vec3 v = normalize(vViewDir);
         float ndv = clamp(dot(n, v), 0.0, 1.0);
@@ -880,17 +881,19 @@ export class FurShaderSystem {
         #endif
 
         if (uPlush > 0.01) {
-          float wrap = clamp(keyLit * 0.40 + 0.60, 0.0, 1.0);
+          float wrap = clamp(keyLit * 0.32 + 0.68, 0.0, 1.0);
           col *= mix(0.90, 1.05, wrap) * baseAO;
-          col *= 0.97 + 0.045 * plushPile;
-          float tip = pow(plushPile, 2.4) * max(keyLit, 0.0);
-          col += vec3(0.035, 0.028, 0.02) * tip;
-          float furRim = pow(1.0 - clamp(ndv, 0.0, 1.0), 1.2);
-          float rimBreak = 0.62 + 0.38 * furNoise(p.xy * 70.0 + p.yz * 24.0);
+          col *= 0.955 + 0.075 * plushPile;
+          float tip = pow(plushPile, 2.2) * max(keyLit, 0.0);
+          col += vec3(0.04, 0.032, 0.024) * tip;
+          float furRim = pow(1.0 - clamp(ndv, 0.0, 1.0), 1.15);
+          float rimBreak = 0.4 + 0.6 * furNoise(p.xy * 36.0 + p.yz * 14.0);
           #ifdef EAR
-            furRim = pow(1.0 - clamp(ndv, 0.0, 1.0), 1.05);
+            furRim = pow(1.0 - clamp(ndv, 0.0, 1.0), 0.8);
+            rimBreak = 0.2 + 0.8 * furNoise(p.xy * 30.0 + p.z * 8.0);
+            col *= 0.93 + 0.1 * furNoise(p.xz * 46.0 + p.y * 12.0);
           #endif
-          col += vec3(0.16, 0.125, 0.095) * furRim * rimBreak;
+          col += vec3(0.22, 0.17, 0.13) * furRim * rimBreak;
         } else if (uIsDarkFur > 0.5) {
           // True deep velvety jet-black in linear space (gamma-correct subtle sheen + crisp dark-velvet silhouette rim!)
           float velvetKey = pow(max(0.0, keyLit), 1.65);
@@ -913,11 +916,16 @@ export class FurShaderSystem {
         if (uShell > 0.001) {
           float rim = pow(1.0 - clamp(ndv, 0.0, 1.0), 1.15);
           if (uPlush > 0.01) {
-            // Specks at the silhouette only, so the extra coat cannot form a solid outline.
-            float bits = furNoise(p.xy * 24.0 + p.yz * 11.0);
-            outAlpha = rim * smoothstep(0.48, 0.74, bits) * 0.7;
-            col *= 0.88 + 0.16 * bits;
-            if (outAlpha < 0.08) discard;
+            // Outline only. Noise breaks the rim into fuzz; the facing surface stays discarded.
+            float bits = furNoise(p.xy * 42.0 + p.yz * 17.0);
+            float fuzz = 0.3 + 0.7 * bits;
+            #ifdef EAR
+              outAlpha = pow(rim, 2.6) * fuzz * 0.85;
+            #else
+              outAlpha = rim * rim * fuzz * 0.62;
+            #endif
+            col *= 0.9 + 0.12 * bits;
+            if (outAlpha < 0.06) discard;
           } else {
             float soft = 0.9 + 0.1 * furNoise(p.xy * 2.2);
             outAlpha = rim * soft * 0.72;

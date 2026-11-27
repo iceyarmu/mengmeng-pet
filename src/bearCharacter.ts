@@ -280,9 +280,6 @@ function createSleeveMaterial(color: string): THREE.ShaderMaterial {
       uCurl: { value: 0.02 },
     },
     side: THREE.DoubleSide,
-    polygonOffset: true,
-    polygonOffsetFactor: -1,
-    polygonOffsetUnits: -1,
     vertexShader: `
       attribute float along;
       varying vec3 vN;
@@ -299,11 +296,12 @@ function createSleeveMaterial(color: string): THREE.ShaderMaterial {
   });
 }
 
-/** Empty tube. placeSleeve stamps a cloth ring around the arm every frame. */
+/** Tube plus a solid cap on the shoulder end so the armhole is not an open mouth. */
 function makeClothSleeve(): THREE.BufferGeometry {
   const around = SLEEVE_AROUND;
   const rows = SLEEVE_ROWS;
-  const count = (rows + 1) * around;
+  const rings = (rows + 1) * around;
+  const count = rings + 1;
   const pos = new Float32Array(count * 3);
   const along = new Float32Array(count);
   const idx: number[] = [];
@@ -318,6 +316,9 @@ function makeClothSleeve(): THREE.BufferGeometry {
       const i3 = (row + 1) * around + ((i + 1) % around);
       idx.push(i0, i2, i1, i1, i2, i3);
     }
+  }
+  for (let i = 0; i < around; i++) {
+    idx.push(rings, (i + 1) % around, i);
   }
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
@@ -380,6 +381,7 @@ const sleeveAhead = new THREE.Vector3();
 const sleeveUp = new THREE.Vector3();
 const sleeveSide = new THREE.Vector3();
 const sleeveRadial = new THREE.Vector3();
+const sleeveCap = new THREE.Vector3();
 
 function addPadCluster(parent: THREE.Mesh, mat: THREE.Material, front: boolean): void {
   const main = new THREE.Mesh(new THREE.SphereGeometry(1, 14, 10), mat);
@@ -471,7 +473,7 @@ export class BearCostume3D {
     for (const _s of [-1, 1] as const) {
       const tube = new THREE.Mesh(makeClothSleeve(), sleeveCloth);
       tube.frustumCulled = false;
-      tube.renderOrder = 4;
+      tube.renderOrder = 2;
       sleeveParent.add(tube);
       this.sleeveTubes.push(tube);
     }
@@ -596,6 +598,7 @@ export class BearCostume3D {
     c1: THREE.Vector3,
     c2: THREE.Vector3,
     hand: THREE.Vector3,
+    armRadius: (u: number) => number,
   ): void {
     const tube = this.sleeveTubes[index];
     if (!tube) return;
@@ -617,23 +620,28 @@ export class BearCostume3D {
       this.sleeveDir.subVectors(sleeveAhead, this.sleeveA);
       if (this.sleeveDir.lengthSq() < 1e-8) this.sleeveDir.set(0, -1, 0);
       else this.sleeveDir.normalize();
-      if (t < 0.45) {
-        const k = 1 - t / 0.45;
-        this.sleeveA.addScaledVector(this.sleeveDir, -0.2 * k);
-        const side = shoulder.x >= 0 ? 1 : -1;
-        this.sleeveA.x -= side * 0.08 * k;
-      }
+      // Seat the shoulder end inside the hoodie so the opening and the brown gap stay hidden.
+      // Only the root moves; the rest of the sleeve stays wrapped on the arm.
+      const bury = t < 0.3 ? 1 - t / 0.3 : 0;
+      const side = shoulder.x >= 0 ? 1 : -1;
+      this.sleeveA.x -= side * 0.24 * bury;
+      this.sleeveA.y += 0.1 * bury;
+      this.sleeveA.addScaledVector(this.sleeveDir, -0.05 * bury);
+      if (row === 0) sleeveCap.copy(this.sleeveA).addScaledVector(this.sleeveDir, -0.04);
       sleeveUp.set(0, 1, 0).addScaledVector(this.sleeveDir, -this.sleeveDir.y);
       if (sleeveUp.lengthSq() < 1e-6) {
         sleeveUp.set(1, 0, 0).addScaledVector(this.sleeveDir, -this.sleeveDir.x);
       }
       sleeveUp.normalize();
       sleeveSide.crossVectors(sleeveUp, this.sleeveDir).normalize();
-      const stuffed = Math.sin(t * Math.PI);
-      const cuff = t < 0.86 ? 0 : Math.sin(((t - 0.86) / 0.14) * Math.PI);
-      const root = t < 0.2 ? (1 - t / 0.2) * 0.04 : 0;
-      const rx = 0.275 + stuffed * 0.018 + cuff * 0.016 + root;
-      const rz = 0.30 + stuffed * 0.014 + cuff * 0.014 + root;
+      // Cloth sits just outside this arm. The world-up axis stays the thin one, so an arm
+      // stuck out to the side reads as a flat cuff instead of a round floatie.
+      const armR = Math.max(0.08, armRadius(u));
+      const cuff = t < 0.88 ? 0 : Math.sin(((t - 0.88) / 0.12) * Math.PI) * 0.008;
+      const root = bury * 0.04;
+      // Stay outside the arm on both axes. Width is the smaller one so the cuff is not a round ring.
+      const rx = armR + 0.02 + cuff * 0.35 + root * 0.4;
+      const rz = armR + 0.045 + cuff + root;
       for (let i = 0; i < around; i++) {
         const a = (i / around) * Math.PI * 2;
         const ca = Math.cos(a);
@@ -643,11 +651,12 @@ export class BearCostume3D {
         attr.setXYZ(
           row * around + i,
           this.sleeveA.x + sleeveRadial.x,
-          this.sleeveA.y + sleeveRadial.y - under * 0.012 * t,
+          this.sleeveA.y + sleeveRadial.y - under * 0.006 * t,
           this.sleeveA.z + sleeveRadial.z,
         );
       }
     }
+    attr.setXYZ(rows * around + around, sleeveCap.x, sleeveCap.y, sleeveCap.z);
     attr.needsUpdate = true;
     tube.geometry.computeVertexNormals();
     tube.position.set(0, 0, 0);
