@@ -456,7 +456,13 @@ export class AgentCompanionController {
     const full = `${icon} ${head ? `${head} · ` : ''}${text}`.replace(/\s+/g, ' ').trim();
     slot.el.dataset.tone = tone;
     slot.el.dataset.taskId = taskId;
-    slot.el.textContent = full;
+    let textEl = slot.el.querySelector<HTMLElement>('.agent-bubble-text');
+    if (!textEl) {
+      textEl = document.createElement('span');
+      textEl.className = 'agent-bubble-text';
+      slot.el.replaceChildren(textEl);
+    }
+    textEl.textContent = full;
     slot.el.title = full;
     slot.el.setAttribute('aria-label', full);
     slot.el.classList.remove('is-clamped');
@@ -654,12 +660,46 @@ export class AgentCompanionController {
     return latest ? `${parts.join('，')}\n${latest}` : parts.join('，');
   }
 
-  private clampBubble(el: HTMLElement): void {
+  /** One rendered line, using the bubble's real font so YaHei and emoji match. */
+  private measureLine(el: HTMLElement): number {
     const style = getComputedStyle(el);
-    const line = parseFloat(style.lineHeight) || 15;
-    const pad = (parseFloat(style.paddingTop) || 0) + (parseFloat(style.paddingBottom) || 0);
-    const border = (parseFloat(style.borderTopWidth) || 0) + (parseFloat(style.borderBottomWidth) || 0);
-    el.classList.toggle('is-clamped', el.scrollHeight > line * 5 + pad + border + 1);
+    const probe = document.createElement('div');
+    probe.textContent = '书签Ag💻';
+    probe.style.cssText = [
+      'position:absolute',
+      'visibility:hidden',
+      'pointer-events:none',
+      'left:0',
+      'top:0',
+      'padding:0',
+      'border:0',
+      'margin:0',
+      'white-space:nowrap',
+      `font:${style.font}`,
+      `line-height:${style.lineHeight}`,
+    ].join(';');
+    el.appendChild(probe);
+    const h = probe.offsetHeight;
+    probe.remove();
+    return h > 0 ? h : parseFloat(style.lineHeight) || 18;
+  }
+
+  private clampBubble(el: HTMLElement): void {
+    const maxLines = 5;
+    el.classList.remove('is-clamped', 'is-multiline');
+    el.style.maxHeight = '';
+    el.style.height = '';
+    const textEl = el.querySelector<HTMLElement>('.agent-bubble-text') ?? el;
+    textEl.style.maxHeight = '';
+    const line = this.measureLine(el);
+    const full = textEl.scrollHeight;
+    el.classList.toggle('is-multiline', full > line + 1);
+    if (full > line * maxLines + 1) {
+      el.classList.add('is-clamped');
+      textEl.style.maxHeight = `${Math.round(line * maxLines)}px`;
+    } else {
+      textEl.style.maxHeight = '';
+    }
   }
 
   /** Typing only while the highest-priority task is still working. */

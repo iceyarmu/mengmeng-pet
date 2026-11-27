@@ -1308,10 +1308,8 @@ function initPlayground(): void {
       const mine = followGen;
       const use3d = Boolean(active3d && engine3d && canvas3d && !canvas3d.classList.contains('hidden'));
       const canvasEl = use3d ? canvas3d! : canvas;
-      const ear = use3d ? engine3d!.earTopCssY() : engine.earTopCssY();
-      const corner = use3d ? engine3d!.badgeCornerCss() : engine.badgeCornerCss();
+      const ear = use3d ? engine3d!.restEarTopCssY() : engine.restEarTopCssY();
       const collapsed = stack.classList.contains('is-collapsed');
-      const cornerReady = corner.earRight > canvasEl.clientWidth * 0.2 && corner.earRight < canvasEl.clientWidth * 0.92;
       const again = () => {
         if (followQueued || mine !== followGen) return;
         followQueued = true;
@@ -1320,12 +1318,13 @@ function initPlayground(): void {
           if (mine === followGen) settle();
         });
       };
-      if (use3d && tries++ < 30 && (ear < 8 || ear > canvasEl.clientHeight * 0.45 || (collapsed && !cornerReady))) {
+      // 3D's camera is not ready on the first frames. Retry a few times, then stop.
+      if (use3d && tries++ < 30 && (ear < 8 || ear > canvasEl.clientHeight * 0.55)) {
         again();
         return;
       }
       const { extra, anchored } = collapsed
-        ? layoutStatusBadge(stack, corner, canvasEl.clientWidth, canvasEl.clientHeight)
+        ? layoutStatusBadge(stack, canvasEl.clientWidth, canvasEl.clientHeight, ear)
         : layoutStatusBubble(stack, ear, canvasEl.clientHeight, use3d);
       if (extra !== grownExtra) {
         grownExtra = extra;
@@ -1360,13 +1359,12 @@ function initPlayground(): void {
         bubbleH: Math.round(bubbleRect.height),
         bubbleW: Math.round(bubbleRect.width),
         gapToEar: Math.round(canvasRect.top + ear - bubbleRect.bottom),
-        earRight: Math.round(corner.earRight),
-        earCornerTop: Math.round(corner.earTop),
+        earRight: 0,
+        earCornerTop: Math.round(ear),
         pillLeft: pill ? Math.round(pill.getBoundingClientRect().left - canvasRect.left) : 0,
         pillTop: pill ? Math.round(pill.getBoundingClientRect().top - canvasRect.top) : 0,
-        gapX: pill ? Math.round(pill.getBoundingClientRect().left - canvasRect.left - corner.earRight) : 0,
+        gapX: 0,
       };
-      if (collapsed) again();
     };
     const shotCompanion = new AgentCompanionController({
       stackEl: stack,

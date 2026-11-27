@@ -1320,11 +1320,24 @@ export class KuroCatEngine {
     window.addEventListener('resize', () => this.resize());
   }
 
-  /** CSS pixels from the canvas top to the top of the ears. */
+  /** CSS pixels from the canvas top to the top of the ears, live pose. */
   public earTopCssY(): number {
+    return this.logicalToCss(0, this.liveEarTopLogicalY()).y;
+  }
+
+  /**
+   * Ear top with the spine at rest: no typing sway, hunch, or bob.
+   * Status bubbles anchor here so they do not follow the head.
+   */
+  public restEarTopCssY(): number {
     const bear = Boolean(this.customSkin && isBearSkin(this.customSkin));
-    const logicalY = bear ? this.spinePoint(0.24, 0).y - 86 : this.spinePoint(0, 0).y;
+    const logicalY = bear ? this.catTopY + 0.24 * this.catHeight - 86 : this.catTopY;
     return this.logicalToCss(0, logicalY).y;
+  }
+
+  private liveEarTopLogicalY(): number {
+    const bear = Boolean(this.customSkin && isBearSkin(this.customSkin));
+    return bear ? this.spinePoint(0.24, 0).y - 86 : this.spinePoint(0, 0).y;
   }
 
   /** Outer top-right of the right ear, in CSS pixels relative to the canvas. */

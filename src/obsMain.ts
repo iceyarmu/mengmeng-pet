@@ -90,7 +90,6 @@ const obsAgentCompanion = new AgentCompanionController({
   summaryText: (counts, latest) => formatBubbleSummary(t, counts, latest),
   onBubbleFrame: (el) => {
     layoutObsBubble(el);
-    followObsBadge(el);
   },
 });
 
@@ -105,34 +104,21 @@ function layoutObsBubble(el: HTMLElement | null): void {
   const use3d = Boolean(active3d && engine3d && !canvas3d.classList.contains('hidden'));
   const canvasEl = use3d ? canvas3d : canvas;
   const collapsed = el.classList.contains('is-collapsed');
+  const restEar = use3d ? engine3d!.restEarTopCssY() : engine.restEarTopCssY();
   const { extra } = collapsed
-    ? layoutStatusBadge(
-        el,
-        use3d ? engine3d!.badgeCornerCss() : engine.badgeCornerCss(),
-        canvasEl.clientWidth,
-        canvasEl.clientHeight,
-      )
-    : layoutStatusBubble(el, use3d ? engine3d!.earTopCssY() : engine.earTopCssY(), canvasEl.clientHeight, use3d);
+    ? layoutStatusBadge(el, canvasEl.clientWidth, canvasEl.clientHeight, restEar)
+    : layoutStatusBubble(el, restEar, canvasEl.clientHeight, use3d);
   void applyBubbleHeadroom(extra, () => {
     engine.resize();
     engine3d?.resize();
   });
 }
 
-let obsBadgeFollow = 0;
-
-function followObsBadge(el: HTMLElement | null): void {
-  const token = ++obsBadgeFollow;
-  if (!el || el.classList.contains('hidden') || !el.classList.contains('is-collapsed')) return;
-  const tick = () => {
-    if (token !== obsBadgeFollow) return;
-    const stack = agentBubbleStack;
-    if (!stack || stack.classList.contains('hidden') || !stack.classList.contains('is-collapsed')) return;
-    layoutObsBubble(stack);
-    requestAnimationFrame(tick);
-  };
-  requestAnimationFrame(tick);
-}
+window.addEventListener('resize', () => {
+  engine.resize();
+  engine3d?.resize();
+  layoutObsBubble(agentBubbleStack);
+});
 
 // Mute audio inside OBS Browser Source and Live Companion Capture Window so sounds never double-play on stream
 catAudio.setEnabled(false);

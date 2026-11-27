@@ -10,21 +10,15 @@ export interface BubbleLayout {
   extra: number;
 }
 
-export interface EarCorner {
-  /** CSS x of the right ear's outer edge, relative to the canvas. */
-  earRight: number;
-  /** CSS y of the right ear's top, relative to the canvas. */
-  earTop: number;
-}
-
-const BADGE_GAP = 8;
-const BADGE_EDGE = 8;
+/** Inset of the collapsed pill from the stage's top and right edges. */
+export const BADGE_INSET = 10;
 
 /**
  * Place a status bubble. In 3D (and whenever a top-pinned bubble would cover
  * the ears) the bottom edge stays a small gap above the ears and the text
  * grows upward. Short 2D text keeps the compact top pin.
  *
+ * `earTopInCanvas` is the ear top in the rest pose, not the live bob.
  * `canvasHeight` is the pet canvas height, not a window that has already
  * grown to make room. The canvas stays bottom-aligned in that window.
  */
@@ -65,54 +59,40 @@ export function layoutStatusBubble(
 }
 
 /**
- * Park the collapsed badge just outside the right ear, like a corner notification.
- * The pill stays 8px clear of the ear and inside the window. A tooltip above it
- * can grow the window upward; the bear stays planted.
+ * Pin the collapsed badge to the stage's top-right corner.
+ * `restEarTop` is the ear top in the bear's rest pose, canvas-relative.
+ * It only decides whether the window needs a little headroom so the pill
+ * clears the ears. It is not an animation sample, and the pill's pixel
+ * position does not follow the head.
  */
 export function layoutStatusBadge(
   el: HTMLElement,
-  corner: EarCorner,
-  canvasWidth: number,
+  _canvasWidth: number,
   canvasHeight: number,
+  restEarTop: number,
 ): BubbleLayout {
-  const width = Math.max(1, canvasWidth);
   const height = Math.max(1, canvasHeight);
   el.classList.add('anchor-badge');
   el.classList.remove('anchor-above');
-  el.style.right = 'auto';
+  el.style.left = 'auto';
   el.style.transform = 'none';
+  el.style.right = `${BADGE_INSET}px`;
 
   const pill = el.querySelector<HTMLElement>('.agent-status-pill');
-  const pillW = Math.max(28, pill?.offsetWidth || el.offsetWidth);
-  const pillH = Math.max(22, pill?.offsetHeight || 24);
-  const stackW = Math.max(pillW, el.offsetWidth);
-  const stackH = Math.max(pillH, el.offsetHeight);
-  const above = Math.max(0, stackH - pillH);
+  const pillH = Math.max(22, Math.round(pill?.offsetHeight || 24));
+  const tip = el.querySelector<HTMLElement>('.agent-status-tip.is-open');
+  const tipH = tip && tip.offsetHeight > 0 ? Math.round(tip.offsetHeight) + 6 : 0;
+  const ear = Number.isFinite(restEarTop) ? restEarTop : height * 0.12;
+  // Lift only as far as the rest pose needs. Typing bob does not change this.
+  const overlap = Math.max(0, BADGE_INSET + pillH + BUBBLE_EAR_GAP - ear);
+  const pillTop = BADGE_INSET - overlap;
+  const tipTop = pillTop - tipH;
+  const aboveCanvas = Math.max(0, -Math.min(pillTop, tipTop));
+  const extra = aboveCanvas > 0 ? Math.ceil(aboveCanvas + BUBBLE_TOP_MARGIN) : 0;
 
-  const earRight = Number.isFinite(corner.earRight) ? corner.earRight : width * 0.62;
-  const earTop = Number.isFinite(corner.earTop) ? corner.earTop : height * 0.16;
-
-  let pillLeft = earRight + BADGE_GAP;
-  let pillTop = earTop - Math.round(pillH * 0.15);
-  if (pillLeft + pillW > width - BADGE_EDGE) {
-    pillLeft = Math.min(earRight - Math.round(pillW * 0.15), width - BADGE_EDGE - pillW);
-    pillTop = earTop - pillH - BADGE_GAP;
-  }
-  pillLeft = Math.max(BADGE_EDGE, Math.min(pillLeft, width - BADGE_EDGE - pillW));
-  // A badge alone stays inside the canvas so the pet window does not grow or
-  // shift. A tooltip above it may still ask for a little headroom.
-  if (above < 1) pillTop = Math.max(BADGE_EDGE, pillTop);
-  pillTop = Math.max(-240, pillTop);
-
-  const stackLeft = pillLeft + pillW - stackW;
-  const stackTop = pillTop - above;
-  el.style.left = `${Math.round(stackLeft)}px`;
   el.style.top = 'auto';
-  el.style.bottom = `${Math.round(height - (pillTop + pillH))}px`;
-  return {
-    anchored: true,
-    extra: above > 0 ? Math.max(0, Math.ceil((BADGE_EDGE - stackTop) / 8) * 8) : 0,
-  };
+  el.style.bottom = `${Math.round(height - pillTop - pillH)}px`;
+  return { anchored: true, extra };
 }
 
 interface RoomBase {

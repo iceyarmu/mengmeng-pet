@@ -226,7 +226,6 @@ const agentCompanion = new AgentCompanionController({
   allowSound: () => settings.soundEnabled !== false,
   onBubbleFrame: (el) => {
     void fitAgentBubbleToWindow(el);
-    followCollapsedBadge(el);
   },
   onCollapsedChange: (collapsed) => {
     void applySettingsPatch({ statusBubblesCollapsed: collapsed });
@@ -237,22 +236,6 @@ const agentCompanion = new AgentCompanionController({
 function resizePetSurfaces(): void {
   engine.resize();
   engine3d?.resize();
-}
-
-let badgeFollowToken = 0;
-
-/** Keep a collapsed badge on the ear while the pet sways. One loop at a time. */
-function followCollapsedBadge(el: HTMLElement | null): void {
-  const token = ++badgeFollowToken;
-  if (!el || el.classList.contains('hidden') || !el.classList.contains('is-collapsed')) return;
-  const tick = () => {
-    if (token !== badgeFollowToken) return;
-    const stack = agentBubbleStack;
-    if (!stack || stack.classList.contains('hidden') || !stack.classList.contains('is-collapsed')) return;
-    void fitAgentBubbleToWindow(stack);
-    requestAnimationFrame(tick);
-  };
-  requestAnimationFrame(tick);
 }
 
 let bubbleHitGen = 0;
@@ -298,14 +281,10 @@ async function fitAgentBubbleToWindow(el: HTMLElement | null): Promise<void> {
   const use3d = Boolean(active3d && engine3d && !canvas3d.classList.contains('hidden'));
   const canvasEl = use3d ? canvas3d : canvas;
   const collapsed = el.classList.contains('is-collapsed');
+  const restEar = use3d ? engine3d!.restEarTopCssY() : engine.restEarTopCssY();
   const { extra } = collapsed
-    ? layoutStatusBadge(
-        el,
-        use3d ? engine3d!.badgeCornerCss() : engine.badgeCornerCss(),
-        canvasEl.clientWidth,
-        canvasEl.clientHeight,
-      )
-    : layoutStatusBubble(el, use3d ? engine3d!.earTopCssY() : engine.earTopCssY(), canvasEl.clientHeight, use3d);
+    ? layoutStatusBadge(el, canvasEl.clientWidth, canvasEl.clientHeight, restEar)
+    : layoutStatusBubble(el, restEar, canvasEl.clientHeight, use3d);
   if (!collapsed && '__TAURI_INTERNALS__' in window) {
     try {
       const win = getCurrentWindow();
@@ -334,7 +313,8 @@ async function fitAgentBubbleToWindow(el: HTMLElement | null): Promise<void> {
 
 window.addEventListener('resize', () => {
   engine3d?.resize();
-  syncStatusBubbleHits(agentBubbleStack);
+  engine.resize();
+  void fitAgentBubbleToWindow(agentBubbleStack);
 });
 
 function bindCanvas3dListeners(el: HTMLCanvasElement): void {
@@ -774,6 +754,7 @@ function syncMenuUI(): void {
   catAudio.setTypingSoundEnabled(Boolean(settings.typingSoundEnabled));
   activateRenderEngine();
   if (tailPickerOpen) syncTailPickerSelection();
+  void fitAgentBubbleToWindow(agentBubbleStack);
 }
 
 function syncWindowInteractiveState(): void {

@@ -2307,6 +2307,32 @@ export class KuroCatEngine3D {
     this.lastCamKey = '';
   }
 
+  /**
+   * Highest ear tip with the head at rest: no hunch, squash, or ear flick.
+   * Used to reserve bubble headroom without following the typing bob.
+   */
+  public restEarTopCssY(): number {
+    const h = Math.max(1, this.canvas.clientHeight);
+    this.camera.updateMatrixWorld();
+    const scale = this.catRoot.scale.y || 1;
+    let top = h;
+    for (const e of this.ears) {
+      const geo = e.mesh.geometry;
+      if (!geo.boundingBox) geo.computeBoundingBox();
+      const maxY = geo.boundingBox?.max.y ?? 0.32;
+      const tip = this.tmpV1.set(
+        e.s * this.earMountX,
+        HEAD_CY + this.earMountY + maxY * e.group.scale.y,
+        this.earMountZ,
+      );
+      tip.multiplyScalar(scale).add(this.homePos);
+      const projected = tip.project(this.camera);
+      const y = (1 - projected.y) * 0.5 * h;
+      if (Number.isFinite(y) && y < top) top = y;
+    }
+    return top;
+  }
+
   /** CSS pixels from the canvas top to the highest ear tip. */
   public earTopCssY(): number {
     const h = Math.max(1, this.canvas.clientHeight);
