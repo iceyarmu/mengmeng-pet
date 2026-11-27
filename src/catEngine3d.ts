@@ -1754,13 +1754,13 @@ export class KuroCatEngine3D {
     if (this.bearActive) {
       // Round plush dome, a little fuller at the base so the ear is not a plastic cup.
       earPts = [
-        [0.07, -0.05],
-        [0.175, 0.0],
-        [0.215, 0.08],
-        [0.205, 0.155],
-        [0.145, 0.22],
-        [0.065, 0.275],
-        [0.0, 0.30],
+        [0.10, -0.06],
+        [0.21, 0.0],
+        [0.25, 0.09],
+        [0.23, 0.17],
+        [0.16, 0.24],
+        [0.07, 0.30],
+        [0.0, 0.33],
       ];
     } else switch (shape) {
       case 'round':
@@ -2085,7 +2085,7 @@ export class KuroCatEngine3D {
       this.earMountY = 0.50;
       this.earMountZ = 0.06;
       this.earBaseTilt = 0.0;
-      this.earBaseScale = 1.1;
+      this.earBaseScale = 1.16;
     }
     for (const e of this.ears) {
       e.mesh.geometry = nextEarGeo;

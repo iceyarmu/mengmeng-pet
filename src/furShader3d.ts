@@ -719,7 +719,7 @@ export class FurShaderSystem {
                 * smoothstep(-0.02, 0.04, p.z);
           if (uPlush > 0.01) {
             // Rounded velvet patch filling most of the small round ear. No pointed tip.
-            vec2 q = vec2(p.x / 0.095, (p.y - 0.07) / 0.072);
+            vec2 q = vec2(p.x / 0.072, (p.y - 0.09) / 0.055);
             float disc = length(q);
             float front = smoothstep(-0.02, 0.045, p.z);
             inner = (1.0 - smoothstep(0.55, 0.92, disc)) * front;
@@ -843,25 +843,22 @@ export class FurShaderSystem {
           col = mix(col, uTailTip, smoothstep(0.70, 0.90, vAlong) * uTailTipAmt);
         #endif
 
-        // Fine even plush (熊熊 only). Curl wavelength is a small fraction of the head.
-        // Keep the swing under about ten percent so it cannot form camouflage patches.
+        // Soft even nap (熊熊 only). Fine grain only — no sine ribs, no dimple cells.
         float plushPile = 0.5;
-        float curlX = 0.0;
-        float curlY = 0.0;
-        float curlZ = 0.0;
         if (uPlush > 0.01) {
-          curlX = sin(p.x * 46.0 + p.y * 28.0);
-          curlY = sin(p.y * 57.0 - p.z * 33.0 + 1.7);
-          curlZ = sin(p.z * 51.0 + p.x * 21.0 + 0.4);
-          float curl = curlX * curlY * 0.7 + curlZ * 0.3;
-          float grain = furNoise(p.xy * 140.0 + p.z * 50.0);
-          plushPile = clamp(curl * 0.5 + 0.5, 0.0, 1.0) * 0.75 + grain * 0.25;
+          float g1 = furNoise(p.xy * 210.0 + p.z * 70.0);
+          float g2 = furNoise(p.yz * 230.0 + p.x * 40.0);
+          float g3 = furNoise(p.xz * 190.0 + 6.5);
+          plushPile = g1 * 0.42 + g2 * 0.33 + g3 * 0.25;
         }
 
         // Designer-vinyl / soft matte-velvet 3D studio lighting (inspired by KuroCat app icon — ZERO KeyCat white outline!)
         vec3 n = normalize(vNormal);
         if (uPlush > 0.01) {
-          n = normalize(n + vec3(curlX, curlY, curlZ) * 0.10);
+          float gx = furNoise(p.xy * 200.0) - 0.5;
+          float gy = furNoise(p.yz * 220.0 + 1.3) - 0.5;
+          float gz = furNoise(p.xz * 180.0 + 5.0) - 0.5;
+          n = normalize(n + vec3(gx, gy, gz) * 0.04);
         }
         vec3 v = normalize(vViewDir);
         float ndv = clamp(dot(n, v), 0.0, 1.0);
@@ -883,17 +880,17 @@ export class FurShaderSystem {
         #endif
 
         if (uPlush > 0.01) {
-          float wrap = clamp(keyLit * 0.55 + 0.45, 0.0, 1.0);
-          col *= mix(0.88, 1.03, wrap) * baseAO;
-          // A few percent only. Large swings read as blotches, not pile.
-          col *= 0.94 + 0.08 * plushPile;
-          float tip = plushPile * max(keyLit, 0.0);
-          col += vec3(0.012, 0.009, 0.007) * tip;
-          float furRim = pow(1.0 - clamp(ndv, 0.0, 1.0), 1.65);
+          float wrap = clamp(keyLit * 0.40 + 0.60, 0.0, 1.0);
+          col *= mix(0.90, 1.05, wrap) * baseAO;
+          col *= 0.97 + 0.045 * plushPile;
+          float tip = pow(plushPile, 2.4) * max(keyLit, 0.0);
+          col += vec3(0.035, 0.028, 0.02) * tip;
+          float furRim = pow(1.0 - clamp(ndv, 0.0, 1.0), 1.2);
+          float rimBreak = 0.62 + 0.38 * furNoise(p.xy * 70.0 + p.yz * 24.0);
           #ifdef EAR
-            furRim = pow(1.0 - clamp(ndv, 0.0, 1.0), 1.35);
+            furRim = pow(1.0 - clamp(ndv, 0.0, 1.0), 1.05);
           #endif
-          col += vec3(0.07, 0.054, 0.042) * furRim;
+          col += vec3(0.16, 0.125, 0.095) * furRim * rimBreak;
         } else if (uIsDarkFur > 0.5) {
           // True deep velvety jet-black in linear space (gamma-correct subtle sheen + crisp dark-velvet silhouette rim!)
           float velvetKey = pow(max(0.0, keyLit), 1.65);

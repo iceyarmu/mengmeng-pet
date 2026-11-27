@@ -163,12 +163,8 @@ function plushFragment(withMap: boolean, folds: boolean, sleeve = false): string
       ${
         sleeve
           ? `
-      float hem = smoothstep(0.75, 1.0, vAlong);
-      float drape = smoothstep(0.20, -0.55, vN.y);
-      float soft = sin(vAlong * 3.14159);
-      col *= mix(1.0, 0.72, drape);
-      col *= 0.95 + 0.07 * soft;
-      col *= mix(1.0, 0.88, hem);
+      float hem = smoothstep(0.78, 1.0, vAlong);
+      col *= mix(1.0, 0.86, hem);
       `
           : ''
       }
@@ -281,7 +277,7 @@ function createSleeveMaterial(color: string): THREE.ShaderMaterial {
   return new THREE.ShaderMaterial({
     uniforms: {
       uColor: { value: new THREE.Color(color) },
-      uCurl: { value: 0.08 },
+      uCurl: { value: 0.02 },
     },
     side: THREE.DoubleSide,
     polygonOffset: true,
@@ -566,9 +562,9 @@ export class BearCostume3D {
     this.rootParts.push(this.stringPivot);
     for (const s of [-1, 1] as const) {
       const curve = new THREE.CatmullRomCurve3([
-        new THREE.Vector3(s * 0.07, 0.96, 0.62),
-        new THREE.Vector3(s * 0.09, 0.78, 0.78),
-        new THREE.Vector3(s * 0.04, 0.60, 0.80),
+        new THREE.Vector3(s * 0.055, 1.08, 0.46),
+        new THREE.Vector3(s * 0.04, 0.99, 0.62),
+        new THREE.Vector3(s * 0.022, 0.905, 0.73),
       ]);
       const rope = new THREE.Mesh(new THREE.TubeGeometry(curve, 14, 0.014, 6, false), stringMat);
       rope.renderOrder = 6;
@@ -608,46 +604,46 @@ export class BearCostume3D {
     const attr = tube.geometry.getAttribute('position') as THREE.BufferAttribute;
     const around = SLEEVE_AROUND;
     const rows = SLEEVE_ROWS;
+    // Same short world length in both poses. A fraction of a short sleep arm was a floatie ring.
+    this.sampleArm(0, shoulder, c1, c2, hand, this.sleeveA);
+    this.sampleArm(1, shoulder, c1, c2, hand, sleeveAhead);
+    const armLen = Math.max(0.4, this.sleeveA.distanceTo(sleeveAhead));
+    const uEnd = Math.min(0.46, Math.max(0.22, 0.34 / armLen));
     for (let row = 0; row <= rows; row++) {
       const t = row / rows;
-      const uBase = 0.02 + 0.44 * t;
-      this.sampleArm(uBase, shoulder, c1, c2, hand, this.sleeveA);
-      this.sampleArm(Math.min(0.9, uBase + 0.06), shoulder, c1, c2, hand, sleeveAhead);
+      const u = t * uEnd;
+      this.sampleArm(u, shoulder, c1, c2, hand, this.sleeveA);
+      this.sampleArm(Math.min(0.9, u + 0.05), shoulder, c1, c2, hand, sleeveAhead);
       this.sleeveDir.subVectors(sleeveAhead, this.sleeveA);
       if (this.sleeveDir.lengthSq() < 1e-8) this.sleeveDir.set(0, -1, 0);
       else this.sleeveDir.normalize();
+      if (t < 0.45) {
+        const k = 1 - t / 0.45;
+        this.sleeveA.addScaledVector(this.sleeveDir, -0.2 * k);
+        const side = shoulder.x >= 0 ? 1 : -1;
+        this.sleeveA.x -= side * 0.08 * k;
+      }
       sleeveUp.set(0, 1, 0).addScaledVector(this.sleeveDir, -this.sleeveDir.y);
       if (sleeveUp.lengthSq() < 1e-6) {
         sleeveUp.set(1, 0, 0).addScaledVector(this.sleeveDir, -this.sleeveDir.x);
       }
       sleeveUp.normalize();
       sleeveSide.crossVectors(sleeveUp, this.sleeveDir).normalize();
+      const stuffed = Math.sin(t * Math.PI);
+      const cuff = t < 0.86 ? 0 : Math.sin(((t - 0.86) / 0.14) * Math.PI);
+      const root = t < 0.2 ? (1 - t / 0.2) * 0.04 : 0;
+      const rx = 0.275 + stuffed * 0.018 + cuff * 0.016 + root;
+      const rz = 0.30 + stuffed * 0.014 + cuff * 0.014 + root;
       for (let i = 0; i < around; i++) {
         const a = (i / around) * Math.PI * 2;
         const ca = Math.cos(a);
         const sa = Math.sin(a);
-        sleeveRadial.copy(sleeveUp).multiplyScalar(ca).addScaledVector(sleeveSide, sa);
-        // Typing: the underside hangs. Sleep (arm vertical): the outer half hangs, so the
-        // opening is not a level pipe cut.
-        const under = Math.max(0, -sleeveRadial.y);
-        const outer = Math.max(0, sleeveRadial.x * (shoulder.x >= 0 ? 1 : -1));
-        const down = Math.max(under, outer * 0.9);
-        const u = Math.min(0.82, uBase + down * t * 0.28);
-        this.sampleArm(u, shoulder, c1, c2, hand, this.sleeveA);
-        if (t < 0.16) this.sleeveA.addScaledVector(this.sleeveDir, -0.12);
-        const lip = t < 0.68 ? 0 : (t - 0.68) / 0.32;
-        const roll = Math.sin(lip * Math.PI);
-        const flare = 1 + roll * (0.06 + 0.16 * down);
-        const rx = 0.27 * flare;
-        const rz = 0.30 * flare;
-        sleeveRadial
-          .copy(sleeveUp)
-          .multiplyScalar(ca * rx)
-          .addScaledVector(sleeveSide, sa * rz * (1 - 0.08 * t));
+        sleeveRadial.copy(sleeveUp).multiplyScalar(ca * rx).addScaledVector(sleeveSide, sa * rz);
+        const under = Math.max(0, -(sleeveUp.y * ca + sleeveSide.y * sa));
         attr.setXYZ(
           row * around + i,
           this.sleeveA.x + sleeveRadial.x,
-          this.sleeveA.y + sleeveRadial.y - down * t * 0.11,
+          this.sleeveA.y + sleeveRadial.y - under * 0.012 * t,
           this.sleeveA.z + sleeveRadial.z,
         );
       }
