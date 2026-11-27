@@ -394,13 +394,13 @@ export class BearCostume3D {
     this.rootParts.push(bellyMesh);
 
     const love = new THREE.PlaneGeometry(1.02, 0.40);
-    love.translate(0, 0.78, 0.92);
+    love.translate(0, 0.86, 0.84);
     const loveMesh = new THREE.Mesh(
       love,
       createDeformMaterial(BEAR_COLORS.hoodie, 0, bend, headRot, makeLoveTexture()),
     );
     loveMesh.frustumCulled = false;
-    loveMesh.renderOrder = 7;
+    loveMesh.renderOrder = 5;
     catRoot.add(loveMesh);
     this.rootParts.push(loveMesh);
 
@@ -467,16 +467,17 @@ export class BearCostume3D {
     catRoot.add(this.stringPivot);
     this.rootParts.push(this.stringPivot);
     for (const s of [-1, 1] as const) {
-      // Tight pair under the chin, ending above the chest print.
+      // On the collar, in front of the cloth and behind the muzzle. Stop above the print.
       const curve = new THREE.CatmullRomCurve3([
-        new THREE.Vector3(s * 0.10, 1.12, 0.62),
-        new THREE.Vector3(s * 0.11, 1.04, 0.82),
-        new THREE.Vector3(s * 0.12, 0.98, 0.98),
+        new THREE.Vector3(s * 0.10, 1.14, 0.58),
+        new THREE.Vector3(s * 0.105, 1.08, 0.64),
+        new THREE.Vector3(s * 0.11, 1.015, 0.90),
       ]);
       const rope = new THREE.Mesh(new THREE.TubeGeometry(curve, 14, 0.016, 6, false), stringMat);
-      rope.renderOrder = 6;
+      rope.renderOrder = 4;
       this.stringPivot.add(rope);
       const aglet = new THREE.Mesh(new THREE.SphereGeometry(0.02, 8, 6), stringMat);
+      aglet.renderOrder = 4;
       aglet.position.copy(curve.getPoint(1));
       this.stringPivot.add(aglet);
     }
