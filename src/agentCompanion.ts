@@ -553,7 +553,11 @@ export class AgentCompanionController {
       const tip = document.createElement('div');
       tip.className = 'agent-status-tip';
       if (this.tooltipPinned) tip.classList.add('is-open');
-      tip.textContent = summary;
+      const tipText = document.createElement('span');
+      tipText.className = 'agent-status-tip-text';
+      tipText.textContent = summary;
+      tip.appendChild(tipText);
+      tip.setAttribute('aria-label', summary.replace(/\n/g, '，'));
       const level = this.pillLevel(active);
       const pill = createStatusPill(level, active.length > 99 ? '99+' : String(active.length));
       const spoken = summary.replace(/\n/g, '，');
@@ -631,6 +635,7 @@ export class AgentCompanionController {
     requestAnimationFrame(() => {
       if (el) {
         for (const bubble of el.querySelectorAll<HTMLElement>('.agent-bubble')) this.clampBubble(bubble);
+        for (const tip of el.querySelectorAll<HTMLElement>('.agent-status-tip.is-open')) this.clampTip(tip);
       }
       this.onBubbleFrame?.(el);
     });
@@ -682,6 +687,18 @@ export class AgentCompanionController {
     const h = probe.offsetHeight;
     probe.remove();
     return h > 0 ? h : parseFloat(style.lineHeight) || 18;
+  }
+
+  private clampTip(el: HTMLElement): void {
+    const maxLines = 5;
+    el.classList.remove('is-clamped');
+    const textEl = el.querySelector<HTMLElement>('.agent-status-tip-text') ?? el;
+    textEl.style.maxHeight = '';
+    const line = this.measureLine(textEl);
+    if (textEl.scrollHeight > line * maxLines + 1) {
+      el.classList.add('is-clamped');
+      textEl.style.maxHeight = `${Math.round(line * maxLines)}px`;
+    }
   }
 
   private clampBubble(el: HTMLElement): void {
