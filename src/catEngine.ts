@@ -6195,11 +6195,11 @@ export class KuroCatEngine {
 
     const scruffFootDrop = Math.min(1, this.scruffAmount) * 12;
     const scruffFootSway = Math.min(1, this.scruffAmount) * this.scruffSwing * 10;
-    ctx.fillStyle = s.pawColor;
     for (const [fx, fy] of [
       [hcx - 30 + scruffFootSway, base.y - 4 + scruffFootDrop],
       [hcx + 30 + scruffFootSway, base.y - 2 + scruffFootDrop],
     ] as const) {
+      ctx.fillStyle = s.pawColor;
       ctx.beginPath();
       ctx.ellipse(fx, fy, 20, 14, 0, 0, Math.PI * 2);
       ctx.fill();

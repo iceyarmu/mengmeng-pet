@@ -949,6 +949,7 @@ export function paintBearPawPads(
   pawRx: number,
   pawRy: number,
 ): void {
+  ctx.save();
   ctx.fillStyle = BEAR_COLORS.pad;
   ctx.beginPath();
   ctx.ellipse(px, py + pawRy * 0.12, pawRx * 0.42, pawRy * 0.36, 0, 0, Math.PI * 2);
@@ -958,4 +959,5 @@ export function paintBearPawPads(
     ctx.ellipse(px + dx * pawRx, py - pawRy * 0.38, pawRx * 0.16, pawRy * 0.15, 0, 0, Math.PI * 2);
     ctx.fill();
   }
+  ctx.restore();
 }
