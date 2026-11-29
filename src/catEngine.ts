@@ -5130,13 +5130,25 @@ export class KuroCatEngine {
     const drawCollarNameTag = () => {
       if (!this.nameTag2d.isCollarActive()) return;
       const bear = Boolean(this.customSkin && isBearSkin(this.customSkin));
-      // The bear's round head covers the cat neck point. Sit the fish tag on the hoodie chest.
-      const neckPt = this.spinePoint(bear ? 0.56 : 0.38, breath);
+      if (bear) {
+        // Strap sits where the hoodie collar meets the head, and turns with it.
+        // The fish plaque stays on the chest so both can be on together.
+        const head = this.spinePoint(0.24, breath);
+        const hcx = head.x + purrShift;
+        const hcy = head.y;
+        const localY = 40;
+        const c = Math.cos(this.headTilt);
+        const s = Math.sin(this.headTilt);
+        this.nameTag2d.step(this.lastDt, hcx, this.scruffSwing, this.scruffAmount);
+        this.nameTag2d.drawCollarTag(ctx, hcx - localY * s, hcy + localY * c, 32, this.headTilt, 'strap');
+        const chest = this.spinePoint(0.56, breath);
+        this.nameTag2d.drawCollarTag(ctx, chest.x + purrShift, chest.y + 6, 36, this.headTilt, 'plaque');
+        return;
+      }
+      const neckPt = this.spinePoint(0.38, breath);
       this.nameTag2d.step(this.lastDt, neckPt.x + purrShift, this.scruffSwing, this.scruffAmount);
       const chub = this.customSkin?.contour.bodyChubbiness ?? 1.0;
-      const halfW = bear ? 36 : 52 * chub;
-      const tagY = bear ? neckPt.y + 6 : neckPt.y;
-      this.nameTag2d.drawCollarTag(ctx, neckPt.x + purrShift, tagY, halfW, this.headTilt);
+      this.nameTag2d.drawCollarTag(ctx, neckPt.x + purrShift, neckPt.y, 52 * chub, this.headTilt);
     };
     const pawsCoverCollar =
       this.privacyMode ||

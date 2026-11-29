@@ -465,6 +465,7 @@ function createEyeShaderMaterial(side: -1 | 1): THREE.ShaderMaterial {
       uDizzy: { value: 0 },
       uDizzyPhase: { value: 0 },
       uShineAmt: { value: 0 },
+      uShineFollow: { value: 0.42 },
       uIs3D: { value: 1 },
       uLimbalAmt: { value: 0.28 },
     },
@@ -499,6 +500,7 @@ function createEyeShaderMaterial(side: -1 | 1): THREE.ShaderMaterial {
       uniform float uDizzy;
       uniform float uDizzyPhase;
       uniform float uShineAmt;
+      uniform float uShineFollow;
       uniform float uIs3D;
       uniform float uLimbalAmt;
       varying vec2 vEye;
@@ -570,11 +572,11 @@ function createEyeShaderMaterial(side: -1 | 1): THREE.ShaderMaterial {
         // Specular catchlights (off on calm Black Cat for iconic KuroCat gaze; sparkles in Curious & light breeds!)
         if (uShineAmt > 0.02) {
           float sAmt = clamp(uShineAmt, 0.0, 1.35);
-          vec2 d1 = p - (uPupilCenter * 0.42 + vec2(-0.28, 0.32));
+          vec2 d1 = p - (uPupilCenter * uShineFollow + vec2(-0.28, 0.32));
           float r1 = 0.205 * sAmt;
           float h1 = 1.0 - smoothstep(r1 - 0.026, r1 + 0.020, length(d1));
 
-          vec2 d2 = p - (uPupilCenter * 0.34 + vec2(0.29, -0.30));
+          vec2 d2 = p - (uPupilCenter * (uShineFollow * 0.809524) + vec2(0.29, -0.30));
           float r2 = 0.10 * sAmt;
           float h2 = 1.0 - smoothstep(r2 - 0.022, r2 + 0.018, length(d2));
 
@@ -3374,7 +3376,14 @@ export class KuroCatEngine3D {
       const eyeY = 0.105 - this.currentContour.eyeOffsetY * 0.085;
       this.bearCostume?.layoutFace((x, y) => this.surfaceZ(x, y), eyeX, eyeY);
     }
+    this.syncBearCrown();
     this.wakeRendering();
+  }
+
+  /** Collar color drives the bear crown. Cats keep the band-and-bell collar. */
+  private syncBearCrown(): void {
+    const id = this.collarId;
+    this.bearCostume?.setCrownTint(this.bearActive && id !== 'none' ? COLLAR_COLORS[id] : null);
   }
 
   public setRenderStyle(style: RenderStyle3D): void {
@@ -3617,6 +3626,7 @@ export class KuroCatEngine3D {
       this.collarMat.color.set(COLLAR_COLORS[id]);
       this.placeHeadAndCollar();
     }
+    this.syncBearCrown();
   }
 
   public setNameTag(config: Partial<CatNameTagConfig>): void {
@@ -5690,7 +5700,13 @@ export class KuroCatEngine3D {
       this.sPitch.kick(1.2);
       this.headMount.updateMatrixWorld(false);
       for (const s of [-1, 0, 1] as const) {
-        const spPos = this.tmpFxPos.set(s * 0.08, -0.05, 0.56).applyMatrix4(this.headMount.matrixWorld).clone();
+        // Cat nose sits near y=-0.05. The bear muzzle is lower and sticks out,
+        // so the same point puffs from the fur above the black nostrils.
+        const origin =
+          this.bearActive && this.bearCostume
+            ? this.bearCostume.nostrilLocal(s, this.tmpFxPos)
+            : this.tmpFxPos.set(s * 0.08, -0.05, 0.56);
+        const spPos = origin.applyMatrix4(this.headMount.matrixWorld).clone();
         this.spawnFx(
           'sneeze',
           spPos,
@@ -6503,8 +6519,14 @@ export class KuroCatEngine3D {
           );
         }
 
-        const maxTx = Math.max(0.020, irisRx - pRx - 0.012);
-        const maxTy = Math.max(0.014, irisRy - pRy - 0.008);
+        let maxTx = Math.max(0.020, irisRx - pRx - 0.012);
+        let maxTy = Math.max(0.014, irisRy - pRy - 0.008);
+        if (this.bearActive && dizzy < 0.2) {
+          // Button pupil fills the iris, so the margin above collapsed travel
+          // to 0.02 and the catchlights (42% of that) looked frozen.
+          maxTx = irisRx * 0.40;
+          maxTy = irisRy * 0.34;
+        }
         // Cross-eyed convergence on nose boop: left eye (s=-1) pulls +X right, right eye (s=+1) pulls -X left!
         const gazeXEff = mix(gazeX, -e.s * 1.0, this.boopCrossEye);
         const gazeYEff = mix(gazeY, -0.50, this.boopCrossEye);
@@ -6526,6 +6548,7 @@ export class KuroCatEngine3D {
         e.mat.uniforms.uDizzy.value = dizzy;
         e.mat.uniforms.uDizzyPhase.value = this.dizzyPhase;
         e.mat.uniforms.uShineAmt.value = this.bearActive ? 1.35 : shineAmt;
+        e.mat.uniforms.uShineFollow.value = this.bearActive ? 1.55 : 0.42;
       }
     }
 

@@ -118,24 +118,33 @@ export class CatNameTag2D {
     neckY: number,
     neckHalfW: number,
     headTilt: number,
+    part: 'all' | 'strap' | 'plaque' = 'all',
   ): void {
-    this.lastCollarRect = null;
-    if (!this.isCollarActive()) return;
+    if (!this.isCollarActive()) {
+      this.lastCollarRect = null;
+      return;
+    }
+    if (part !== 'strap') this.lastCollarRect = null;
 
     const pal = NAME_TAG_MATERIALS[this.config.material];
     const strap = NAME_TAG_STRAPS[this.config.strap];
     const scale = NAME_TAG_SIZE_SCALE[this.config.size];
     const name = sanitizeTagName(this.config.name) || 'Kuro';
+    const showStrap = part !== 'plaque';
+    const showPlaque = part !== 'strap';
+    // Bear draws the strap on its own, at the neck, with the bell in front.
+    const showBell = part === 'strap' || (this.config.withBell && part !== 'plaque');
+    const tilt = part === 'strap' ? headTilt : headTilt * 0.32;
 
     ctx.save();
     ctx.translate(neckX, neckY);
-    ctx.rotate(headTilt * 0.32);
+    ctx.rotate(tilt);
 
     const rx = neckHalfW * 0.96;
     const dip = 10;
 
     // 1) Collar strap or ball chain
-    if (strap.isChain) {
+    if (showStrap && strap.isChain) {
       const beads = 19;
       for (let i = 0; i <= beads; i++) {
         const u = i / beads;
@@ -150,7 +159,7 @@ export class CatNameTag2D {
         ctx.arc(bx - 0.6, by - 0.6, 0.8, 0, Math.PI * 2);
         ctx.fill();
       }
-    } else {
+    } else if (showStrap) {
       ctx.beginPath();
       ctx.moveTo(-rx, 1.4);
       ctx.quadraticCurveTo(0, dip + 6, rx, 1.4);
@@ -176,11 +185,12 @@ export class CatNameTag2D {
       ctx.stroke();
     }
 
-    // 2) Optional petite micro-bell
-    if (this.config.withBell) {
+    // 2) Optional petite micro-bell. On a neck-only strap it hangs at the front.
+    if (showBell) {
       ctx.save();
-      ctx.translate(15.2 * scale, dip + 2.8);
-      ctx.rotate(this.bellAngle - headTilt * 0.32);
+      const frontBell = part === 'strap';
+      ctx.translate(frontBell ? 0 : 15.2 * scale, dip + (frontBell ? 7.2 : 2.8));
+      ctx.rotate(this.bellAngle - tilt);
       ctx.fillStyle = '#e8b842';
       ctx.strokeStyle = '#735012';
       ctx.lineWidth = 0.95;
@@ -201,6 +211,7 @@ export class CatNameTag2D {
     const w = 48 * scale;
     const h = 26.5 * scale;
 
+    if (showPlaque) {
     ctx.save();
     ctx.translate(0, dip + 3.2);
     ctx.rotate(this.swingAngle - headTilt * 0.32);
@@ -272,7 +283,6 @@ export class CatNameTag2D {
     ctx.restore();
 
     ctx.restore();
-    ctx.restore();
 
     this.lastCollarRect = {
       x: neckX - w * 0.6,
@@ -280,5 +290,8 @@ export class CatNameTag2D {
       w: w * 1.2,
       h: h + 14,
     };
+    }
+
+    ctx.restore();
   }
 }

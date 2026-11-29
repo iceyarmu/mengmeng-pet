@@ -310,6 +310,11 @@ export class BearCostume3D {
   private readonly nose: THREE.Mesh;
   private readonly smile: THREE.Mesh;
   private readonly patches: THREE.Mesh[] = [];
+  private readonly crown: THREE.Group;
+  private readonly crownBand: THREE.MeshBasicMaterial;
+  private readonly crownPoint: THREE.MeshBasicMaterial;
+  private readonly crownJewel: THREE.MeshBasicMaterial;
+  private crownOn = false;
   private readonly stringPivot: THREE.Group;
   private readonly sleeveTubes: TaperTube3D[] = [];
   private readonly sleeveCuffs: THREE.Mesh[] = [];
@@ -472,23 +477,20 @@ export class BearCostume3D {
       this.headParts.push(patch);
     }
 
-    // Small gold crown between the ears. The bell collar never drew, so this replaces it.
-    const crown = new THREE.Group();
-    crown.name = 'bear-crown';
+    // Small crown between the ears. The bell collar never drew, so this replaces it.
+    // Hidden until the collar-color control picks a tint.
+    this.crown = new THREE.Group();
+    this.crown.name = 'bear-crown';
+    this.crown.visible = false;
     // Above the skull, in the gap between the round ears, under the headset band.
-    crown.position.set(0, 0.76, 0.10);
-    const goldMat = { color: '#f3c14e', polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 };
-    const gold = new THREE.MeshBasicMaterial(goldMat);
-    const goldDeep = new THREE.MeshBasicMaterial({
-      color: '#c8922a',
-      polygonOffset: true,
-      polygonOffsetFactor: -4,
-      polygonOffsetUnits: -4,
-    });
-    const jewel = new THREE.MeshBasicMaterial({ color: '#fff4c8' });
-    const circlet = new THREE.Mesh(new THREE.TorusGeometry(0.11, 0.018, 8, 18), goldDeep);
+    this.crown.position.set(0, 0.76, 0.10);
+    const crownOffset = { polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 };
+    this.crownPoint = new THREE.MeshBasicMaterial({ color: '#f3c14e', ...crownOffset });
+    this.crownBand = new THREE.MeshBasicMaterial({ color: '#c8922a', ...crownOffset });
+    this.crownJewel = new THREE.MeshBasicMaterial({ color: '#fff4c8' });
+    const circlet = new THREE.Mesh(new THREE.TorusGeometry(0.11, 0.018, 8, 18), this.crownBand);
     circlet.rotation.x = Math.PI / 2;
-    crown.add(circlet);
+    this.crown.add(circlet);
     const tips: Array<[number, number, number]> = [
       [0, 0.125, 0.05],
       [-0.078, 0.088, 0.042],
@@ -497,32 +499,40 @@ export class BearCostume3D {
       [0.132, 0.055, 0.034],
     ];
     for (const [x, h, r] of tips) {
-      const cone = new THREE.Mesh(new THREE.ConeGeometry(r, h, 5), gold);
+      const cone = new THREE.Mesh(new THREE.ConeGeometry(r, h, 5), this.crownPoint);
       cone.position.set(x, h * 0.42, 0.012);
-      crown.add(cone);
-      const gem = new THREE.Mesh(new THREE.SphereGeometry(0.016, 8, 6), jewel);
+      this.crown.add(cone);
+      const gem = new THREE.Mesh(new THREE.SphereGeometry(0.016, 8, 6), this.crownJewel);
       gem.position.set(x, h * 0.86, 0.02);
-      crown.add(gem);
+      this.crown.add(gem);
     }
-    headMount.add(crown);
-    this.headParts.push(crown);
+    headMount.add(this.crown);
+    this.headParts.push(this.crown);
 
     this.stringPivot = new THREE.Group();
     catRoot.add(this.stringPivot);
     this.rootParts.push(this.stringPivot);
+    const eyeletMat = cloth('#186398', 0);
     for (const s of [-1, 1] as const) {
-      // On the collar, in front of the cloth and behind the muzzle. Stop above the print.
+      // Leave the hood collar just in front of the cloth and end above the print.
+      // The old curve started inside the hoodie (z 0.58), so only the white tips showed.
+      const start = new THREE.Vector3(s * 0.055, 1.15, 0.74);
+      const end = new THREE.Vector3(s * 0.064, 1.02, 0.92);
       const curve = new THREE.CatmullRomCurve3([
-        new THREE.Vector3(s * 0.10, 1.14, 0.58),
-        new THREE.Vector3(s * 0.105, 1.08, 0.64),
-        new THREE.Vector3(s * 0.11, 1.015, 0.90),
+        start,
+        new THREE.Vector3(s * 0.059, 1.085, 0.83),
+        end,
       ]);
-      const rope = new THREE.Mesh(new THREE.TubeGeometry(curve, 14, 0.016, 6, false), stringMat);
+      const rope = new THREE.Mesh(new THREE.TubeGeometry(curve, 16, 0.014, 6, false), stringMat);
       rope.renderOrder = 4;
       this.stringPivot.add(rope);
-      const aglet = new THREE.Mesh(new THREE.SphereGeometry(0.02, 8, 6), stringMat);
-      aglet.renderOrder = 4;
-      aglet.position.copy(curve.getPoint(1));
+      const eyelet = new THREE.Mesh(new THREE.SphereGeometry(0.026, 10, 8), eyeletMat);
+      eyelet.renderOrder = 4;
+      eyelet.position.copy(start);
+      this.stringPivot.add(eyelet);
+      const aglet = new THREE.Mesh(new THREE.SphereGeometry(0.026, 10, 8), stringMat);
+      aglet.renderOrder = 5;
+      aglet.position.copy(end);
       this.stringPivot.add(aglet);
     }
 
@@ -538,6 +548,31 @@ export class BearCostume3D {
     for (const obj of this.headParts) obj.visible = on;
     for (const tube of this.sleeveTubes) tube.mesh.visible = on;
     for (const cuff of this.sleeveCuffs) cuff.visible = on;
+    this.crown.visible = on && this.crownOn;
+  }
+
+  /**
+   * Collar color tints the crown that stands in for the bell.
+   * `null` is the panel's none/off and hides it. Live, no restart.
+   */
+  setCrownTint(hex: string | null): void {
+    this.crownOn = hex !== null;
+    this.crown.visible = this.active && this.crownOn;
+    if (!hex) return;
+    const tint = new THREE.Color(hex);
+    this.crownBand.color.set('#c8922a').lerp(tint, 0.78);
+    this.crownPoint.color.set('#f3c14e').lerp(tint, 0.62);
+    this.crownJewel.color.set('#fffdf4').lerp(tint, 0.58);
+  }
+
+  /** Just in front of the black nostrils, in headMount space. */
+  nostrilLocal(side: -1 | 0 | 1, out: THREE.Vector3): THREE.Vector3 {
+    const sc = this.nose.scale;
+    return out.set(
+      this.nose.position.x + side * sc.x * 0.12,
+      this.nose.position.y + sc.y * 0.82,
+      this.nose.position.z + sc.z + 0.04,
+    );
   }
 
   /**
