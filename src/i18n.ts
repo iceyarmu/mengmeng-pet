@@ -176,4 +176,9 @@ export function applyDomTranslations(root: Document | HTMLElement = document): v
     if (!rawKey) return;
     el.title = t(resolveKey(rawKey));
   });
+  root.querySelectorAll<HTMLInputElement>('[data-i18n-placeholder]').forEach((el) => {
+    const rawKey = el.dataset.i18nPlaceholder;
+    if (!rawKey) return;
+    el.placeholder = t(resolveKey(rawKey));
+  });
 }

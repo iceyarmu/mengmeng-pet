@@ -352,7 +352,7 @@ pub fn classify_windows_foreground(
         return None;
     }
 
-    if EXCLUDED_EXES.contains(&exe_name) {
+    if EXCLUDED_EXES.contains(&exe_name) || is_heavy_gpu_workstation_exe(exe_name) {
         return None;
     }
 
@@ -504,6 +504,8 @@ pub fn classify_windows_drawing_app(exe_path: &str) -> Option<&'static str> {
 const HEAVY_GPU_WORKSTATION_EXES: &[&str] = &[
     "acad.exe",
     "acadlt.exe",
+    "acwebbrowser.exe",
+    "adcefwebbrowser.exe",
     "zwcad.exe",
     "zwcadm.exe",
     "zw3d.exe",
@@ -511,8 +513,13 @@ const HEAVY_GPU_WORKSTATION_EXES: &[&str] = &[
     "gstarcad.exe",
     "bricscad.exe",
     "draftsight.exe",
+    "nanocad.exe",
+    "ncad.exe",
     "caxa.exe",
     "caxacad.exe",
+    "caxadraft.exe",
+    "cutecad.exe",
+    "cutocad.exe",
     "revit.exe",
     "navisworks.exe",
     "archicad.exe",
@@ -540,10 +547,94 @@ const HEAVY_GPU_WORKSTATION_EXES: &[&str] = &[
     "unity.exe",
 ];
 
+/// Distinctive CAD/BIM product family prefixes whose versioned binaries (e.g. `zwcad2024.exe`,
+/// `gstarcad2024.exe`, `bricscadv24.exe`, `caxa2024.exe`, `revit2024.exe`) cannot collide with
+/// ordinary desktop apps or browsers.
+const HEAVY_GPU_WORKSTATION_PREFIXES: &[&str] = &[
+    "zwcad",
+    "zw3d",
+    "gstarcad",
+    "bricscad",
+    "draftsight",
+    "nanocad",
+    "caxa",
+    "cutecad",
+    "cutocad",
+    "revit",
+    "archicad",
+    "sketchup",
+    "civil3d",
+];
+
+/// Shorter or word-prefix CAD stems that require a version/edition/separator suffix so ordinary
+/// apps such as `academy.exe`, `inventory.exe`, `gcadapter.exe`, or `tarchive.exe` never match.
+const HEAVY_GPU_VERSIONED_PREFIXES: &[&str] = &[
+    "acad",
+    "gcad",
+    "tarch",
+    "inventor",
+    "rhino",
+];
+
+fn is_cad_version_suffix(rest: &str) -> bool {
+    if rest.is_empty() {
+        return true;
+    }
+    let bytes = rest.as_bytes();
+    if bytes[0].is_ascii_digit() || matches!(bytes[0], b'_' | b'-' | b' ' | b'.') {
+        return true;
+    }
+    // Version tags such as `v9`, `v24`, `r20`
+    if matches!(bytes[0], b'v' | b'r') && bytes.get(1).is_some_and(|b| b.is_ascii_digit()) {
+        return true;
+    }
+    if matches!(rest, "x64" | "x86" | "lt" | "pro" | "3d" | "m" | "view" | "viewer") {
+        return true;
+    }
+    // Edition + version suffixes such as `acadlt2024.exe` or `inventorpro2024.exe`
+    for edition in ["lt", "pro"] {
+        if let Some(after) = rest.strip_prefix(edition) {
+            if !after.is_empty()
+                && after
+                    .as_bytes()
+                    .first()
+                    .is_some_and(|b| b.is_ascii_digit() || matches!(b, b'_' | b'-' | b' '))
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+pub fn is_heavy_gpu_workstation_exe(exe_name: &str) -> bool {
+    let lower = exe_name.trim().to_ascii_lowercase();
+    let name = lower.as_str();
+    if name.is_empty() {
+        return false;
+    }
+    if HEAVY_GPU_WORKSTATION_EXES.contains(&name) {
+        return true;
+    }
+    let Some(stem) = name.strip_suffix(".exe") else {
+        return false;
+    };
+    if HEAVY_GPU_WORKSTATION_PREFIXES
+        .iter()
+        .any(|&prefix| stem.starts_with(prefix))
+    {
+        return true;
+    }
+    HEAVY_GPU_VERSIONED_PREFIXES.iter().any(|&prefix| {
+        stem.strip_prefix(prefix)
+            .is_some_and(is_cad_version_suffix)
+    })
+}
+
 pub fn classify_windows_heavy_gpu_app(exe_path: &str) -> bool {
     let path_lower = exe_path.trim().replace('/', "\\").to_ascii_lowercase();
     let exe_name = path_lower.rsplit('\\').next().unwrap_or("");
-    !exe_name.is_empty() && HEAVY_GPU_WORKSTATION_EXES.contains(&exe_name)
+    is_heavy_gpu_workstation_exe(exe_name)
 }
 
 #[cfg(any(target_os = "macos", test))]
@@ -978,6 +1069,8 @@ pub fn start_game_detection_watcher(
         const TABLET_CLEAR_GRACE_TICKS: u8 = 5;
         let mut cached_drawing_app: Option<&'static str> = None;
         let mut cached_hid_tablet = false;
+        let mut has_scanned_fg = false;
+        let mut has_scanned_hid = false;
         let mut tick: u32 = 0;
 
         #[cfg(windows)]
@@ -990,6 +1083,7 @@ pub fn start_game_detection_watcher(
             let watcher_enabled = !paused_guard.load(Ordering::Relaxed);
 
             if !watcher_enabled {
+                has_scanned_fg = false;
                 if active || gpu_eco {
                     active = false;
                     active_name = None;
@@ -999,6 +1093,7 @@ pub fn start_game_detection_watcher(
                     gpu_eco_clear_streak = 0;
                     GAME_ACTIVE.store(false, Ordering::Relaxed);
                     GPU_ECO_ACTIVE.store(false, Ordering::Relaxed);
+                    crate::input_hook::set_passive_raw_input_mode(false);
                     let _ = app.emit(
                         "kuro-game-active",
                         GameActivePayload {
@@ -1025,12 +1120,19 @@ pub fn start_game_detection_watcher(
                 continue;
             }
 
-            // Every 5 ticks (~2000ms): refresh foreground game + drawing app + heavy CAD/3D GPU classification;
+            // Every 5 ticks (~2000ms) OR immediately on tick 1 / Windows foreground HWND switch:
+            // refresh foreground game + drawing app + heavy CAD/3D GPU classification;
             // every 15 ticks (~6000ms): refresh plugged-in HID drawing tablet hardware probe.
-            let run_fg_scan = tick == 1 || tick % 5 == 0;
-            let run_hid_scan = tick == 1 || tick % 15 == 0;
+            let periodic_fg_tick = !has_scanned_fg || tick % 5 == 0;
+            #[cfg(windows)]
+            let fg_changed = win_impl::foreground_hwnd_changed(&fg_cache);
+            #[cfg(not(windows))]
+            let fg_changed = false;
+            let run_fg_scan = periodic_fg_tick || fg_changed;
+            let run_hid_scan = !has_scanned_hid || tick % 15 == 0;
 
             if run_hid_scan {
+                has_scanned_hid = true;
                 #[cfg(windows)]
                 {
                     cached_hid_tablet = win_impl::has_hid_drawing_tablet();
@@ -1046,6 +1148,8 @@ pub fn start_game_detection_watcher(
             }
 
             if run_fg_scan {
+                let is_initial_fg_scan = !has_scanned_fg;
+                has_scanned_fg = true;
                 #[cfg(windows)]
                 let (detected, needs_admin, drawing_app, heavy_gpu) =
                     win_impl::detect_foreground_cached(&mut fg_cache);
@@ -1082,7 +1186,7 @@ pub fn start_game_detection_watcher(
                         GAME_ACTIVE.store(true, Ordering::Relaxed);
                         emit_game_update = true;
                     }
-                } else if active {
+                } else if active && periodic_fg_tick {
                     clear_streak = clear_streak.saturating_add(1);
                     if clear_streak >= CLEAR_GRACE_TICKS {
                         active = false;
@@ -1094,21 +1198,28 @@ pub fn start_game_detection_watcher(
                     }
                 }
 
+                let mut gpu_eco_changed = false;
                 if heavy_gpu {
                     gpu_eco_clear_streak = 0;
                     if !gpu_eco {
                         gpu_eco = true;
                         GPU_ECO_ACTIVE.store(true, Ordering::Relaxed);
+                        gpu_eco_changed = true;
                         emit_game_update = true;
                     }
-                } else if gpu_eco {
+                } else if gpu_eco && periodic_fg_tick {
                     gpu_eco_clear_streak = gpu_eco_clear_streak.saturating_add(1);
                     if gpu_eco_clear_streak >= 2 {
                         gpu_eco = false;
                         gpu_eco_clear_streak = 0;
                         GPU_ECO_ACTIVE.store(false, Ordering::Relaxed);
+                        gpu_eco_changed = true;
                         emit_game_update = true;
                     }
+                }
+
+                if is_initial_fg_scan || gpu_eco_changed {
+                    crate::input_hook::set_passive_raw_input_mode(gpu_eco);
                 }
 
                 if emit_game_update {
@@ -1340,6 +1451,11 @@ mod win_impl {
         last_fg: isize,
         last_d3d_fs: bool,
         last_result: (Option<String>, bool, Option<&'static str>, bool),
+    }
+
+    pub fn foreground_hwnd_changed(cache: &ForegroundCache) -> bool {
+        let fg = unsafe { GetForegroundWindow() } as isize;
+        fg != cache.last_fg
     }
 
     pub fn detect_foreground_cached(
@@ -1647,6 +1763,57 @@ mod tests {
         assert!(classify_macos_foreground("com.riotgames.LeagueOfLegends", "League of Legends").is_some());
         assert!(super::classify_macos_heavy_gpu_app("org.blenderfoundation.blender", "Blender"));
         assert!(!super::classify_macos_heavy_gpu_app("com.google.Chrome", "Google Chrome"));
+    }
+
+    #[test]
+    fn detects_cad_workstation_exes_and_versioned_families() {
+        use super::{classify_windows_heavy_gpu_app, is_heavy_gpu_workstation_exe};
+
+        // Exact CAD / companion binaries
+        assert!(is_heavy_gpu_workstation_exe("acwebbrowser.exe"));
+        assert!(is_heavy_gpu_workstation_exe("adcefwebbrowser.exe"));
+        assert!(is_heavy_gpu_workstation_exe("cutecad.exe"));
+        assert!(is_heavy_gpu_workstation_exe("cutocad.exe"));
+        assert!(is_heavy_gpu_workstation_exe("caxadraft.exe"));
+
+        // Versioned / family CAD binaries (case-insensitive & full paths)
+        assert!(classify_windows_heavy_gpu_app(
+            r"C:\Program Files\Autodesk\AutoCAD 2024\acad2024.exe"
+        ));
+        assert!(classify_windows_heavy_gpu_app("ACADLT2024.EXE"));
+        assert!(classify_windows_heavy_gpu_app("zwcad2024.exe"));
+        assert!(classify_windows_heavy_gpu_app("gcad2024.exe"));
+        assert!(classify_windows_heavy_gpu_app("gcad2025.exe"));
+        assert!(classify_windows_heavy_gpu_app("gstarcad2024.exe"));
+        assert!(classify_windows_heavy_gpu_app("tarch2014.exe"));
+        assert!(classify_windows_heavy_gpu_app("tarch9.exe"));
+        assert!(classify_windows_heavy_gpu_app("caxa2024.exe"));
+        assert!(classify_windows_heavy_gpu_app("bricscadv24.exe"));
+        assert!(classify_windows_heavy_gpu_app("draftsight2024.exe"));
+        assert!(classify_windows_heavy_gpu_app("nanocad24.exe"));
+        assert!(classify_windows_heavy_gpu_app("revit2024.exe"));
+        assert!(classify_windows_heavy_gpu_app("inventor2024.exe"));
+        assert!(classify_windows_heavy_gpu_app("inventorview.exe"));
+
+        // Versioned CAD apps must never trigger gaming headphones even in fullscreen
+        assert!(
+            classify_windows_foreground(r"C:\CAD\acad2024.exe", "Drawing1.dwg", true).is_none()
+        );
+        assert!(
+            classify_windows_foreground(r"C:\CAD\cutecad.exe", "Floorplan.dwg", true).is_none()
+        );
+
+        // Negative tests: ordinary apps, browsers, and false-positive word traps
+        assert!(!classify_windows_heavy_gpu_app("chrome.exe"));
+        assert!(!classify_windows_heavy_gpu_app("notepad.exe"));
+        assert!(!classify_windows_heavy_gpu_app("code.exe"));
+        assert!(!classify_windows_heavy_gpu_app("msedge.exe"));
+        assert!(!classify_windows_heavy_gpu_app("academy.exe"));
+        assert!(!classify_windows_heavy_gpu_app("inventory.exe"));
+        assert!(!classify_windows_heavy_gpu_app("gcadapter.exe"));
+        assert!(!classify_windows_heavy_gpu_app("tarchive.exe"));
+        assert!(!classify_windows_heavy_gpu_app("rhinorush.exe"));
+        assert!(!classify_windows_heavy_gpu_app(""));
     }
 
     #[test]

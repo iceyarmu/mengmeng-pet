@@ -11,6 +11,14 @@ import { setActiveLocale, t } from './i18n';
 import { applyBubbleHeadroom, layoutStatusBadge, layoutStatusBubble } from './agentBubbleLayout';
 import { applyPetInteraction, type PetInteractionEvent } from './petInteraction';
 import { DEFAULT_BUILTIN_CATS, type CatSkinConfig } from './catSkins';
+import {
+  buildNameTagConfigForCat,
+  isNameTagMaterial,
+  sanitizeTagName,
+  type CatNameTagConfig,
+  type CatNameTagMap,
+  type NameTagMaterial,
+} from './catNameTag';
 import { isKeyboardLayoutId, normalizeKeyboardLayout, type KeyboardLayoutId } from './keyboardLayout';
 import type { CollarColorId, KuroCatEngine3D } from './catEngine3d';
 import type { GamepadInputState } from './keyboard3d';
@@ -46,6 +54,7 @@ interface ObsAppSettings {
   tailKeyIds?: string[];
   renderMode?: ObsRenderMode;
   collarColor?: CollarColorId;
+  catNameTags?: CatNameTagMap;
   headphoneMode?: ObsHeadphoneMode;
   tabletMode?: 'auto' | 'mouse' | 'tablet';
   gamepadMode?: 'auto' | 'off' | 'on';
@@ -66,6 +75,7 @@ type InputEvent =
 
 interface ObsStateSnapshot {
   settings?: ObsAppSettings;
+  resolvedLocale?: string;
   cats?: CatSkinConfig[];
   privacy?: boolean;
   gameActive?: boolean;
@@ -182,6 +192,14 @@ const overrideCollar: CollarColorId | null =
   overrideCollarRaw === 'green'
     ? overrideCollarRaw
     : null;
+const overrideNameTagRaw = params.get('nametag');
+const overrideNameTag: string | null =
+  overrideNameTagRaw !== null ? sanitizeTagName(overrideNameTagRaw) : null;
+const overrideLang: string | null = params.get('lang')?.trim() || null;
+const overrideTagMatRaw = params.get('tagmat')?.trim().toLowerCase() || null;
+const overrideTagMat: NameTagMaterial | null = isNameTagMaterial(overrideTagMatRaw)
+  ? overrideTagMatRaw
+  : null;
 const overrideHeadphoneRaw = params.get('headphones')?.trim().toLowerCase() || null;
 const overrideHeadphones: ObsHeadphoneMode | null =
   overrideHeadphoneRaw === 'auto' || overrideHeadphoneRaw === 'on' || overrideHeadphoneRaw === 'off'
@@ -222,6 +240,7 @@ const tauriInitPromise = new Promise<void>((resolve) => {
 });
 
 let catList: CatSkinConfig[] = [...DEFAULT_BUILTIN_CATS];
+let resolvedObsLocale: string | null = null;
 let currentSettings: ObsAppSettings = {
   scale: 1,
   showKeyBubbles: true,
@@ -232,9 +251,11 @@ let currentSettings: ObsAppSettings = {
   tailKeyIds: [...DEFAULT_TAIL_KEY_IDS],
   renderMode: '3d',
   collarColor: 'none',
+  catNameTags: {},
   headphoneMode: 'off',
   tabletMode: 'auto',
   liveChromaColor: 'blue',
+  language: 'auto',
 };
 
 function getActiveChromaHex(): string | null {
@@ -347,6 +368,7 @@ function setupLiveModeUI(): void {
 
 function computeObsHeadphonesOn(activeCat: CatSkinConfig | undefined): boolean {
   if (activeCat?.id === 'dafeiyu') return false;
+  if (activeCat?.id === 'xiong-xiong' && overrideHeadphones !== 'off') return true;
   const hm: ObsHeadphoneMode =
     overrideHeadphones ||
     (currentSettings.headphoneMode === 'auto' || currentSettings.headphoneMode === 'on'
@@ -391,6 +413,7 @@ function syncObs3D(
   activeCat: CatSkinConfig | undefined,
   mode: ObsRenderMode,
   collar: CollarColorId,
+  nameTagCfg: CatNameTagConfig,
   layout: KeyboardLayoutId,
   orient: KeyboardOrientation,
   tailMode: TailKeyMode,
@@ -415,6 +438,7 @@ function syncObs3D(
     engine3d.setRenderStyle('3d');
     if (activeCat && !engine3d.isHandoverActive()) engine3d.setCatSkin(activeCat);
     engine3d.setCollar(activeCat?.id === 'dafeiyu' ? 'none' : collar);
+    engine3d.setNameTag(nameTagCfg);
     engine3d.setHeadphones(computeObsHeadphonesOn(activeCat));
     engine3d.setTabletActive(computeObsTabletOn(activeCat));
     engine3d.setGamepadActive(computeObsGamepadOn(activeCat));
@@ -483,6 +507,23 @@ function applyState(): void {
     currentSettings.collarColor === 'green'
       ? currentSettings.collarColor
       : 'none');
+  const resolvedTagCollar: CollarColorId =
+    overrideNameTag && overrideCollar === null && collar === 'none' ? 'red' : collar;
+  const tagLocale =
+    overrideLang ||
+    (currentSettings.language && currentSettings.language !== 'auto'
+      ? currentSettings.language
+      : resolvedObsLocale);
+  const nameTagCfg = buildNameTagConfigForCat({
+    catId: activeCat?.id ?? breedId,
+    customCatName: activeCat?.name,
+    builtin: activeCat?.builtin !== false,
+    collarColor: resolvedTagCollar,
+    catNameTags: currentSettings.catNameTags,
+    overrideName: overrideNameTag,
+    overrideMaterial: overrideTagMat,
+    locale: tagLocale,
+  });
 
   syncChromaAppearance();
   engine.showKeyBubbles = showBubbles;
@@ -509,6 +550,7 @@ function applyState(): void {
   appliedObsCatSkin = activeCat ? { ...activeCat } : null;
 
   engine.setHeadphones(computeObsHeadphonesOn(activeCat));
+  engine.setNameTag(nameTagCfg);
   engine.setTabletActive(computeObsTabletOn(activeCat));
   engine.setGamepadActive(computeObsGamepadOn(activeCat));
   if (!currentSettings.trackpadEnabled) lastPadPoints = [];
@@ -522,7 +564,7 @@ function applyState(): void {
   obsAgentCompanion.setCollapseLabel(t('menu.collapse_bubbles'));
   obsAgentCompanion.setSummaryText((counts, latest) => formatBubbleSummary(t, counts, latest));
   obsAgentCompanion.setCollapsed(currentSettings.statusBubblesCollapsed === true);
-  syncObs3D(activeCat, mode, collar, layout, orient, tailMode, tailIds, showBubbles);
+  syncObs3D(activeCat, mode, resolvedTagCollar, nameTagCfg, layout, orient, tailMode, tailIds, showBubbles);
 }
 
 async function persistStatusBubblesCollapsed(collapsed: boolean): Promise<void> {
@@ -613,13 +655,25 @@ async function connectTauriLive(): Promise<void> {
       void currentWin.startDragging().catch(() => {});
     });
 
-    const [loadedSettings, loadedCats, loadedGameActive, loadedTabletActive, loadedGamepadActive] = await Promise.all([
+    const [
+      loadedSettings,
+      loadedCats,
+      loadedGameActive,
+      loadedTabletActive,
+      loadedGamepadActive,
+      loadedResolvedLocale,
+    ] = await Promise.all([
       invoke<ObsAppSettings & Record<string, unknown>>('get_settings'),
       invoke<CatSkinConfig[]>('get_cats'),
       invoke<boolean>('get_game_active').catch(() => false),
       invoke<boolean>('get_tablet_active').catch(() => false),
       invoke<boolean>('get_gamepad_active').catch(() => false),
+      invoke<string>('get_resolved_locale').catch(() => null),
     ]);
+
+    if (typeof loadedResolvedLocale === 'string' && loadedResolvedLocale.trim()) {
+      resolvedObsLocale = loadedResolvedLocale.trim();
+    }
 
     if (loadedSettings && typeof loadedSettings === 'object') {
       fullSettings = { ...loadedSettings };
@@ -731,6 +785,9 @@ function connectStream(): void {
       const snap = JSON.parse((ev as MessageEvent).data) as ObsStateSnapshot;
       if (Array.isArray(snap.cats) && snap.cats.length > 0) {
         catList = snap.cats;
+      }
+      if (typeof snap.resolvedLocale === 'string' && snap.resolvedLocale.trim()) {
+        resolvedObsLocale = snap.resolvedLocale.trim();
       }
       if (snap.settings) {
         currentSettings = { ...currentSettings, ...snap.settings };

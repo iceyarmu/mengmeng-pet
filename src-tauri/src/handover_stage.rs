@@ -1,9 +1,22 @@
 use serde::Serialize;
 use std::sync::atomic::Ordering;
-use std::sync::{mpsc, Mutex};
+use std::sync::{mpsc, Mutex, OnceLock};
+use std::thread::ThreadId;
 use tauri::{AppHandle, Emitter, Manager, PhysicalSize, WebviewWindow};
 
 use crate::AppState;
+
+static MAIN_THREAD_ID: OnceLock<ThreadId> = OnceLock::new();
+
+pub(crate) fn init_main_thread() {
+    let _ = MAIN_THREAD_ID.set(std::thread::current().id());
+}
+
+fn is_main_thread() -> bool {
+    MAIN_THREAD_ID
+        .get()
+        .is_some_and(|&id| id == std::thread::current().id())
+}
 
 #[derive(Clone, Copy, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -35,6 +48,9 @@ fn on_window_thread<T: Send + 'static>(
     app: &AppHandle,
     action: impl FnOnce(&AppHandle) -> Result<T, String> + Send + 'static,
 ) -> Result<T, String> {
+    if is_main_thread() {
+        return action(app);
+    }
     // A drag can originate on the input thread. Serialize it with begin/end
     // before reading the host's width for anchoring, without locking across IPC.
     let (send, recv) = mpsc::sync_channel(1);
@@ -52,9 +68,14 @@ fn restore(win: &WebviewWindow, active: Active) -> Result<(), String> {
         return Ok(());
     }
     let dpi = win.scale_factor().map_err(|e| e.to_string())?;
+    // Preserve live window height so orthogonal top bubble headroom is never clobbered.
+    let live_h = win
+        .inner_size()
+        .map(|s| s.height)
+        .unwrap_or_else(|_| (b.base_height * dpi).round() as u32);
     win.set_size(PhysicalSize::new(
         (b.base_width * dpi).round() as u32,
-        (b.base_height * dpi).round() as u32,
+        live_h,
     ))
     .map_err(|e| e.to_string())
 }
@@ -64,82 +85,90 @@ fn right_extension(left: i32, width: u32, work_right: i64, requested: u32) -> u3
 }
 
 #[tauri::command]
-pub(crate) fn begin_handover_stage(app: AppHandle, stage_id: u64) -> Result<StageBounds, String> {
-    on_window_thread(&app, move |app| {
-        let holder = app.state::<HandoverStage>();
-        let old = {
-            let mut session = holder.0.lock().unwrap();
-            if session.latest == stage_id {
-                if let Some(active) = session.active.filter(|a| a.id == stage_id) {
-                    return Ok(active.bounds);
+pub(crate) async fn begin_handover_stage(
+    app: AppHandle,
+    stage_id: u64,
+) -> Result<StageBounds, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        on_window_thread(&app, move |app| {
+            let holder = app.state::<HandoverStage>();
+            let old = {
+                let mut session = holder.0.lock().unwrap();
+                if session.latest == stage_id {
+                    if let Some(active) = session.active.filter(|a| a.id == stage_id) {
+                        return Ok(active.bounds);
+                    }
                 }
+                if stage_id <= session.latest {
+                    return Err("Stage request has ended".into());
+                }
+                session.latest = stage_id;
+                session.active
+            };
+            let win = app
+                .get_webview_window("main")
+                .ok_or("Pet window is closed")?;
+            if let Some(active) = old {
+                restore(&win, active)?;
+                holder.0.lock().unwrap().active = None;
             }
-            if stage_id <= session.latest {
-                return Err("Stage request has ended".into());
+            crate::bubble_headroom::collapse_on_main_thread(app);
+            let state = app.state::<AppState>();
+            if state.dragging.load(Ordering::Acquire) {
+                return Err("Pet is being dragged".into());
             }
-            session.latest = stage_id;
-            session.active
-        };
-        let win = app
-            .get_webview_window("main")
-            .ok_or("Pet window is closed")?;
-        if let Some(active) = old {
-            restore(&win, active)?;
-            holder.0.lock().unwrap().active = None;
-        }
-        let state = app.state::<AppState>();
-        if state.dragging.load(Ordering::Acquire) {
-            return Err("Pet is being dragged".into());
-        }
-        let scale = {
-            let s = state.settings.lock().unwrap();
-            if !s.lao_wu_handover {
-                return Err("Handover animation is disabled".into());
+            let scale = {
+                let s = state.settings.lock().unwrap();
+                if !s.lao_wu_handover {
+                    return Err("Handover animation is disabled".into());
+                }
+                s.scale.clamp(0.2, 1.5)
+            };
+            let dpi = win.scale_factor().map_err(|e| e.to_string())?;
+            let size = win.inner_size().map_err(|e| e.to_string())?;
+            let origin = win.inner_position().map_err(|e| e.to_string())?;
+            let monitor = win
+                .current_monitor()
+                .map_err(|e| e.to_string())?
+                .ok_or("No pet monitor")?;
+            let area = monitor.work_area();
+            let right = i64::from(area.position.x) + i64::from(area.size.width);
+            let extension = right_extension(
+                origin.x,
+                size.width,
+                right,
+                (470.0 * scale * dpi).round() as u32,
+            );
+            #[cfg(windows)]
+            let extension = if crate::win_needs_win7_ulw() {
+                0
+            } else {
+                extension
+            };
+            if extension != 0 {
+                win.set_size(PhysicalSize::new(
+                    size.width.saturating_add(extension),
+                    size.height,
+                ))
+                .map_err(|e| e.to_string())?;
             }
-            s.scale.clamp(0.2, 1.5)
-        };
-        let dpi = win.scale_factor().map_err(|e| e.to_string())?;
-        let size = win.inner_size().map_err(|e| e.to_string())?;
-        let origin = win.inner_position().map_err(|e| e.to_string())?;
-        let monitor = win
-            .current_monitor()
-            .map_err(|e| e.to_string())?
-            .ok_or("No pet monitor")?;
-        let area = monitor.work_area();
-        let right = i64::from(area.position.x) + i64::from(area.size.width);
-        let extension = right_extension(
-            origin.x,
-            size.width,
-            right,
-            (470.0 * scale * dpi).round() as u32,
-        );
-        #[cfg(windows)]
-        let extension = if crate::win_needs_win7_ulw() {
-            0
-        } else {
-            extension
-        };
-        if extension != 0 {
-            win.set_size(PhysicalSize::new(
-                size.width.saturating_add(extension),
-                size.height,
-            ))
-            .map_err(|e| e.to_string())?;
-        }
-        let bounds = StageBounds {
-            base_width: f64::from(size.width) / dpi,
-            base_height: f64::from(size.height) / dpi,
-            width: f64::from(size.width.saturating_add(extension)) / dpi,
-            height: f64::from(size.height) / dpi,
-            offset_x: 0.0,
-            offset_y: 0.0,
-        };
-        holder.0.lock().unwrap().active = Some(Active {
-            id: stage_id,
-            bounds,
-        });
-        Ok(bounds)
+            let bounds = StageBounds {
+                base_width: f64::from(size.width) / dpi,
+                base_height: f64::from(size.height) / dpi,
+                width: f64::from(size.width.saturating_add(extension)) / dpi,
+                height: f64::from(size.height) / dpi,
+                offset_x: 0.0,
+                offset_y: 0.0,
+            };
+            holder.0.lock().unwrap().active = Some(Active {
+                id: stage_id,
+                bounds,
+            });
+            Ok(bounds)
+        })
     })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 fn finish(app: &AppHandle, id: u64, notify: bool) -> Result<(), String> {
@@ -169,8 +198,10 @@ fn finish(app: &AppHandle, id: u64, notify: bool) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub(crate) fn end_handover_stage(app: AppHandle, stage_id: u64) -> Result<(), String> {
-    finish(&app, stage_id, false)
+pub(crate) async fn end_handover_stage(app: AppHandle, stage_id: u64) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || finish(&app, stage_id, false))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 pub(crate) fn cancel(app: &AppHandle) {
@@ -190,6 +221,10 @@ pub(crate) fn dpi_changed(app: &AppHandle) {
             let _ = finish(&app, active.id, true);
         });
     }
+}
+
+pub(crate) fn is_active(app: &AppHandle) -> bool {
+    app.state::<HandoverStage>().0.lock().unwrap().active.is_some()
 }
 
 pub(crate) fn hit_width(app: &AppHandle, dpi: f64, actual: f64) -> f64 {

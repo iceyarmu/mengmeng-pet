@@ -73,7 +73,7 @@ enum RawHookMsg {
     },
 }
 
-static HOOK_TX: OnceLock<mpsc::Sender<RawHookMsg>> = OnceLock::new();
+static HOOK_TX: OnceLock<mpsc::SyncSender<RawHookMsg>> = OnceLock::new();
 static KEY_EVENTS_RECEIVED: AtomicU64 = AtomicU64::new(0);
 static ALT_HELD: AtomicBool = AtomicBool::new(false);
 static HOOKS_PAUSED: AtomicBool = AtomicBool::new(false);
@@ -82,6 +82,35 @@ static EXPRESSION_HOTKEYS_ENABLED: AtomicBool = AtomicBool::new(true);
 static PAUSE_HOTKEY_SPEC: OnceLock<std::sync::Mutex<String>> = OnceLock::new();
 /// 0 = disabled, 1 = active/registered, 2 = conflict/unavailable
 static PAUSE_HOTKEY_STATE: AtomicU32 = AtomicU32::new(0);
+#[cfg(windows)]
+static PASSIVE_RAW_INPUT_REQUESTED: AtomicBool = AtomicBool::new(false);
+
+/// Switches Windows global capture between normal low-level hooks (`WH_MOUSE_LL`/`WH_KEYBOARD_LL`)
+/// and zero-blocking passive Raw Input (`RIDEV_INPUTSINK`) when heavy CAD/GPU/game apps are
+/// foreground so Windows `RawInputThread` is never blocked synchronously on mouse/key events.
+pub fn set_passive_raw_input_mode(enabled: bool) {
+    #[cfg(windows)]
+    {
+        let prev = PASSIVE_RAW_INPUT_REQUESTED.swap(enabled, Ordering::SeqCst);
+        if prev != enabled {
+            let tid = WIN_HOOK_TID.load(Ordering::SeqCst);
+            if tid != 0 {
+                unsafe {
+                    windows_sys::Win32::UI::WindowsAndMessaging::PostThreadMessageW(
+                        tid,
+                        WM_KURO_SET_PASSIVE_RAW_INPUT,
+                        enabled as usize,
+                        0,
+                    );
+                }
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = enabled;
+    }
+}
 
 #[cfg(target_os = "macos")]
 pub fn trackpad_suspended() -> bool {
@@ -219,6 +248,8 @@ pub fn is_live_pen_active() -> bool {
 const WM_KURO_PAUSE_TOGGLE: u32 = 0x8007; // WM_APP + 7
 #[cfg(windows)]
 const WM_KURO_SET_PAUSE_HOTKEY: u32 = 0x8008; // WM_APP + 8
+#[cfg(windows)]
+const WM_KURO_SET_PASSIVE_RAW_INPUT: u32 = 0x8009; // WM_APP + 9
 #[cfg(windows)]
 const HOTKEY_ID_PAUSE_GUARD: i32 = 0x4B50; // 'KP'
 
@@ -618,7 +649,7 @@ pub fn linux_evdev_to_vk(code: u16) -> Option<u32> {
 }
 
 pub fn start_global_hooks(app: AppHandle) {
-    let (tx, rx) = mpsc::channel::<RawHookMsg>();
+    let (tx, rx) = mpsc::sync_channel::<RawHookMsg>(512);
     let _ = HOOK_TX.set(tx);
     #[cfg(windows)]
     let app_for_win = app.clone();
@@ -1019,6 +1050,480 @@ fn normalize_screen_point(_x: i32, _y: i32) -> (f64, f64) {
     (0.5, 0.5)
 }
 
+#[cfg(any(windows, test))]
+const RAW_RI_KEY_BREAK: u16 = 0x0001;
+#[cfg(any(windows, test))]
+const RAW_RI_KEY_E0: u16 = 0x0002;
+#[cfg(any(windows, test))]
+const RAW_RI_KEY_E1: u16 = 0x0004;
+
+/// Translates a Win32 `RAWKEYBOARD` event into `(mapped_vk, scan, is_down)` matching
+/// `WH_KEYBOARD_LL`'s extended-key and left/right modifier conventions.
+#[cfg(any(windows, test))]
+pub(crate) fn map_raw_keyboard_event(
+    vkey: u16,
+    make_code: u16,
+    flags: u16,
+    map_vsc_to_vk_ex: impl Fn(u32) -> u32,
+) -> Option<(u32, u32, bool)> {
+    // Ignore fake-shift / overrun sentinel (0xFF) and unassigned zero VKey.
+    if vkey == 0 || vkey == 0xFF {
+        return None;
+    }
+    let is_down = (flags & RAW_RI_KEY_BREAK) == 0;
+    let is_e0 = (flags & RAW_RI_KEY_E0) != 0;
+    let is_e1 = (flags & RAW_RI_KEY_E1) != 0;
+
+    // Pause/Break sends an E1 lead packet with make_code 0x1D (vkey 0x13 or 0x11)
+    // followed by a 0xFF packet; map directly to VK_PAUSE (0x13) so Ctrl never sticks.
+    if is_e1 && make_code == 0x1D && (vkey == 0x11 || vkey == 0x13) {
+        return Some((0x13, make_code as u32, is_down));
+    }
+
+    let mapped_vk = match vkey {
+        0x0D if is_e0 => 0x10d, // Numpad Enter (matches keyboard_hook_proc)
+        0x10 => {
+            let resolved = map_vsc_to_vk_ex(make_code as u32);
+            if resolved == 0xA0 || resolved == 0xA1 {
+                resolved
+            } else if make_code == 0x36 {
+                0xA1
+            } else {
+                0xA0
+            }
+        }
+        0x11 => {
+            if is_e0 {
+                0xA3 // VK_RCONTROL
+            } else {
+                0xA2 // VK_LCONTROL
+            }
+        }
+        0x12 => {
+            if is_e0 {
+                0xA5 // VK_RMENU
+            } else {
+                0xA4 // VK_LMENU
+            }
+        }
+        _ => vkey as u32,
+    };
+
+    Some((mapped_vk, make_code as u32, is_down))
+}
+
+#[cfg(windows)]
+mod win_raw_input {
+    use super::{
+        is_windows_pen_extra_info, map_raw_keyboard_event, record_pen_input,
+        record_regular_mouse_input, KeySource, RawHookMsg, HOOKS_PAUSED, HOOK_TX,
+        LAST_HOOK_MOUSE_MS, LAST_HOOK_MOUSE_X, LAST_HOOK_MOUSE_Y, WIN_HOOK_LEFT_DOWN,
+    };
+    use std::cell::Cell;
+    use std::ffi::c_void;
+    use std::sync::atomic::Ordering;
+    use windows_sys::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, POINT, WPARAM};
+    use windows_sys::Win32::System::LibraryLoader::{
+        GetModuleHandleW, GetProcAddress, LoadLibraryW,
+    };
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+        MapVirtualKeyW, MAPVK_VSC_TO_VK_EX,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        DefWindowProcW, GetCursorPos, GetSystemMetrics, RI_MOUSE_LEFT_BUTTON_DOWN,
+        RI_MOUSE_LEFT_BUTTON_UP, RI_MOUSE_MIDDLE_BUTTON_DOWN, RI_MOUSE_MIDDLE_BUTTON_UP,
+        RI_MOUSE_RIGHT_BUTTON_DOWN, RI_MOUSE_RIGHT_BUTTON_UP, RI_MOUSE_WHEEL, SM_SWAPBUTTON,
+        WM_INPUT,
+    };
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetTickCount() -> u32;
+    }
+
+    const RID_INPUT: u32 = 0x1000_0003;
+    const RIM_TYPEMOUSE: u32 = 0;
+    const RIM_TYPEKEYBOARD: u32 = 1;
+    const RIDEV_REMOVE: u32 = 0x0000_0001;
+    const RIDEV_INPUTSINK: u32 = 0x0000_0100;
+    const MOUSE_MOVE_ABSOLUTE: u16 = 0x0001;
+
+    #[repr(C)]
+    #[derive(Copy, Clone)]
+    pub(super) struct RawInputDevice {
+        pub us_usage_page: u16,
+        pub us_usage: u16,
+        pub dw_flags: u32,
+        pub hwnd_target: HWND,
+    }
+
+    #[allow(dead_code)]
+    #[repr(C)]
+    #[derive(Copy, Clone)]
+    pub(super) struct RawInputHeader {
+        pub dw_type: u32,
+        pub dw_size: u32,
+        pub h_device: HANDLE,
+        pub w_param: WPARAM,
+    }
+
+    #[repr(C)]
+    #[derive(Copy, Clone)]
+    pub(super) struct RawMouseButtons {
+        pub us_button_flags: u16,
+        pub us_button_data: u16,
+    }
+
+    #[allow(dead_code)]
+    #[repr(C)]
+    #[derive(Copy, Clone)]
+    pub(super) union RawMouseUnion {
+        pub ul_buttons: u32,
+        pub buttons: RawMouseButtons,
+    }
+
+    #[allow(dead_code)]
+    #[repr(C)]
+    #[derive(Copy, Clone)]
+    pub(super) struct RawMouse {
+        pub us_flags: u16,
+        pub anon: RawMouseUnion,
+        pub ul_raw_buttons: u32,
+        pub l_last_x: i32,
+        pub l_last_y: i32,
+        pub ul_extra_information: u32,
+    }
+
+    #[allow(dead_code)]
+    #[repr(C)]
+    #[derive(Copy, Clone)]
+    pub(super) struct RawKeyboard {
+        pub make_code: u16,
+        pub flags: u16,
+        pub reserved: u16,
+        pub vkey: u16,
+        pub message: u32,
+        pub extra_information: u32,
+    }
+
+    #[allow(dead_code)]
+    #[repr(C)]
+    #[derive(Copy, Clone)]
+    pub(super) union RawInputData {
+        pub mouse: RawMouse,
+        pub keyboard: RawKeyboard,
+        pub _pad: [u8; 40],
+    }
+
+    #[repr(C)]
+    #[derive(Copy, Clone)]
+    pub(super) struct RawInput {
+        pub header: RawInputHeader,
+        pub data: RawInputData,
+    }
+
+    type RegisterRawInputDevicesFn =
+        unsafe extern "system" fn(*const RawInputDevice, u32, u32) -> i32;
+    type GetRawInputDataFn =
+        unsafe extern "system" fn(isize, u32, *mut c_void, *mut u32, u32) -> u32;
+
+    #[derive(Copy, Clone)]
+    pub(super) struct User32RawInputApi {
+        register: RegisterRawInputDevicesFn,
+        get_data: GetRawInputDataFn,
+    }
+
+    thread_local! {
+        static RAW_INPUT_API: Cell<Option<User32RawInputApi>> = const { Cell::new(None) };
+    }
+
+    pub(super) fn set_thread_api(api: Option<User32RawInputApi>) {
+        RAW_INPUT_API.with(|c| c.set(api));
+    }
+
+    pub(super) fn load_user32_raw_input_api() -> Option<User32RawInputApi> {
+        const USER32_DLL: [u16; 11] = [
+            b'u' as u16, b's' as u16, b'e' as u16, b'r' as u16, b'3' as u16, b'2' as u16,
+            b'.' as u16, b'd' as u16, b'l' as u16, b'l' as u16, 0,
+        ];
+        unsafe {
+            let mut hmod = GetModuleHandleW(USER32_DLL.as_ptr());
+            if hmod.is_null() {
+                hmod = LoadLibraryW(USER32_DLL.as_ptr());
+            }
+            if hmod.is_null() {
+                return None;
+            }
+            let reg = GetProcAddress(hmod, b"RegisterRawInputDevices\0".as_ptr())?;
+            let get = GetProcAddress(hmod, b"GetRawInputData\0".as_ptr())?;
+            Some(User32RawInputApi {
+                register: std::mem::transmute(reg as *const c_void),
+                get_data: std::mem::transmute(get as *const c_void),
+            })
+        }
+    }
+
+    pub(super) unsafe fn register_passive_devices(
+        api: &User32RawInputApi,
+        hwnd: HWND,
+    ) -> bool {
+        let devs = [
+            RawInputDevice {
+                us_usage_page: 0x01, // Generic Desktop
+                us_usage: 0x02,      // Mouse
+                dw_flags: RIDEV_INPUTSINK,
+                hwnd_target: hwnd,
+            },
+            RawInputDevice {
+                us_usage_page: 0x01, // Generic Desktop
+                us_usage: 0x06,      // Keyboard
+                dw_flags: RIDEV_INPUTSINK,
+                hwnd_target: hwnd,
+            },
+        ];
+        (api.register)(
+            devs.as_ptr(),
+            devs.len() as u32,
+            std::mem::size_of::<RawInputDevice>() as u32,
+        ) != 0
+    }
+
+    pub(super) unsafe fn unregister_passive_devices(api: &User32RawInputApi) {
+        let devs = [
+            RawInputDevice {
+                us_usage_page: 0x01,
+                us_usage: 0x02,
+                dw_flags: RIDEV_REMOVE,
+                hwnd_target: std::ptr::null_mut(),
+            },
+            RawInputDevice {
+                us_usage_page: 0x01,
+                us_usage: 0x06,
+                dw_flags: RIDEV_REMOVE,
+                hwnd_target: std::ptr::null_mut(),
+            },
+        ];
+        let _ = (api.register)(
+            devs.as_ptr(),
+            devs.len() as u32,
+            std::mem::size_of::<RawInputDevice>() as u32,
+        );
+    }
+
+    pub(super) unsafe extern "system" fn wnd_proc(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        if msg == WM_INPUT && !HOOKS_PAUSED.load(Ordering::Relaxed) {
+            if let Some(api) = RAW_INPUT_API.with(|c| c.get()) {
+                let mut raw: RawInput = std::mem::zeroed();
+                let mut size = std::mem::size_of::<RawInput>() as u32;
+                let hdr_size = std::mem::size_of::<RawInputHeader>() as u32;
+                let copied = (api.get_data)(
+                    lparam,
+                    RID_INPUT,
+                    &mut raw as *mut RawInput as *mut c_void,
+                    &mut size,
+                    hdr_size,
+                );
+                if copied != u32::MAX && (copied as usize) >= hdr_size as usize {
+                    if let Some(tx) = HOOK_TX.get() {
+                        match raw.header.dw_type {
+                            RIM_TYPEKEYBOARD => {
+                                if (copied as usize)
+                                    >= std::mem::size_of::<RawInputHeader>()
+                                        + std::mem::size_of::<RawKeyboard>()
+                                {
+                                    let kb = raw.data.keyboard;
+                                    if let Some((vk, scan, is_down)) = map_raw_keyboard_event(
+                                        kb.vkey,
+                                        kb.make_code,
+                                        kb.flags,
+                                        |sc| MapVirtualKeyW(sc, MAPVK_VSC_TO_VK_EX),
+                                    ) {
+                                        if is_down {
+                                            let _ = tx.try_send(RawHookMsg::KeyDown {
+                                                vk,
+                                                scan,
+                                                source: KeySource::Primary,
+                                            });
+                                        } else {
+                                            let _ = tx.try_send(RawHookMsg::KeyUp {
+                                                vk,
+                                                scan,
+                                                source: KeySource::Primary,
+                                            });
+                                        }
+                                    }
+                                }
+                            }
+                            RIM_TYPEMOUSE => {
+                                if (copied as usize)
+                                    >= std::mem::size_of::<RawInputHeader>()
+                                        + std::mem::size_of::<RawMouse>()
+                                {
+                                    let mouse = raw.data.mouse;
+                                    let extra_info = mouse.ul_extra_information as usize;
+                                    let is_pen =
+                                        extra_info != 0 && is_windows_pen_extra_info(extra_info);
+
+                                    let btn_flags = mouse.anon.buttons.us_button_flags as u32;
+                                    if btn_flags != 0 {
+                                        let has_lr = (btn_flags
+                                            & (RI_MOUSE_LEFT_BUTTON_DOWN
+                                                | RI_MOUSE_LEFT_BUTTON_UP
+                                                | RI_MOUSE_RIGHT_BUTTON_DOWN
+                                                | RI_MOUSE_RIGHT_BUTTON_UP))
+                                            != 0;
+                                        let swapped =
+                                            has_lr && GetSystemMetrics(SM_SWAPBUTTON) != 0;
+
+                                        if is_pen {
+                                            record_pen_input();
+                                        } else if (btn_flags
+                                            & (RI_MOUSE_LEFT_BUTTON_DOWN
+                                                | RI_MOUSE_RIGHT_BUTTON_DOWN
+                                                | RI_MOUSE_MIDDLE_BUTTON_DOWN
+                                                | RI_MOUSE_WHEEL))
+                                            != 0
+                                        {
+                                            record_regular_mouse_input();
+                                        }
+
+                                        if (btn_flags & RI_MOUSE_LEFT_BUTTON_DOWN) != 0 {
+                                            if swapped {
+                                                let _ = tx.try_send(RawHookMsg::MouseDown("right"));
+                                            } else {
+                                                WIN_HOOK_LEFT_DOWN.store(true, Ordering::Release);
+                                                let _ = tx.try_send(RawHookMsg::MouseDown("left"));
+                                            }
+                                        }
+                                        if (btn_flags & RI_MOUSE_LEFT_BUTTON_UP) != 0 {
+                                            if swapped {
+                                                let _ = tx.try_send(RawHookMsg::MouseUp("right"));
+                                            } else {
+                                                WIN_HOOK_LEFT_DOWN.store(false, Ordering::Release);
+                                                let _ = tx.try_send(RawHookMsg::MouseUp("left"));
+                                            }
+                                        }
+                                        if (btn_flags & RI_MOUSE_RIGHT_BUTTON_DOWN) != 0 {
+                                            if swapped {
+                                                WIN_HOOK_LEFT_DOWN.store(true, Ordering::Release);
+                                                let _ = tx.try_send(RawHookMsg::MouseDown("left"));
+                                            } else {
+                                                let _ = tx.try_send(RawHookMsg::MouseDown("right"));
+                                            }
+                                        }
+                                        if (btn_flags & RI_MOUSE_RIGHT_BUTTON_UP) != 0 {
+                                            if swapped {
+                                                WIN_HOOK_LEFT_DOWN.store(false, Ordering::Release);
+                                                let _ = tx.try_send(RawHookMsg::MouseUp("left"));
+                                            } else {
+                                                let _ = tx.try_send(RawHookMsg::MouseUp("right"));
+                                            }
+                                        }
+                                        if (btn_flags & RI_MOUSE_MIDDLE_BUTTON_DOWN) != 0 {
+                                            let _ = tx.try_send(RawHookMsg::MouseDown("middle"));
+                                        }
+                                        if (btn_flags & RI_MOUSE_MIDDLE_BUTTON_UP) != 0 {
+                                            let _ = tx.try_send(RawHookMsg::MouseUp("middle"));
+                                        }
+                                        if (btn_flags & RI_MOUSE_WHEEL) != 0 {
+                                            let delta = mouse.anon.buttons.us_button_data as i16;
+                                            let _ = tx.try_send(RawHookMsg::MouseWheel(delta));
+                                        }
+                                    }
+
+                                    if mouse.l_last_x != 0
+                                        || mouse.l_last_y != 0
+                                        || (mouse.us_flags & MOUSE_MOVE_ABSOLUTE) != 0
+                                    {
+                                        // Zero-syscall GetTickCount() pre-throttle (>= 32ms) so
+                                        // 1000Hz-8000Hz CAD/gaming mice only query GetCursorPos ~30Hz.
+                                        let now_ms = GetTickCount();
+                                        let prev_ms = LAST_HOOK_MOUSE_MS.load(Ordering::Relaxed);
+                                        let lx = LAST_HOOK_MOUSE_X.load(Ordering::Relaxed);
+                                        if lx == i32::MIN || now_ms.wrapping_sub(prev_ms) >= 32 {
+                                            LAST_HOOK_MOUSE_MS.store(now_ms, Ordering::Relaxed);
+                                            let mut pt = POINT { x: 0, y: 0 };
+                                            if GetCursorPos(&mut pt) != 0 {
+                                                let ly = LAST_HOOK_MOUSE_Y.load(Ordering::Relaxed);
+                                                if lx == i32::MIN
+                                                    || (pt.x as i64 - lx as i64).abs() > 1
+                                                    || (pt.y as i64 - ly as i64).abs() > 1
+                                                {
+                                                    LAST_HOOK_MOUSE_X
+                                                        .store(pt.x, Ordering::Relaxed);
+                                                    LAST_HOOK_MOUSE_Y
+                                                        .store(pt.y, Ordering::Relaxed);
+                                                    if is_pen {
+                                                        record_pen_input();
+                                                    } else {
+                                                        record_regular_mouse_input();
+                                                    }
+                                                    let _ = tx.try_send(RawHookMsg::MouseMove {
+                                                        x: pt.x,
+                                                        y: pt.y,
+                                                    });
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+        }
+        DefWindowProcW(hwnd, msg, wparam, lparam)
+    }
+}
+
+#[cfg(windows)]
+unsafe fn boost_hook_thread_scheduling() {
+    use windows_sys::Win32::Foundation::HANDLE;
+    use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+    use windows_sys::Win32::System::Threading::{
+        GetCurrentThread, SetThreadPriority, ThreadPowerThrottling,
+        THREAD_POWER_THROTTLING_CURRENT_VERSION, THREAD_POWER_THROTTLING_EXECUTION_SPEED,
+        THREAD_POWER_THROTTLING_STATE, THREAD_PRIORITY_HIGHEST,
+    };
+
+    let cur = GetCurrentThread();
+    let _ = SetThreadPriority(cur, THREAD_PRIORITY_HIGHEST);
+
+    // Dynamically resolve SetThreadInformation from kernel32.dll (Win8+/Win11 EcoQoS opt-out)
+    // so Windows 7 SP1 compatibility is preserved without static Win8+ imports.
+    const KERNEL32_DLL: [u16; 13] = [
+        b'k' as u16, b'e' as u16, b'r' as u16, b'n' as u16, b'e' as u16, b'l' as u16, b'3' as u16,
+        b'2' as u16, b'.' as u16, b'd' as u16, b'l' as u16, b'l' as u16, 0,
+    ];
+    let h_k32 = GetModuleHandleW(KERNEL32_DLL.as_ptr());
+    if !h_k32.is_null() {
+        if let Some(proc) = GetProcAddress(h_k32, b"SetThreadInformation\0".as_ptr()) {
+            type SetThreadInfoFn =
+                unsafe extern "system" fn(HANDLE, i32, *const core::ffi::c_void, u32) -> i32;
+            let set_thread_info: SetThreadInfoFn =
+                std::mem::transmute(proc as *const core::ffi::c_void);
+            let state = THREAD_POWER_THROTTLING_STATE {
+                Version: THREAD_POWER_THROTTLING_CURRENT_VERSION,
+                ControlMask: THREAD_POWER_THROTTLING_EXECUTION_SPEED,
+                StateMask: 0, // Disable EcoQoS execution-speed throttling on the input thread
+            };
+            let _ = set_thread_info(
+                cur,
+                ThreadPowerThrottling,
+                &state as *const THREAD_POWER_THROTTLING_STATE as *const core::ffi::c_void,
+                std::mem::size_of::<THREAD_POWER_THROTTLING_STATE>() as u32,
+            );
+        }
+    }
+}
+
 #[cfg(windows)]
 unsafe extern "system" fn keyboard_hook_proc(code: i32, wparam: usize, lparam: isize) -> isize {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -1037,14 +1542,14 @@ unsafe extern "system" fn keyboard_hook_proc(code: i32, wparam: usize, lparam: i
         if let Some(tx) = HOOK_TX.get() {
             match msg {
                 WM_KEYDOWN | WM_SYSKEYDOWN => {
-                    let _ = tx.send(RawHookMsg::KeyDown {
+                    let _ = tx.try_send(RawHookMsg::KeyDown {
                         vk: mapped_vk,
                         scan: kb.scanCode,
                         source: KeySource::Primary,
                     });
                 }
                 WM_KEYUP | WM_SYSKEYUP => {
-                    let _ = tx.send(RawHookMsg::KeyUp {
+                    let _ = tx.try_send(RawHookMsg::KeyUp {
                         vk: mapped_vk,
                         scan: kb.scanCode,
                         source: KeySource::Primary,
@@ -1067,14 +1572,7 @@ unsafe extern "system" fn mouse_hook_proc(code: i32, wparam: usize, lparam: isiz
     if code >= 0 {
         let ms = &*(lparam as *const MSLLHOOKSTRUCT);
         let msg = wparam as u32;
-        if is_windows_pen_extra_info(ms.dwExtraInfo) {
-            record_pen_input();
-        } else if matches!(
-            msg,
-            WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_MOUSEWHEEL
-        ) {
-            record_regular_mouse_input();
-        }
+        let is_pen = ms.dwExtraInfo != 0 && is_windows_pen_extra_info(ms.dwExtraInfo);
         if let Some(tx) = HOOK_TX.get() {
             match msg {
                 WM_MOUSEMOVE => {
@@ -1092,32 +1590,66 @@ unsafe extern "system" fn mouse_hook_proc(code: i32, wparam: usize, lparam: isiz
                         LAST_HOOK_MOUSE_X.store(px, Ordering::Relaxed);
                         LAST_HOOK_MOUSE_Y.store(py, Ordering::Relaxed);
                         LAST_HOOK_MOUSE_MS.store(now_ms, Ordering::Relaxed);
-                        let _ = tx.send(RawHookMsg::MouseMove { x: px, y: py });
+                        if is_pen {
+                            record_pen_input();
+                        } else {
+                            record_regular_mouse_input();
+                        }
+                        let _ = tx.try_send(RawHookMsg::MouseMove { x: px, y: py });
                     }
                 }
                 WM_LBUTTONDOWN => {
+                    if is_pen {
+                        record_pen_input();
+                    } else {
+                        record_regular_mouse_input();
+                    }
                     WIN_HOOK_LEFT_DOWN.store(true, Ordering::Release);
-                    let _ = tx.send(RawHookMsg::MouseDown("left"));
+                    let _ = tx.try_send(RawHookMsg::MouseDown("left"));
                 }
                 WM_LBUTTONUP => {
+                    if is_pen {
+                        record_pen_input();
+                    }
                     WIN_HOOK_LEFT_DOWN.store(false, Ordering::Release);
-                    let _ = tx.send(RawHookMsg::MouseUp("left"));
+                    let _ = tx.try_send(RawHookMsg::MouseUp("left"));
                 }
                 WM_RBUTTONDOWN => {
-                    let _ = tx.send(RawHookMsg::MouseDown("right"));
+                    if is_pen {
+                        record_pen_input();
+                    } else {
+                        record_regular_mouse_input();
+                    }
+                    let _ = tx.try_send(RawHookMsg::MouseDown("right"));
                 }
                 WM_RBUTTONUP => {
-                    let _ = tx.send(RawHookMsg::MouseUp("right"));
+                    if is_pen {
+                        record_pen_input();
+                    }
+                    let _ = tx.try_send(RawHookMsg::MouseUp("right"));
                 }
                 WM_MBUTTONDOWN => {
-                    let _ = tx.send(RawHookMsg::MouseDown("middle"));
+                    if is_pen {
+                        record_pen_input();
+                    } else {
+                        record_regular_mouse_input();
+                    }
+                    let _ = tx.try_send(RawHookMsg::MouseDown("middle"));
                 }
                 WM_MBUTTONUP => {
-                    let _ = tx.send(RawHookMsg::MouseUp("middle"));
+                    if is_pen {
+                        record_pen_input();
+                    }
+                    let _ = tx.try_send(RawHookMsg::MouseUp("middle"));
                 }
                 WM_MOUSEWHEEL => {
+                    if is_pen {
+                        record_pen_input();
+                    } else {
+                        record_regular_mouse_input();
+                    }
                     let delta = ((ms.mouseData >> 16) & 0xffff) as i16;
-                    let _ = tx.send(RawHookMsg::MouseWheel(delta));
+                    let _ = tx.try_send(RawHookMsg::MouseWheel(delta));
                 }
                 _ => {}
             }
@@ -1134,11 +1666,14 @@ fn run_windows_hook_loop(app: AppHandle) {
         RegisterHotKey, UnregisterHotKey, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GetMessageW, PeekMessageW, SetWindowsHookExW, UnhookWindowsHookEx, MSG, PM_NOREMOVE,
-        WH_KEYBOARD_LL, WH_MOUSE_LL, WM_HOTKEY,
+        CreateWindowExW, DestroyWindow, DispatchMessageW, GetMessageW, PeekMessageW,
+        RegisterClassExW, SetWindowsHookExW, UnhookWindowsHookEx, UnregisterClassW, HHOOK,
+        HWND_MESSAGE, MSG, PM_NOREMOVE, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_HOTKEY, WNDCLASSEXW,
     };
 
     unsafe {
+        boost_hook_thread_scheduling();
+
         // Ensure the thread message queue exists before publishing WIN_HOOK_TID
         let mut init_msg: MSG = std::mem::zeroed();
         PeekMessageW(&mut init_msg, std::ptr::null_mut(), 0, 0, PM_NOREMOVE);
@@ -1186,40 +1721,129 @@ fn run_windows_hook_loop(app: AppHandle) {
         apply_pause_hotkey(&mut hotkey_registered, &app);
 
         let hmod = GetModuleHandleW(std::ptr::null());
-        let mut kb_hook = if HOOKS_PAUSED.load(Ordering::SeqCst) {
-            std::ptr::null_mut()
+        let raw_api = win_raw_input::load_user32_raw_input_api();
+        win_raw_input::set_thread_api(raw_api);
+
+        // Create a lightweight hidden message-only window (`HWND_MESSAGE`) to receive passive
+        // Raw Input (`RIDEV_INPUTSINK`) while heavy CAD/GPU/game apps are foreground (#152).
+        let raw_class_name: Vec<u16> = "KuroCatRawInputMsgWin\0".encode_utf16().collect();
+        let mut raw_class_registered = false;
+        let msg_hwnd = if raw_api.is_some() {
+            let wc = WNDCLASSEXW {
+                cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+                style: 0,
+                lpfnWndProc: Some(win_raw_input::wnd_proc),
+                cbClsExtra: 0,
+                cbWndExtra: 0,
+                hInstance: hmod,
+                hIcon: std::ptr::null_mut(),
+                hCursor: std::ptr::null_mut(),
+                hbrBackground: std::ptr::null_mut(),
+                lpszMenuName: std::ptr::null(),
+                lpszClassName: raw_class_name.as_ptr(),
+                hIconSm: std::ptr::null_mut(),
+            };
+            if RegisterClassExW(&wc) != 0 {
+                raw_class_registered = true;
+            }
+            CreateWindowExW(
+                0,
+                raw_class_name.as_ptr(),
+                std::ptr::null(),
+                0,
+                0,
+                0,
+                0,
+                0,
+                HWND_MESSAGE,
+                std::ptr::null_mut(),
+                hmod,
+                std::ptr::null(),
+            )
         } else {
-            SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_hook_proc), hmod, 0)
-        };
-        let mut ms_hook = if HOOKS_PAUSED.load(Ordering::SeqCst) {
             std::ptr::null_mut()
-        } else {
-            SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_hook_proc), hmod, 0)
         };
+
+        let mut kb_hook: HHOOK = std::ptr::null_mut();
+        let mut ms_hook: HHOOK = std::ptr::null_mut();
+        let mut raw_input_active = false;
+
+        let reconcile_capture_mode = |kb_hook: &mut HHOOK,
+                                      ms_hook: &mut HHOOK,
+                                      raw_input_active: &mut bool| {
+            let paused = HOOKS_PAUSED.load(Ordering::SeqCst);
+            let want_passive = PASSIVE_RAW_INPUT_REQUESTED.load(Ordering::SeqCst);
+
+            if paused {
+                if *raw_input_active {
+                    if let Some(ref api) = raw_api {
+                        win_raw_input::unregister_passive_devices(api);
+                    }
+                    *raw_input_active = false;
+                }
+                if !kb_hook.is_null() {
+                    UnhookWindowsHookEx(*kb_hook);
+                    *kb_hook = std::ptr::null_mut();
+                }
+                if !ms_hook.is_null() {
+                    UnhookWindowsHookEx(*ms_hook);
+                    *ms_hook = std::ptr::null_mut();
+                }
+                return;
+            }
+
+            if want_passive {
+                if !*raw_input_active && !msg_hwnd.is_null() {
+                    if let Some(ref api) = raw_api {
+                        if win_raw_input::register_passive_devices(api, msg_hwnd) {
+                            *raw_input_active = true;
+                        }
+                    }
+                }
+                if *raw_input_active {
+                    // Passive Raw Input succeeded: unhook synchronous WH_*_LL hooks so Windows
+                    // RawInputThread has ZERO kernel hook blocking during CAD panning/zooming.
+                    if !kb_hook.is_null() {
+                        UnhookWindowsHookEx(*kb_hook);
+                        *kb_hook = std::ptr::null_mut();
+                    }
+                    if !ms_hook.is_null() {
+                        UnhookWindowsHookEx(*ms_hook);
+                        *ms_hook = std::ptr::null_mut();
+                    }
+                    return;
+                }
+                // Registration failed: gracefully fall back to WH_KEYBOARD_LL + WH_MOUSE_LL.
+            } else if *raw_input_active {
+                if let Some(ref api) = raw_api {
+                    win_raw_input::unregister_passive_devices(api);
+                }
+                *raw_input_active = false;
+            }
+
+            if kb_hook.is_null() {
+                *kb_hook = SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_hook_proc), hmod, 0);
+            }
+            if ms_hook.is_null() {
+                *ms_hook = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_hook_proc), hmod, 0);
+            }
+        };
+
+        // Honor both HOOKS_PAUSED and PASSIVE_RAW_INPUT_REQUESTED right from startup
+        // (e.g. if AutoCAD was already foreground when KuroCat launched).
+        reconcile_capture_mode(&mut kb_hook, &mut ms_hook, &mut raw_input_active);
 
         let mut last_pause_hotkey_at = Instant::now() - Duration::from_secs(1);
         let mut msg: MSG = std::mem::zeroed();
         while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
-            if msg.message == WM_KURO_PAUSE_TOGGLE {
-                let pause = msg.wParam != 0;
-                if pause {
-                    if !kb_hook.is_null() {
-                        UnhookWindowsHookEx(kb_hook);
-                        kb_hook = std::ptr::null_mut();
-                    }
-                    if !ms_hook.is_null() {
-                        UnhookWindowsHookEx(ms_hook);
-                        ms_hook = std::ptr::null_mut();
-                    }
-                } else {
-                    if kb_hook.is_null() {
-                        kb_hook =
-                            SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_hook_proc), hmod, 0);
-                    }
-                    if ms_hook.is_null() {
-                        ms_hook = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_hook_proc), hmod, 0);
-                    }
-                }
+            if !msg.hwnd.is_null() {
+                DispatchMessageW(&msg);
+                continue;
+            }
+            if msg.message == WM_KURO_PAUSE_TOGGLE
+                || msg.message == WM_KURO_SET_PASSIVE_RAW_INPUT
+            {
+                reconcile_capture_mode(&mut kb_hook, &mut ms_hook, &mut raw_input_active);
             } else if msg.message == WM_KURO_SET_PAUSE_HOTKEY {
                 apply_pause_hotkey(&mut hotkey_registered, &app);
             } else if msg.message == WM_HOTKEY && msg.wParam == HOTKEY_ID_PAUSE_GUARD as usize {
@@ -1234,6 +1858,18 @@ fn run_windows_hook_loop(app: AppHandle) {
             }
         }
 
+        if raw_input_active {
+            if let Some(ref api) = raw_api {
+                win_raw_input::unregister_passive_devices(api);
+            }
+        }
+        if !msg_hwnd.is_null() {
+            let _ = DestroyWindow(msg_hwnd);
+        }
+        if raw_class_registered {
+            let _ = UnregisterClassW(raw_class_name.as_ptr(), hmod);
+        }
+        win_raw_input::set_thread_api(None);
         if hotkey_registered {
             let _ = UnregisterHotKey(std::ptr::null_mut(), HOTKEY_ID_PAUSE_GUARD);
         }
@@ -1710,14 +2346,14 @@ pub mod macos_hook {
                 match ev_ref.r#type() {
                     NSEventType::KeyDown => {
                         APPKIT_KEY_EVENTS.fetch_add(1, Ordering::Relaxed);
-                        let _ = tx.send(RawHookMsg::KeyDown {
+                        let _ = tx.try_send(RawHookMsg::KeyDown {
                             vk,
                             scan: kc as u32,
                             source: KeySource::AppKit,
                         });
                     }
                     NSEventType::KeyUp => {
-                        let _ = tx.send(RawHookMsg::KeyUp {
+                        let _ = tx.try_send(RawHookMsg::KeyUp {
                             vk,
                             scan: kc as u32,
                             source: KeySource::AppKit,
@@ -1730,13 +2366,13 @@ pub mod macos_hook {
                         };
                         if is_down {
                             APPKIT_KEY_EVENTS.fetch_add(1, Ordering::Relaxed);
-                            let _ = tx.send(RawHookMsg::KeyDown {
+                            let _ = tx.try_send(RawHookMsg::KeyDown {
                                 vk,
                                 scan: kc as u32,
                                 source: KeySource::AppKit,
                             });
                         } else {
-                            let _ = tx.send(RawHookMsg::KeyUp {
+                            let _ = tx.try_send(RawHookMsg::KeyUp {
                                 vk,
                                 scan: kc as u32,
                                 source: KeySource::AppKit,
@@ -2134,7 +2770,7 @@ pub mod macos_hook {
                             CGEventGetIntegerValueField(event, K_CG_KEYBOARD_EVENT_KEYCODE) as u16;
                         if let Some(vk) = macos_keycode_to_vk(kc) {
                             TAP_KEY_EVENTS.fetch_add(1, Ordering::Relaxed);
-                            let _ = tx.send(RawHookMsg::KeyDown {
+                            let _ = tx.try_send(RawHookMsg::KeyDown {
                                 vk,
                                 scan: kc as u32,
                                 source: KeySource::Primary,
@@ -2145,7 +2781,7 @@ pub mod macos_hook {
                         let kc =
                             CGEventGetIntegerValueField(event, K_CG_KEYBOARD_EVENT_KEYCODE) as u16;
                         if let Some(vk) = macos_keycode_to_vk(kc) {
-                            let _ = tx.send(RawHookMsg::KeyUp {
+                            let _ = tx.try_send(RawHookMsg::KeyUp {
                                 vk,
                                 scan: kc as u32,
                                 source: KeySource::Primary,
@@ -2162,13 +2798,13 @@ pub mod macos_hook {
                         if let Some(vk) = macos_keycode_to_vk(kc) {
                             if is_down {
                                 TAP_KEY_EVENTS.fetch_add(1, Ordering::Relaxed);
-                                let _ = tx.send(RawHookMsg::KeyDown {
+                                let _ = tx.try_send(RawHookMsg::KeyDown {
                                     vk,
                                     scan: kc as u32,
                                     source: KeySource::Primary,
                                 });
                             } else {
-                                let _ = tx.send(RawHookMsg::KeyUp {
+                                let _ = tx.try_send(RawHookMsg::KeyUp {
                                     vk,
                                     scan: kc as u32,
                                     source: KeySource::Primary,
@@ -2187,7 +2823,7 @@ pub mod macos_hook {
                             crate::input_hook::record_regular_mouse_input();
                         }
                         let pt = CGEventGetLocation(event);
-                        let _ = tx.send(RawHookMsg::MouseMove {
+                        let _ = tx.try_send(RawHookMsg::MouseMove {
                             x: pt.x.round() as i32,
                             y: pt.y.round() as i32,
                         });
@@ -2199,29 +2835,29 @@ pub mod macos_hook {
                         } else {
                             crate::input_hook::record_regular_mouse_input();
                         }
-                        let _ = tx.send(RawHookMsg::MouseDown("left"));
+                        let _ = tx.try_send(RawHookMsg::MouseDown("left"));
                     }
                     K_CG_EVENT_LEFT_MOUSE_UP => {
-                        let _ = tx.send(RawHookMsg::MouseUp("left"));
+                        let _ = tx.try_send(RawHookMsg::MouseUp("left"));
                     }
                     K_CG_EVENT_RIGHT_MOUSE_DOWN => {
-                        let _ = tx.send(RawHookMsg::MouseDown("right"));
+                        let _ = tx.try_send(RawHookMsg::MouseDown("right"));
                     }
                     K_CG_EVENT_RIGHT_MOUSE_UP => {
-                        let _ = tx.send(RawHookMsg::MouseUp("right"));
+                        let _ = tx.try_send(RawHookMsg::MouseUp("right"));
                     }
                     K_CG_EVENT_OTHER_MOUSE_DOWN => {
-                        let _ = tx.send(RawHookMsg::MouseDown("middle"));
+                        let _ = tx.try_send(RawHookMsg::MouseDown("middle"));
                     }
                     K_CG_EVENT_OTHER_MOUSE_UP => {
-                        let _ = tx.send(RawHookMsg::MouseUp("middle"));
+                        let _ = tx.try_send(RawHookMsg::MouseUp("middle"));
                     }
                     K_CG_EVENT_SCROLL_WHEEL => {
                         let delta = CGEventGetIntegerValueField(
                             event,
                             K_CG_SCROLL_WHEEL_EVENT_DELTA_AXIS_1,
                         ) as i16;
-                        let _ = tx.send(RawHookMsg::MouseWheel(delta));
+                        let _ = tx.try_send(RawHookMsg::MouseWheel(delta));
                     }
                     _ => {}
                 }
@@ -2284,13 +2920,13 @@ pub mod macos_hook {
             if let Some(tx) = HOOK_TX.get() {
                 if pressed {
                     HID_KEY_EVENTS.fetch_add(1, Ordering::Relaxed);
-                    let _ = tx.send(RawHookMsg::KeyDown {
+                    let _ = tx.try_send(RawHookMsg::KeyDown {
                         vk,
                         scan: usage,
                         source: KeySource::Hid,
                     });
                 } else {
-                    let _ = tx.send(RawHookMsg::KeyUp {
+                    let _ = tx.try_send(RawHookMsg::KeyUp {
                         vk,
                         scan: usage,
                         source: KeySource::Hid,
@@ -2759,16 +3395,58 @@ pub mod macos_hook {
     }
 }
 
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn is_wayland_session_env(
+    wayland_display: Option<&str>,
+    xdg_session_type: Option<&str>,
+) -> bool {
+    if wayland_display.is_some_and(|v| !v.trim().is_empty()) {
+        return true;
+    }
+    xdg_session_type.is_some_and(|v| v.trim().eq_ignore_ascii_case("wayland"))
+}
+
+/// Parses Linux `/sys/class/input/eventN/device/capabilities/key` (space-separated hex
+/// `unsigned long` words, MSB word first) and returns `true` only when core keyboard keys
+/// (`KEY_ENTER = 28`, `KEY_A = 30`, `KEY_SPACE = 57`) are all present.
+/// Prevents uaccess-readable gamepads, power buttons, or headset knobs from falsely
+/// triggering the Wayland evdev path when the user has not granted keyboard access.
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn sysfs_key_cap_has_keyboard(raw: &str, bits_per_long: usize) -> bool {
+    if bits_per_long != 32 && bits_per_long != 64 {
+        return false;
+    }
+    let words: Vec<u64> = raw
+        .split_whitespace()
+        .rev()
+        .filter_map(|w| u64::from_str_radix(w, 16).ok())
+        .collect();
+    if words.is_empty() {
+        return false;
+    }
+    let has_key = |code: usize| -> bool {
+        let word_idx = code / bits_per_long;
+        let bit_idx = code % bits_per_long;
+        words
+            .get(word_idx)
+            .is_some_and(|&w| (w & (1u64 << bit_idx)) != 0)
+    };
+    has_key(28) && has_key(30) && has_key(57)
+}
+
 #[cfg(target_os = "linux")]
 pub mod linux_hook {
-    use super::{linux_evdev_to_vk, KeySource, RawHookMsg, HOOK_TX};
+    use super::{
+        is_wayland_session_env, linux_evdev_to_vk, sysfs_key_cap_has_keyboard, KeySource,
+        RawHookMsg, HOOK_TX,
+    };
     use std::cell::RefCell;
-    use std::ffi::{c_char, c_int, c_long, c_uint, c_ulong, c_void};
+    use std::ffi::{c_char, c_int, c_long, c_uint, c_ulong, c_void, CStr, CString};
     use std::fs::OpenOptions;
     use std::io::Read;
     use std::os::unix::fs::OpenOptionsExt;
     use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
-    use std::sync::OnceLock;
+    use std::sync::{Once, OnceLock};
     use std::time::{Duration, Instant};
 
     const RTLD_LAZY: c_int = 0x00001;
@@ -3379,7 +4057,7 @@ pub mod linux_hook {
                             // X11 KeyPress (Xorg evdev keycodes are offset by +8)
                             if detail >= 8 {
                                 if let Some(vk) = linux_evdev_to_vk((detail - 8) as u16) {
-                                    let _ = tx.send(RawHookMsg::KeyDown {
+                                    let _ = tx.try_send(RawHookMsg::KeyDown {
                                         vk,
                                         scan: detail as u32,
                                         source: KeySource::Primary,
@@ -3391,7 +4069,7 @@ pub mod linux_hook {
                             // X11 KeyRelease
                             if detail >= 8 {
                                 if let Some(vk) = linux_evdev_to_vk((detail - 8) as u16) {
-                                    let _ = tx.send(RawHookMsg::KeyUp {
+                                    let _ = tx.try_send(RawHookMsg::KeyUp {
                                         vk,
                                         scan: detail as u32,
                                         source: KeySource::Primary,
@@ -3403,19 +4081,19 @@ pub mod linux_hook {
                             // X11 ButtonPress
                             match detail {
                                 1 => {
-                                    let _ = tx.send(RawHookMsg::MouseDown("left"));
+                                    let _ = tx.try_send(RawHookMsg::MouseDown("left"));
                                 }
                                 2 => {
-                                    let _ = tx.send(RawHookMsg::MouseDown("middle"));
+                                    let _ = tx.try_send(RawHookMsg::MouseDown("middle"));
                                 }
                                 3 => {
-                                    let _ = tx.send(RawHookMsg::MouseDown("right"));
+                                    let _ = tx.try_send(RawHookMsg::MouseDown("right"));
                                 }
                                 4 => {
-                                    let _ = tx.send(RawHookMsg::MouseWheel(120));
+                                    let _ = tx.try_send(RawHookMsg::MouseWheel(120));
                                 }
                                 5 => {
-                                    let _ = tx.send(RawHookMsg::MouseWheel(-120));
+                                    let _ = tx.try_send(RawHookMsg::MouseWheel(-120));
                                 }
                                 _ => {}
                             }
@@ -3424,13 +4102,13 @@ pub mod linux_hook {
                             // X11 ButtonRelease
                             match detail {
                                 1 => {
-                                    let _ = tx.send(RawHookMsg::MouseUp("left"));
+                                    let _ = tx.try_send(RawHookMsg::MouseUp("left"));
                                 }
                                 2 => {
-                                    let _ = tx.send(RawHookMsg::MouseUp("middle"));
+                                    let _ = tx.try_send(RawHookMsg::MouseUp("middle"));
                                 }
                                 3 => {
-                                    let _ = tx.send(RawHookMsg::MouseUp("right"));
+                                    let _ = tx.try_send(RawHookMsg::MouseUp("right"));
                                 }
                                 _ => {}
                             }
@@ -3452,7 +4130,7 @@ pub mod linux_hook {
                             HAS_CURSOR.store(true, Ordering::Relaxed);
                             X11_ALT_HELD
                                 .store((state & (MOD1_MASK as u16)) != 0, Ordering::Relaxed);
-                            let _ = tx.send(RawHookMsg::MouseMove { x, y });
+                            let _ = tx.try_send(RawHookMsg::MouseMove { x, y });
                         }
                         _ => {}
                     }
@@ -3525,12 +4203,540 @@ pub mod linux_hook {
         }
     }
 
-    /// Fallback capture for pure-Wayland sessions when the user belongs to the `input` group
-    /// (reads `/dev/input/event*` non-blockingly without requiring root).
+    static LINUX_SESSION_LOCKED: AtomicBool = AtomicBool::new(false);
+    static LINUX_LOCK_WATCHER_INIT: Once = Once::new();
+
+    /// Zero-dependency D-Bus screen-lock watcher for the Linux `evdev` path (Issue #147).
+    /// Monitors `org.freedesktop.ScreenSaver` (KDE KScreenLocker / XFCE / Cinnamon / MATE),
+    /// `org.gnome.ScreenSaver` (GNOME Shell), and `systemd-logind` (`Lock`/`Unlock`/`LockedHint`
+    /// for Hyprland/Sway/swaylock/hyprlock) so kernel-level `evdev` immediately drops all input
+    /// while the session is locked.
+    fn ensure_linux_lock_watcher_started() {
+        LINUX_LOCK_WATCHER_INIT.call_once(|| {
+            std::thread::spawn(|| unsafe {
+                const G_BUS_TYPE_SYSTEM: c_int = 1;
+                const G_BUS_TYPE_SESSION: c_int = 2;
+                const G_DBUS_CALL_FLAGS_NONE: u32 = 0;
+                const G_DBUS_SIGNAL_FLAGS_NONE: u32 = 0;
+
+                type SignalCb = unsafe extern "C" fn(
+                    *mut c_void,
+                    *const c_char,
+                    *const c_char,
+                    *const c_char,
+                    *const c_char,
+                    *mut c_void,
+                    *mut c_void,
+                );
+                type CtxNewFn = unsafe extern "C" fn() -> *mut c_void;
+                type CtxPushFn = unsafe extern "C" fn(*mut c_void);
+                type LoopNewFn = unsafe extern "C" fn(*mut c_void, c_int) -> *mut c_void;
+                type LoopRunFn = unsafe extern "C" fn(*mut c_void);
+                type BusGetFn = unsafe extern "C" fn(c_int, *mut c_void, *mut *mut c_void) -> *mut c_void;
+                type CallSyncFn = unsafe extern "C" fn(
+                    *mut c_void,
+                    *const c_char,
+                    *const c_char,
+                    *const c_char,
+                    *const c_char,
+                    *mut c_void,
+                    *const c_void,
+                    u32,
+                    c_int,
+                    *mut c_void,
+                    *mut *mut c_void,
+                ) -> *mut c_void;
+                type SubFn = unsafe extern "C" fn(
+                    *mut c_void,
+                    *const c_char,
+                    *const c_char,
+                    *const c_char,
+                    *const c_char,
+                    *const c_char,
+                    u32,
+                    SignalCb,
+                    *mut c_void,
+                    *const c_void,
+                ) -> u32;
+                type VarNewStrFn = unsafe extern "C" fn(*const c_char) -> *mut c_void;
+                type VarNewU32Fn = unsafe extern "C" fn(u32) -> *mut c_void;
+                type VarNewTupleFn = unsafe extern "C" fn(*const *mut c_void, usize) -> *mut c_void;
+                type VarNChildrenFn = unsafe extern "C" fn(*mut c_void) -> usize;
+                type VarGetChildFn = unsafe extern "C" fn(*mut c_void, usize) -> *mut c_void;
+                type VarGetBoolFn = unsafe extern "C" fn(*mut c_void) -> c_int;
+                type VarGetStrFn = unsafe extern "C" fn(*mut c_void, *mut usize) -> *const c_char;
+                type VarGetVarFn = unsafe extern "C" fn(*mut c_void) -> *mut c_void;
+                type VarIsTypeFn = unsafe extern "C" fn(*mut c_void, *const c_char) -> c_int;
+                type UnrefFn = unsafe extern "C" fn(*mut c_void);
+
+                struct LockGioApi {
+                    ctx_new: CtxNewFn,
+                    ctx_push: CtxPushFn,
+                    loop_new: LoopNewFn,
+                    loop_run: LoopRunFn,
+                    bus_get: BusGetFn,
+                    call_sync: CallSyncFn,
+                    subscribe: SubFn,
+                    var_new_str: VarNewStrFn,
+                    var_new_u32: VarNewU32Fn,
+                    var_new_tuple: VarNewTupleFn,
+                    var_n_children: VarNChildrenFn,
+                    var_get_child: VarGetChildFn,
+                    var_get_bool: VarGetBoolFn,
+                    var_get_str: VarGetStrFn,
+                    var_get_var: VarGetVarFn,
+                    var_is_type: VarIsTypeFn,
+                    var_unref: UnrefFn,
+                    err_free: UnrefFn,
+                    logind_session_path: Option<CString>,
+                }
+
+                unsafe fn load_sym<T>(libs: &[*mut c_void], name: &'static [u8]) -> Option<T> {
+                    for &lib in libs {
+                        if lib.is_null() {
+                            continue;
+                        }
+                        let ptr = dlsym(lib, name.as_ptr() as *const c_char);
+                        if !ptr.is_null() {
+                            return Some(std::mem::transmute_copy(&ptr));
+                        }
+                    }
+                    None
+                }
+
+                unsafe fn query_screensaver_active(
+                    api: &LockGioApi,
+                    conn: *mut c_void,
+                    dest: &'static [u8],
+                    path: &'static [u8],
+                    iface: &'static [u8],
+                ) -> Option<bool> {
+                    let mut err: *mut c_void = std::ptr::null_mut();
+                    let reply = (api.call_sync)(
+                        conn,
+                        dest.as_ptr() as *const c_char,
+                        path.as_ptr() as *const c_char,
+                        iface.as_ptr() as *const c_char,
+                        b"GetActive\0".as_ptr() as *const c_char,
+                        std::ptr::null_mut(),
+                        std::ptr::null(),
+                        G_DBUS_CALL_FLAGS_NONE,
+                        250,
+                        std::ptr::null_mut(),
+                        &mut err,
+                    );
+                    if !err.is_null() {
+                        (api.err_free)(err);
+                    }
+                    if reply.is_null() {
+                        return None;
+                    }
+                    let out = if (api.var_n_children)(reply) >= 1 {
+                        let c0 = (api.var_get_child)(reply, 0);
+                        let res = if !c0.is_null()
+                            && (api.var_is_type)(c0, b"b\0".as_ptr() as *const c_char) != 0
+                        {
+                            Some((api.var_get_bool)(c0) != 0)
+                        } else {
+                            None
+                        };
+                        if !c0.is_null() {
+                            (api.var_unref)(c0);
+                        }
+                        res
+                    } else {
+                        None
+                    };
+                    (api.var_unref)(reply);
+                    out
+                }
+
+                unsafe fn query_logind_locked_hint(
+                    api: &LockGioApi,
+                    sys_conn: *mut c_void,
+                    session_path: &CStr,
+                ) -> Option<bool> {
+                    let iface = (api.var_new_str)(
+                        b"org.freedesktop.login1.Session\0".as_ptr() as *const c_char,
+                    );
+                    let prop = (api.var_new_str)(b"LockedHint\0".as_ptr() as *const c_char);
+                    let items = [iface, prop];
+                    let params = (api.var_new_tuple)(items.as_ptr(), 2);
+                    let mut err: *mut c_void = std::ptr::null_mut();
+                    let reply = (api.call_sync)(
+                        sys_conn,
+                        b"org.freedesktop.login1\0".as_ptr() as *const c_char,
+                        session_path.as_ptr(),
+                        b"org.freedesktop.DBus.Properties\0".as_ptr() as *const c_char,
+                        b"Get\0".as_ptr() as *const c_char,
+                        params,
+                        std::ptr::null(),
+                        G_DBUS_CALL_FLAGS_NONE,
+                        250,
+                        std::ptr::null_mut(),
+                        &mut err,
+                    );
+                    if !err.is_null() {
+                        (api.err_free)(err);
+                    }
+                    if reply.is_null() {
+                        return None;
+                    }
+                    let out = if (api.var_n_children)(reply) >= 1 {
+                        let v_wrap = (api.var_get_child)(reply, 0);
+                        let res = if !v_wrap.is_null()
+                            && (api.var_is_type)(v_wrap, b"v\0".as_ptr() as *const c_char) != 0
+                        {
+                            let inner = (api.var_get_var)(v_wrap);
+                            let b = if !inner.is_null()
+                                && (api.var_is_type)(inner, b"b\0".as_ptr() as *const c_char) != 0
+                            {
+                                Some((api.var_get_bool)(inner) != 0)
+                            } else {
+                                None
+                            };
+                            if !inner.is_null() {
+                                (api.var_unref)(inner);
+                            }
+                            b
+                        } else {
+                            None
+                        };
+                        if !v_wrap.is_null() {
+                            (api.var_unref)(v_wrap);
+                        }
+                        res
+                    } else {
+                        None
+                    };
+                    (api.var_unref)(reply);
+                    out
+                }
+
+                unsafe extern "C" fn on_screensaver_active_changed(
+                    _conn: *mut c_void,
+                    _sender: *const c_char,
+                    _path: *const c_char,
+                    _iface: *const c_char,
+                    _signal: *const c_char,
+                    parameters: *mut c_void,
+                    user_data: *mut c_void,
+                ) {
+                    if parameters.is_null() || user_data.is_null() {
+                        return;
+                    }
+                    let api = &*(user_data as *const LockGioApi);
+                    if (api.var_n_children)(parameters) < 1 {
+                        return;
+                    }
+                    let c0 = (api.var_get_child)(parameters, 0);
+                    if !c0.is_null() {
+                        if (api.var_is_type)(c0, b"b\0".as_ptr() as *const c_char) != 0 {
+                            let active = (api.var_get_bool)(c0) != 0;
+                            LINUX_SESSION_LOCKED.store(active, Ordering::Relaxed);
+                        }
+                        (api.var_unref)(c0);
+                    }
+                }
+
+                unsafe extern "C" fn on_logind_lock(
+                    _conn: *mut c_void,
+                    _sender: *const c_char,
+                    _path: *const c_char,
+                    _iface: *const c_char,
+                    _signal: *const c_char,
+                    _parameters: *mut c_void,
+                    _user_data: *mut c_void,
+                ) {
+                    LINUX_SESSION_LOCKED.store(true, Ordering::Relaxed);
+                }
+
+                unsafe extern "C" fn on_logind_unlock(
+                    _conn: *mut c_void,
+                    _sender: *const c_char,
+                    _path: *const c_char,
+                    _iface: *const c_char,
+                    _signal: *const c_char,
+                    _parameters: *mut c_void,
+                    _user_data: *mut c_void,
+                ) {
+                    LINUX_SESSION_LOCKED.store(false, Ordering::Relaxed);
+                }
+
+                unsafe extern "C" fn on_logind_props_changed(
+                    conn: *mut c_void,
+                    _sender: *const c_char,
+                    _path: *const c_char,
+                    _iface: *const c_char,
+                    _signal: *const c_char,
+                    _parameters: *mut c_void,
+                    user_data: *mut c_void,
+                ) {
+                    if conn.is_null() || user_data.is_null() {
+                        return;
+                    }
+                    let api = &*(user_data as *const LockGioApi);
+                    if let Some(ref spath) = api.logind_session_path {
+                        if let Some(locked) = query_logind_locked_hint(api, conn, spath) {
+                            LINUX_SESSION_LOCKED.store(locked, Ordering::Relaxed);
+                        }
+                    }
+                }
+
+                let lib_gio =
+                    dlopen(b"libgio-2.0.so.0\0".as_ptr() as *const c_char, RTLD_LAZY | RTLD_LOCAL);
+                let lib_glib =
+                    dlopen(b"libglib-2.0.so.0\0".as_ptr() as *const c_char, RTLD_LAZY | RTLD_LOCAL);
+                let lib_gobj = dlopen(
+                    b"libgobject-2.0.so.0\0".as_ptr() as *const c_char,
+                    RTLD_LAZY | RTLD_LOCAL,
+                );
+                let libs = [lib_gio, lib_glib, lib_gobj];
+                if lib_gio.is_null() {
+                    return;
+                }
+                let Some(mut api) = (|| -> Option<LockGioApi> {
+                    Some(LockGioApi {
+                        ctx_new: load_sym(&libs, b"g_main_context_new\0")?,
+                        ctx_push: load_sym(&libs, b"g_main_context_push_thread_default\0")?,
+                        loop_new: load_sym(&libs, b"g_main_loop_new\0")?,
+                        loop_run: load_sym(&libs, b"g_main_loop_run\0")?,
+                        bus_get: load_sym(&libs, b"g_bus_get_sync\0")?,
+                        call_sync: load_sym(&libs, b"g_dbus_connection_call_sync\0")?,
+                        subscribe: load_sym(&libs, b"g_dbus_connection_signal_subscribe\0")?,
+                        var_new_str: load_sym(&libs, b"g_variant_new_string\0")?,
+                        var_new_u32: load_sym(&libs, b"g_variant_new_uint32\0")?,
+                        var_new_tuple: load_sym(&libs, b"g_variant_new_tuple\0")?,
+                        var_n_children: load_sym(&libs, b"g_variant_n_children\0")?,
+                        var_get_child: load_sym(&libs, b"g_variant_get_child_value\0")?,
+                        var_get_bool: load_sym(&libs, b"g_variant_get_boolean\0")?,
+                        var_get_str: load_sym(&libs, b"g_variant_get_string\0")?,
+                        var_get_var: load_sym(&libs, b"g_variant_get_variant\0")?,
+                        var_is_type: load_sym(&libs, b"g_variant_is_of_type\0")?,
+                        var_unref: load_sym(&libs, b"g_variant_unref\0")?,
+                        err_free: load_sym(&libs, b"g_error_free\0")?,
+                        logind_session_path: None,
+                    })
+                })() else {
+                    return;
+                };
+
+                let ctx = (api.ctx_new)();
+                if ctx.is_null() {
+                    return;
+                }
+                (api.ctx_push)(ctx);
+
+                let mut err: *mut c_void = std::ptr::null_mut();
+                let session_bus = (api.bus_get)(G_BUS_TYPE_SESSION, std::ptr::null_mut(), &mut err);
+                if !err.is_null() {
+                    (api.err_free)(err);
+                    err = std::ptr::null_mut();
+                }
+                let system_bus = (api.bus_get)(G_BUS_TYPE_SYSTEM, std::ptr::null_mut(), &mut err);
+                if !err.is_null() {
+                    (api.err_free)(err);
+                    err = std::ptr::null_mut();
+                }
+                if session_bus.is_null() && system_bus.is_null() {
+                    return;
+                }
+
+                // Resolve current systemd-logind session path for LockedHint + Lock/Unlock signals.
+                if !system_bus.is_null() {
+                    let pid_var = (api.var_new_u32)(std::process::id());
+                    let params = (api.var_new_tuple)(&pid_var as *const *mut c_void, 1);
+                    let reply = (api.call_sync)(
+                        system_bus,
+                        b"org.freedesktop.login1\0".as_ptr() as *const c_char,
+                        b"/org/freedesktop/login1\0".as_ptr() as *const c_char,
+                        b"org.freedesktop.login1.Manager\0".as_ptr() as *const c_char,
+                        b"GetSessionByPID\0".as_ptr() as *const c_char,
+                        params,
+                        std::ptr::null(),
+                        G_DBUS_CALL_FLAGS_NONE,
+                        400,
+                        std::ptr::null_mut(),
+                        &mut err,
+                    );
+                    if !err.is_null() {
+                        (api.err_free)(err);
+                    }
+                    let resolved_path = if !reply.is_null() {
+                        let p = if (api.var_n_children)(reply) >= 1 {
+                            let c0 = (api.var_get_child)(reply, 0);
+                            let s = if !c0.is_null()
+                                && ((api.var_is_type)(c0, b"o\0".as_ptr() as *const c_char) != 0
+                                    || (api.var_is_type)(c0, b"s\0".as_ptr() as *const c_char) != 0)
+                            {
+                                let ptr = (api.var_get_str)(c0, std::ptr::null_mut());
+                                if !ptr.is_null() {
+                                    CString::new(CStr::from_ptr(ptr).to_bytes()).ok()
+                                } else {
+                                    None
+                                }
+                            } else {
+                                None
+                            };
+                            if !c0.is_null() {
+                                (api.var_unref)(c0);
+                            }
+                            s
+                        } else {
+                            None
+                        };
+                        (api.var_unref)(reply);
+                        p
+                    } else {
+                        None
+                    };
+                    api.logind_session_path = resolved_path
+                        .or_else(|| CString::new("/org/freedesktop/login1/session/auto").ok());
+                }
+
+                // Query initial lock state across freedesktop ScreenSaver, GNOME ScreenSaver, and logind.
+                let mut initially_locked = false;
+                if !session_bus.is_null() {
+                    if query_screensaver_active(
+                        &api,
+                        session_bus,
+                        b"org.freedesktop.ScreenSaver\0",
+                        b"/org/freedesktop/ScreenSaver\0",
+                        b"org.freedesktop.ScreenSaver\0",
+                    ) == Some(true)
+                        || query_screensaver_active(
+                            &api,
+                            session_bus,
+                            b"org.gnome.ScreenSaver\0",
+                            b"/org/gnome/ScreenSaver\0",
+                            b"org.gnome.ScreenSaver\0",
+                        ) == Some(true)
+                    {
+                        initially_locked = true;
+                    }
+                }
+                if !initially_locked && !system_bus.is_null() {
+                    if let Some(ref spath) = api.logind_session_path {
+                        if query_logind_locked_hint(&api, system_bus, spath) == Some(true) {
+                            initially_locked = true;
+                        }
+                    }
+                }
+                LINUX_SESSION_LOCKED.store(initially_locked, Ordering::Relaxed);
+
+                let api_box = Box::into_raw(Box::new(api));
+                if !session_bus.is_null() {
+                    ((*api_box).subscribe)(
+                        session_bus,
+                        std::ptr::null(),
+                        b"org.freedesktop.ScreenSaver\0".as_ptr() as *const c_char,
+                        b"ActiveChanged\0".as_ptr() as *const c_char,
+                        std::ptr::null(),
+                        std::ptr::null(),
+                        G_DBUS_SIGNAL_FLAGS_NONE,
+                        on_screensaver_active_changed,
+                        api_box as *mut c_void,
+                        std::ptr::null(),
+                    );
+                    ((*api_box).subscribe)(
+                        session_bus,
+                        std::ptr::null(),
+                        b"org.gnome.ScreenSaver\0".as_ptr() as *const c_char,
+                        b"ActiveChanged\0".as_ptr() as *const c_char,
+                        std::ptr::null(),
+                        std::ptr::null(),
+                        G_DBUS_SIGNAL_FLAGS_NONE,
+                        on_screensaver_active_changed,
+                        api_box as *mut c_void,
+                        std::ptr::null(),
+                    );
+                }
+                if !system_bus.is_null() {
+                    if let Some(ref spath) = (*api_box).logind_session_path {
+                        ((*api_box).subscribe)(
+                            system_bus,
+                            b"org.freedesktop.login1\0".as_ptr() as *const c_char,
+                            b"org.freedesktop.login1.Session\0".as_ptr() as *const c_char,
+                            b"Lock\0".as_ptr() as *const c_char,
+                            spath.as_ptr(),
+                            std::ptr::null(),
+                            G_DBUS_SIGNAL_FLAGS_NONE,
+                            on_logind_lock,
+                            api_box as *mut c_void,
+                            std::ptr::null(),
+                        );
+                        ((*api_box).subscribe)(
+                            system_bus,
+                            b"org.freedesktop.login1\0".as_ptr() as *const c_char,
+                            b"org.freedesktop.login1.Session\0".as_ptr() as *const c_char,
+                            b"Unlock\0".as_ptr() as *const c_char,
+                            spath.as_ptr(),
+                            std::ptr::null(),
+                            G_DBUS_SIGNAL_FLAGS_NONE,
+                            on_logind_unlock,
+                            api_box as *mut c_void,
+                            std::ptr::null(),
+                        );
+                        ((*api_box).subscribe)(
+                            system_bus,
+                            b"org.freedesktop.login1\0".as_ptr() as *const c_char,
+                            b"org.freedesktop.DBus.Properties\0".as_ptr() as *const c_char,
+                            b"PropertiesChanged\0".as_ptr() as *const c_char,
+                            spath.as_ptr(),
+                            b"org.freedesktop.login1.Session\0".as_ptr() as *const c_char,
+                            G_DBUS_SIGNAL_FLAGS_NONE,
+                            on_logind_props_changed,
+                            api_box as *mut c_void,
+                            std::ptr::null(),
+                        );
+                    }
+                }
+
+                let main_loop = ((*api_box).loop_new)(ctx, 0);
+                if !main_loop.is_null() {
+                    ((*api_box).loop_run)(main_loop);
+                }
+            });
+        });
+    }
+
+    /// Returns `true` when at least one real keyboard `/dev/input/event*` device is readable
+    /// (read-only) by the current user, verified via sysfs `capabilities/key`.
+    fn has_readable_evdev_keyboard() -> bool {
+        const O_NONBLOCK: c_int = 0x800;
+        let bits = usize::BITS as usize;
+        for i in 0..64 {
+            let cap_path = format!("/sys/class/input/event{}/device/capabilities/key", i);
+            let Ok(caps) = std::fs::read_to_string(&cap_path) else {
+                continue;
+            };
+            if !sysfs_key_cap_has_keyboard(&caps, bits) {
+                continue;
+            }
+            let dev_path = format!("/dev/input/event{}", i);
+            if OpenOptions::new()
+                .read(true)
+                .custom_flags(O_NONBLOCK)
+                .open(&dev_path)
+                .is_ok()
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Non-blocking `evdev` capture for Wayland sessions when the user has explicitly granted
+    /// read access to `/dev/input/event*` (e.g. via the `input` group). Never requests root,
+    /// drains and drops all kernel events while the screen is locked, and also translates
+    /// relative mouse motion (`REL_X`/`REL_Y`) so mouse paw & eye gaze work across native
+    /// Wayland windows.
     fn run_evdev_fallback_loop() {
         const O_NONBLOCK: c_int = 0x800; // Identical on Linux x86_64 and aarch64
         const EV_KEY: u16 = 1;
         const EV_REL: u16 = 2;
+        const REL_X: u16 = 0;
+        const REL_Y: u16 = 1;
         const REL_WHEEL: u16 = 8;
         const BTN_LEFT: u16 = 272;
         const BTN_RIGHT: u16 = 273;
@@ -3539,15 +4745,23 @@ pub mod linux_hook {
         const BTN_TOUCH: u16 = 330;
         const BTN_STYLUS: u16 = 331;
 
+        ensure_linux_lock_watcher_started();
+        let (init_w, init_h) = primary_screen_size();
+        if !HAS_CURSOR.load(Ordering::Relaxed) {
+            LAST_CURSOR_X.store(init_w / 2, Ordering::Relaxed);
+            LAST_CURSOR_Y.store(init_h / 2, Ordering::Relaxed);
+        }
+
         let mut files: Vec<std::fs::File> = Vec::new();
         let mut last_scan = Instant::now() - Duration::from_secs(10);
+        let mut last_move_emit = Instant::now() - Duration::from_secs(1);
         let mut buf = [0u8; 24 * 16];
 
         loop {
             if files.is_empty() || last_scan.elapsed() >= Duration::from_secs(10) {
                 last_scan = Instant::now();
                 let mut opened = Vec::new();
-                for i in 0..32 {
+                for i in 0..64 {
                     let path = format!("/dev/input/event{}", i);
                     if let Ok(f) = OpenOptions::new()
                         .read(true)
@@ -3567,11 +4781,20 @@ pub mod linux_hook {
                 continue;
             }
 
+            let session_locked = LINUX_SESSION_LOCKED.load(Ordering::Relaxed);
             let mut any_read = false;
+            let mut rel_dx: i32 = 0;
+            let mut rel_dy: i32 = 0;
+
             for f in &mut files {
                 match f.read(&mut buf) {
                     Ok(n) if n >= 24 => {
                         any_read = true;
+                        // Drain kernel ring buffer while locked so lock-screen password keystrokes
+                        // are discarded immediately and never replay after unlock.
+                        if session_locked {
+                            continue;
+                        }
                         let count = n / 24;
                         if let Some(tx) = HOOK_TX.get() {
                             for idx in 0..count {
@@ -3589,16 +4812,16 @@ pub mod linux_hook {
                                     match code {
                                         BTN_LEFT => {
                                             if val == 1 {
-                                                let _ = tx.send(RawHookMsg::MouseDown("left"));
+                                                let _ = tx.try_send(RawHookMsg::MouseDown("left"));
                                             } else if val == 0 {
-                                                let _ = tx.send(RawHookMsg::MouseUp("left"));
+                                                let _ = tx.try_send(RawHookMsg::MouseUp("left"));
                                             }
                                         }
                                         BTN_RIGHT => {
                                             if val == 1 {
-                                                let _ = tx.send(RawHookMsg::MouseDown("right"));
+                                                let _ = tx.try_send(RawHookMsg::MouseDown("right"));
                                             } else if val == 0 {
-                                                let _ = tx.send(RawHookMsg::MouseUp("right"));
+                                                let _ = tx.try_send(RawHookMsg::MouseUp("right"));
                                             }
                                         }
                                         BTN_TOOL_PEN | BTN_STYLUS => {
@@ -3609,28 +4832,29 @@ pub mod linux_hook {
                                         BTN_TOUCH => {
                                             if val == 1 {
                                                 crate::input_hook::record_pen_input();
-                                                let _ = tx.send(RawHookMsg::MouseDown("left"));
+                                                let _ = tx.try_send(RawHookMsg::MouseDown("left"));
                                             } else if val == 0 {
-                                                let _ = tx.send(RawHookMsg::MouseUp("left"));
+                                                let _ = tx.try_send(RawHookMsg::MouseUp("left"));
                                             }
                                         }
                                         BTN_MIDDLE => {
                                             if val == 1 {
-                                                let _ = tx.send(RawHookMsg::MouseDown("middle"));
+                                                let _ =
+                                                    tx.try_send(RawHookMsg::MouseDown("middle"));
                                             } else if val == 0 {
-                                                let _ = tx.send(RawHookMsg::MouseUp("middle"));
+                                                let _ = tx.try_send(RawHookMsg::MouseUp("middle"));
                                             }
                                         }
                                         _ => {
                                             if let Some(vk) = linux_evdev_to_vk(code) {
                                                 if val == 1 || val == 2 {
-                                                    let _ = tx.send(RawHookMsg::KeyDown {
+                                                    let _ = tx.try_send(RawHookMsg::KeyDown {
                                                         vk,
                                                         scan: code as u32,
                                                         source: KeySource::Primary,
                                                     });
                                                 } else if val == 0 {
-                                                    let _ = tx.send(RawHookMsg::KeyUp {
+                                                    let _ = tx.try_send(RawHookMsg::KeyUp {
                                                         vk,
                                                         scan: code as u32,
                                                         source: KeySource::Primary,
@@ -3639,9 +4863,16 @@ pub mod linux_hook {
                                             }
                                         }
                                     }
-                                } else if ev_type == EV_REL && code == REL_WHEEL && val != 0 {
-                                    let delta = if val > 0 { 120 } else { -120 };
-                                    let _ = tx.send(RawHookMsg::MouseWheel(delta));
+                                } else if ev_type == EV_REL && val != 0 {
+                                    match code {
+                                        REL_WHEEL => {
+                                            let delta = if val > 0 { 120 } else { -120 };
+                                            let _ = tx.try_send(RawHookMsg::MouseWheel(delta));
+                                        }
+                                        REL_X => rel_dx = rel_dx.saturating_add(val),
+                                        REL_Y => rel_dy = rel_dy.saturating_add(val),
+                                        _ => {}
+                                    }
                                 }
                             }
                         }
@@ -3650,13 +4881,44 @@ pub mod linux_hook {
                 }
             }
 
+            if !session_locked && (rel_dx != 0 || rel_dy != 0) {
+                let (sw, sh) = primary_screen_size();
+                let next_x = (LAST_CURSOR_X.load(Ordering::Relaxed) + rel_dx).clamp(0, sw.max(1));
+                let next_y = (LAST_CURSOR_Y.load(Ordering::Relaxed) + rel_dy).clamp(0, sh.max(1));
+                LAST_CURSOR_X.store(next_x, Ordering::Relaxed);
+                LAST_CURSOR_Y.store(next_y, Ordering::Relaxed);
+                HAS_CURSOR.store(true, Ordering::Relaxed);
+                if last_move_emit.elapsed() >= Duration::from_millis(16) {
+                    last_move_emit = Instant::now();
+                    if let Some(tx) = HOOK_TX.get() {
+                        let _ = tx.try_send(RawHookMsg::MouseMove {
+                            x: next_x,
+                            y: next_y,
+                        });
+                    }
+                }
+            }
+
             if !any_read {
-                std::thread::sleep(Duration::from_millis(8));
+                std::thread::sleep(Duration::from_millis(if session_locked { 120 } else { 8 }));
             }
         }
     }
 
     pub fn run_linux_hook_loop() {
+        // On Wayland sessions, XWayland's XRecord connects cleanly yet only receives events for
+        // X11/XWayland clients (Issue #147). If the user has explicitly granted read access to a
+        // real keyboard `/dev/input/event*` node (e.g. via the `input` group), prefer evdev
+        // directly while keeping `DISPLAY` intact and honoring screen-lock privacy.
+        let on_wayland = is_wayland_session_env(
+            std::env::var("WAYLAND_DISPLAY").ok().as_deref(),
+            std::env::var("XDG_SESSION_TYPE").ok().as_deref(),
+        );
+        if on_wayland && has_readable_evdev_keyboard() {
+            run_evdev_fallback_loop();
+            return;
+        }
+
         // Primary: X11 XRecord (zero-root global keyboard + mouse + wheel + motion on Xorg/UKUI/XWayland)
         let mut retries = 0u8;
         while retries < 3 {
@@ -3669,7 +4931,7 @@ pub mod linux_hook {
                 std::thread::sleep(Duration::from_millis(500));
             }
         }
-        // Fallback: non-blocking evdev capture (for pure Wayland users in the `input` group)
+        // Fallback: non-blocking evdev capture (for pure Wayland users with readable `/dev/input/event*`)
         run_evdev_fallback_loop();
     }
 }
@@ -3696,6 +4958,26 @@ mod tests {
         assert_eq!(linux_evdev_to_vk(87), Some(0x7A)); // F11
         assert_eq!(linux_evdev_to_vk(88), Some(0x7B)); // F12
         assert_eq!(linux_evdev_to_vk(0), None);
+
+        // Wayland session detection & sysfs capabilities/key keyboard classifier (Issue #147)
+        assert!(is_wayland_session_env(Some("wayland-0"), None));
+        assert!(is_wayland_session_env(None, Some("wayland")));
+        assert!(is_wayland_session_env(Some(""), Some("Wayland")));
+        assert!(!is_wayland_session_env(None, Some("x11")));
+        assert!(!is_wayland_session_env(Some("   "), Some("x11")));
+        assert!(!is_wayland_session_env(None, None));
+
+        // Real 64-bit PC keyboard capabilities/key (lowest 64-bit word has bits 28, 30, 57 set)
+        assert!(sysfs_key_cap_has_keyboard(
+            "120273 3ff 0 0 0 0 0 10000 7ff9f207ac14057f febeffdffefffff fffffffffffffffe",
+            64
+        ));
+        // Real 32-bit PC keyboard capabilities/key (bits 28 & 30 in word 0, bit 57 -> bit 25 in word 1)
+        assert!(sysfs_key_cap_has_keyboard("02000000 50000000", 32));
+        // Power button (KEY_POWER = 116 only), mouse (BTN_LEFT = 272), or gamepad must NOT match
+        assert!(!sysfs_key_cap_has_keyboard("10000000000000 0", 64));
+        assert!(!sysfs_key_cap_has_keyboard("70000 0 0 0 0", 64));
+        assert!(!sysfs_key_cap_has_keyboard("", 64));
     }
 
     #[test]
@@ -3896,5 +5178,120 @@ mod tests {
 
         // Disabled hotkey never triggers
         assert!(!m.on_key_down(0x78, "", false));
+    }
+
+    #[test]
+    fn map_raw_keyboard_event_handles_modifiers_numpad_enter_pause_and_sentinel() {
+        let mock_map_vsc = |sc: u32| match sc {
+            0x2A => 0xA0, // VK_LSHIFT
+            0x36 => 0xA1, // VK_RSHIFT
+            _ => 0,
+        };
+
+        // Regular key make / break
+        assert_eq!(
+            map_raw_keyboard_event(0x41, 0x1E, 0, mock_map_vsc),
+            Some((0x41, 0x1E, true))
+        );
+        assert_eq!(
+            map_raw_keyboard_event(0x41, 0x1E, RAW_RI_KEY_BREAK, mock_map_vsc),
+            Some((0x41, 0x1E, false))
+        );
+
+        // Main Enter vs Extended Numpad Enter
+        assert_eq!(
+            map_raw_keyboard_event(0x0D, 0x1C, 0, mock_map_vsc),
+            Some((0x0D, 0x1C, true))
+        );
+        assert_eq!(
+            map_raw_keyboard_event(0x0D, 0x1C, RAW_RI_KEY_E0, mock_map_vsc),
+            Some((0x10d, 0x1C, true))
+        );
+        assert_eq!(
+            map_raw_keyboard_event(0x0D, 0x1C, RAW_RI_KEY_E0 | RAW_RI_KEY_BREAK, mock_map_vsc),
+            Some((0x10d, 0x1C, false))
+        );
+
+        // Left / Right Shift via MAPVK_VSC_TO_VK_EX + fallback to VK_LSHIFT (0xA0)
+        assert_eq!(
+            map_raw_keyboard_event(0x10, 0x2A, 0, mock_map_vsc),
+            Some((0xA0, 0x2A, true))
+        );
+        assert_eq!(
+            map_raw_keyboard_event(0x10, 0x36, RAW_RI_KEY_BREAK, mock_map_vsc),
+            Some((0xA1, 0x36, false))
+        );
+        assert_eq!(
+            map_raw_keyboard_event(0x10, 0x99, 0, mock_map_vsc),
+            Some((0xA0, 0x99, true))
+        );
+        // Even if MapVirtualKeyW returns 0 for 0x36, scan-code fallback still identifies RSHIFT
+        assert_eq!(
+            map_raw_keyboard_event(0x10, 0x36, 0, |_| 0),
+            Some((0xA1, 0x36, true))
+        );
+
+        // Left / Right Ctrl
+        assert_eq!(
+            map_raw_keyboard_event(0x11, 0x1D, 0, mock_map_vsc),
+            Some((0xA2, 0x1D, true))
+        );
+        assert_eq!(
+            map_raw_keyboard_event(0x11, 0x1D, RAW_RI_KEY_E0, mock_map_vsc),
+            Some((0xA3, 0x1D, true))
+        );
+        assert_eq!(
+            map_raw_keyboard_event(0x11, 0x1D, RAW_RI_KEY_E0 | RAW_RI_KEY_BREAK, mock_map_vsc),
+            Some((0xA3, 0x1D, false))
+        );
+
+        // Left / Right Alt (VK_MENU)
+        assert_eq!(
+            map_raw_keyboard_event(0x12, 0x38, 0, mock_map_vsc),
+            Some((0xA4, 0x38, true))
+        );
+        assert_eq!(
+            map_raw_keyboard_event(0x12, 0x38, RAW_RI_KEY_E0, mock_map_vsc),
+            Some((0xA5, 0x38, true))
+        );
+        assert_eq!(
+            map_raw_keyboard_event(0x12, 0x38, RAW_RI_KEY_E0 | RAW_RI_KEY_BREAK, mock_map_vsc),
+            Some((0xA5, 0x38, false))
+        );
+
+        // Pause E1 sequence (make_code 0x1D with vkey 0x11 or 0x13) -> VK_PAUSE (0x13), never sticks Ctrl
+        assert_eq!(
+            map_raw_keyboard_event(0x11, 0x1D, RAW_RI_KEY_E1, mock_map_vsc),
+            Some((0x13, 0x1D, true))
+        );
+        assert_eq!(
+            map_raw_keyboard_event(0x13, 0x1D, RAW_RI_KEY_E1 | RAW_RI_KEY_BREAK, mock_map_vsc),
+            Some((0x13, 0x1D, false))
+        );
+
+        // 0xFF fake-shift / overrun sentinel & unassigned 0x00 ignored
+        assert_eq!(map_raw_keyboard_event(0xFF, 0x45, 0, mock_map_vsc), None);
+        assert_eq!(
+            map_raw_keyboard_event(0xFF, 0x2A, RAW_RI_KEY_BREAK, mock_map_vsc),
+            None
+        );
+        assert_eq!(map_raw_keyboard_event(0x00, 0x00, 0, mock_map_vsc), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_raw_input_abi_layouts_match_win32_spec() {
+        use std::mem::size_of;
+        assert_eq!(size_of::<win_raw_input::RawMouse>(), 24);
+        assert_eq!(size_of::<win_raw_input::RawKeyboard>(), 16);
+        if cfg!(target_pointer_width = "64") {
+            assert_eq!(size_of::<win_raw_input::RawInputHeader>(), 24);
+            assert_eq!(size_of::<win_raw_input::RawInputDevice>(), 16);
+            assert_eq!(size_of::<win_raw_input::RawInput>(), 64);
+        } else {
+            assert_eq!(size_of::<win_raw_input::RawInputHeader>(), 16);
+            assert_eq!(size_of::<win_raw_input::RawInputDevice>(), 12);
+            assert_eq!(size_of::<win_raw_input::RawInput>(), 56);
+        }
     }
 }

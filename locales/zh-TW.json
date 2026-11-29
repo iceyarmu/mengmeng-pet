@@ -180,7 +180,21 @@
     "treat_flavor_tuna": "鮪魚",
     "treat_flavor_chicken": "鮮雞肉",
     "treat_flavor_salmon": "鮭魚",
-    "treat_flavor_bonito": "海鹽鰹魚"
+    "treat_flavor_bonito": "海鹽鰹魚",
+    "nametag_short": "小魚貓牌",
+    "nametag_placeholder": "輸入貓咪名字…",
+    "nametag_clear_title": "清除貓牌名字",
+    "nametag_material_short": "魚牌質感",
+    "pet_hidden_banner": "小貓已隱藏",
+    "pet_paused_banner": "已暫停監聽並隱藏",
+    "show_pet_btn": "顯示小貓",
+    "resume_pet_btn": "恢復監聽",
+    "toggle_pet_visible": "顯示桌面小貓",
+    "toggle_pause_guard": "暫停監聽並隱藏（防反作弊）",
+    "display_short": "顯示螢幕",
+    "display_free": "自由擺放",
+    "display_primary": "主顯示器",
+    "display_nth": "顯示器 {n}"
   },
   "breeds": {
     "black": "經典小黑貓",

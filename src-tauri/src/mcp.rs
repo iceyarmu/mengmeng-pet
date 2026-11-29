@@ -711,8 +711,9 @@ pub fn run_hook_cli(args: &[String]) {
         }
     }
 
+    let reply = crate::companion_hooks::hook_cli_stdout_reply(source_hint.as_deref(), &raw_payload);
     let mut out = std::io::stdout().lock();
-    let _ = writeln!(out, "{{}}");
+    let _ = writeln!(out, "{reply}");
     let _ = out.flush();
 }
 
@@ -923,7 +924,9 @@ fn tool_definitions() -> Value {
                 "properties": {
                     "catBreed": { "type": "string" },
                     "renderMode": { "type": "string", "enum": ["2d", "3d"], "description": "Visual engine mode: '2d' or '3d'." },
-                    "collarColor": { "type": "string", "enum": ["none", "red", "blue", "pink", "green"], "description": "Optional 3D collar & gold bell color." },
+                    "collarColor": { "type": "string", "enum": ["none", "red", "blue", "pink", "green"], "description": "Optional collar color (works with both classic bell and fish name tag)." },
+                    "nameTagText": { "type": "string", "maxLength": 8, "description": "Custom cat name engraved on the active cat's little fish collar tag (bound per cat; empty string hides the fish tag for this cat)." },
+                    "nameTagMaterial": { "type": "string", "enum": ["silver", "gold", "rose", "cobalt", "obsidian", "cream", "crimson"], "description": "Craft finish for the active cat's little fish collar name tag (default: silver)." },
                     "headphoneMode": { "type": "string", "enum": ["auto", "on", "off"], "description": "Gaming headset mode." },
                     "scale": { "type": "number", "minimum": 0.2, "maximum": 1.5 },
                     "opacity": { "type": "number", "minimum": 0.2, "maximum": 1.0, "description": "Desktop pet overall opacity from 0.2 (20%) to 1.0 (100%, default)." },
@@ -1175,6 +1178,29 @@ fn execute_tool(
             }
             if let Some(cc) = args.get("collarColor").and_then(|v| v.as_str()) {
                 s.collar_color = crate::config::normalize_collar_color(cc);
+            }
+            let nt_opt = args.get("nameTagText").and_then(|v| v.as_str());
+            let nm_opt = args.get("nameTagMaterial").and_then(|v| v.as_str());
+            if (nt_opt.is_some() || nm_opt.is_some()) && s.cat_breed != "dafeiyu" {
+                let breed_id = s.cat_breed.clone();
+                let eff_locale = crate::i18n::effective_locale(&s.language);
+                let entry = s.cat_name_tags.entry(breed_id.clone()).or_insert_with(|| {
+                    crate::config::CatNameTagEntry {
+                        name: crate::config::default_cat_tag_name_for_locale(&breed_id, eff_locale)
+                            .to_string(),
+                        material: crate::config::default_name_tag_material(),
+                    }
+                });
+                if let Some(nt) = nt_opt {
+                    let clean = crate::config::normalize_name_tag_text(nt);
+                    if !clean.is_empty() && s.collar_color == "none" {
+                        s.collar_color = "red".to_string();
+                    }
+                    entry.name = clean;
+                }
+                if let Some(nm) = nm_opt {
+                    entry.material = crate::config::normalize_name_tag_material(nm);
+                }
             }
             if let Some(hm) = args.get("headphoneMode").and_then(|v| v.as_str()) {
                 s.headphone_mode = crate::config::normalize_headphone_mode(hm);

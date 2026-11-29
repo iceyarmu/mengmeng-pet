@@ -1,6 +1,8 @@
 #![recursion_limit = "256"]
 
+mod bubble_headroom;
 mod cats;
+mod companion_hooks;
 mod config;
 mod game_detect;
 mod gamepad;
@@ -287,6 +289,7 @@ fn resize_window_anchored_bottom_right(
     scale: f64,
 ) -> Option<(i32, i32)> {
     handover_stage::cancel(win.app_handle());
+    bubble_headroom::collapse_for_resize(win.app_handle());
     let (new_w, new_h) = window_dimensions(layout, scale);
     let active_peek_edge = win
         .state::<AppState>()
@@ -303,6 +306,8 @@ fn resize_window_anchored_bottom_right(
         .display_id
         .is_some()
     {
+        // `resize_pinned` dispatches onto the macOS main thread and emits
+        // `bubble_headroom::notify_resize_settled` right after `setFrame_display`.
         macos_window::resize_pinned(win, new_w, new_h);
         return None;
     }
@@ -317,7 +322,11 @@ fn resize_window_anchored_bottom_right(
             .clone();
         if let Some(id) = preferred.as_deref() {
             if active_peek_edge == "none" {
-                return windows_display::resize_pinned(win, id, new_w, new_h);
+                let res = windows_display::resize_pinned(win, id, new_w, new_h);
+                if res.is_none() {
+                    bubble_headroom::notify_resize_settled(win.app_handle());
+                }
+                return res;
             }
         }
     }
@@ -329,7 +338,7 @@ fn resize_window_anchored_bottom_right(
         let _ = win.set_size(Size::Logical(LogicalSize::new(new_w, new_h)));
         let new_pw = (new_w * sf).round() as i32;
         let new_ph = (new_h * sf).round() as i32;
-        if let Some((ox, oy, ow, oh)) = old_rect {
+        let result = if let Some((ox, oy, ow, oh)) = old_rect {
             let (new_x, new_y) = compute_anchored_resize_pos(
                 &active_peek_edge,
                 ox,
@@ -350,16 +359,19 @@ fn resize_window_anchored_bottom_right(
                     WIN7_OFFSCREEN_PARK_POS,
                 ));
             }
-            return Some((new_x, new_y));
-        }
-        return None;
+            Some((new_x, new_y))
+        } else {
+            None
+        };
+        bubble_headroom::notify_resize_settled(win.app_handle());
+        return result;
     }
 
     let old_pos = win.outer_position().ok();
     let old_size = win.outer_size().ok();
     let _ = win.set_size(Size::Logical(LogicalSize::new(new_w, new_h)));
 
-    if let (Some(pos), Some(sz)) = (old_pos, old_size) {
+    let result = if let (Some(pos), Some(sz)) = (old_pos, old_size) {
         // Read actual post-resize physical outer_size when available so fractional DPI (125%/150%)
         // never introduces a 1px right-edge rounding seam during Edge-Peek.
         let actual_sz = win.outer_size().ok();
@@ -383,9 +395,12 @@ fn resize_window_anchored_bottom_right(
         if new_x != pos.x || new_y != pos.y {
             let _ = win.set_position(PhysicalPosition::new(new_x, new_y));
         }
-        return Some((new_x, new_y));
-    }
-    None
+        Some((new_x, new_y))
+    } else {
+        None
+    };
+    bubble_headroom::notify_resize_settled(win.app_handle());
+    result
 }
 
 #[cfg(any(target_os = "macos", test))]
@@ -501,6 +516,68 @@ pub fn is_pet_visible(app: &AppHandle) -> bool {
         .unwrap_or(true)
 }
 
+#[cfg(windows)]
+fn win_keep_open_menu_above_pet(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    if !state.menu_open.load(Ordering::Acquire) {
+        return;
+    }
+    let Some(menu_win) = app.get_webview_window("menu") else {
+        return;
+    };
+    if !menu_win.is_visible().unwrap_or(false) {
+        return;
+    }
+    // Showing/re-asserting the pet window can briefly activate `main` on Windows; refresh the
+    // focus-loss grace timestamp and restore menu topmost + focus so the open menu never self-dismisses.
+    *state.menu_opened_at.lock().unwrap() = Instant::now();
+    win_activate_menu_window(&menu_win);
+}
+
+#[cfg(target_os = "macos")]
+fn macos_keep_open_menu_above_pet(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    if !state.menu_open.load(Ordering::Acquire) {
+        return;
+    }
+    let Some(menu_win) = app.get_webview_window("menu") else {
+        return;
+    };
+    if !menu_win.is_visible().unwrap_or(false) {
+        return;
+    }
+    *state.menu_opened_at.lock().unwrap() = Instant::now();
+    macos_window::activate_menu_window(&menu_win);
+}
+
+#[cfg(target_os = "linux")]
+fn linux_keep_open_menu_above_pet(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    if !state.menu_open.load(Ordering::Acquire) {
+        return;
+    }
+    let Some(menu_win) = app.get_webview_window("menu") else {
+        return;
+    };
+    if !menu_win.is_visible().unwrap_or(false) {
+        return;
+    }
+    *state.menu_opened_at.lock().unwrap() = Instant::now();
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let state = handle.state::<AppState>();
+        if !state.menu_open.load(Ordering::Acquire) {
+            return;
+        }
+        if let Some(w) = handle.get_webview_window("menu") {
+            *state.menu_opened_at.lock().unwrap() = Instant::now();
+            let _ = w.set_always_on_top(true);
+            let _ = w.show();
+            let _ = w.set_focus();
+        }
+    });
+}
+
 pub fn set_pet_visible(app: &AppHandle, visible: bool) {
     #[cfg(windows)]
     let on_top = app
@@ -532,6 +609,7 @@ pub fn set_pet_visible(app: &AppHandle, visible: bool) {
             win7_layered::reassert_topmost();
         }
         let _ = app.emit("kuro-win7-visibility", visible);
+        let _ = app.emit("kuro-pet-visibility", visible);
         return;
     }
 
@@ -539,22 +617,32 @@ pub fn set_pet_visible(app: &AppHandle, visible: bool) {
         if visible {
             let _ = win.show();
             #[cfg(target_os = "macos")]
-            update_macos_window_visible_cache(true);
+            {
+                update_macos_window_visible_cache(true);
+                macos_keep_open_menu_above_pet(app);
+            }
             #[cfg(target_os = "linux")]
-            if let Some((x, y)) = saved_position {
-                let _ = win.set_position(PhysicalPosition::new(x, y));
+            {
+                if let Some((x, y)) = saved_position {
+                    let _ = win.set_position(PhysicalPosition::new(x, y));
+                }
+                linux_keep_open_menu_above_pet(app);
             }
             #[cfg(windows)]
-            if on_top {
-                win_gentle_reassert_topmost(&win);
+            {
+                if on_top {
+                    win_gentle_reassert_topmost(&win);
+                }
+                win_keep_open_menu_above_pet(app);
             }
         } else {
             #[cfg(target_os = "linux")]
-            if let Ok(position) = win.outer_position() {
+            if let Some((px, py, _, _)) = linux_window_client_rect(&win) {
+                let ins = bubble_headroom::insets_phys(app);
                 let state = app.state::<AppState>();
                 let mut settings = state.settings.lock().unwrap();
-                settings.x = Some(position.x);
-                settings.y = Some(position.y);
+                settings.x = Some(px + ins.left);
+                settings.y = Some(py + ins.top);
                 save_settings(&settings);
             }
             let _ = win.hide();
@@ -562,6 +650,7 @@ pub fn set_pet_visible(app: &AppHandle, visible: bool) {
             update_macos_window_visible_cache(false);
         }
     }
+    let _ = app.emit("kuro-pet-visibility", visible);
 }
 
 pub fn set_pet_always_on_top_with_yield(
@@ -575,9 +664,22 @@ pub fn set_pet_always_on_top_with_yield(
     }
     if let Some(win) = app.get_webview_window("main") {
         #[cfg(target_os = "macos")]
-        macos_window::configure_fullscreen(&win, on_top, yield_on_fullscreen);
+        {
+            macos_window::configure_fullscreen(&win, on_top, yield_on_fullscreen);
+            if on_top {
+                macos_keep_open_menu_above_pet(app);
+            }
+        }
         #[cfg(not(target_os = "macos"))]
         let _ = win.set_always_on_top(on_top);
+        #[cfg(windows)]
+        if on_top {
+            win_keep_open_menu_above_pet(app);
+        }
+        #[cfg(target_os = "linux")]
+        if on_top {
+            linux_keep_open_menu_above_pet(app);
+        }
     }
 }
 
@@ -780,6 +882,7 @@ pub fn run_hook_cli(args: &[String]) {
 pub struct AppState {
     pub settings: Arc<Mutex<AppSettings>>,
     pub menu_open: Arc<AtomicBool>,
+    pub menu_anchor_tray: Arc<AtomicBool>,
     tail_picker_bounds: Arc<Mutex<Option<TailPickerBounds>>>,
     /// Normalized window rects for the status stack (收起, bubbles, collapsed pill, tooltip).
     status_bubble_hits: Arc<Mutex<Vec<[f64; 4]>>>,
@@ -787,6 +890,7 @@ pub struct AppState {
     pub live_creating: Arc<AtomicBool>,
     pub menu_close_gen: Arc<AtomicU64>,
     pub menu_opened_at: Arc<Mutex<Instant>>,
+    pub menu_last_hidden_at: Arc<Mutex<Instant>>,
     pub dragging: Arc<AtomicBool>,
     pub mcp_enabled: Arc<AtomicBool>,
     pub update_banner_open: Arc<AtomicBool>,
@@ -838,10 +942,25 @@ fn schedule_side_menu_idle_destroy(app: AppHandle) {
         {
             return;
         }
-        if let Some(menu_win) = app.get_webview_window("menu") {
-            // Fully destroy the hidden 2nd WebView2 renderer process after idle grace period
-            // to reclaim ~35-55 MB RAM while keeping rapid reopen instant inside the window.
-            let _ = menu_win.destroy();
+        let handle = app.clone();
+        let (done_tx, done_rx) = std::sync::mpsc::sync_channel::<bool>(1);
+        let queued = app.run_on_main_thread(move || {
+            let state = handle.state::<AppState>();
+            let should_destroy = !state.menu_open.load(Ordering::Acquire)
+                && !state.menu_creating.load(Ordering::Acquire)
+                && state.menu_close_gen.load(Ordering::Acquire) == gen;
+            if should_destroy {
+                if let Some(menu_win) = handle.get_webview_window("menu") {
+                    // Fully destroy the hidden 2nd WebView2 renderer process on the main thread
+                    // after atomically re-verifying it was not reopened.
+                    let _ = menu_win.destroy();
+                    let _ = done_tx.send(true);
+                    return;
+                }
+            }
+            let _ = done_tx.send(false);
+        });
+        if queued.is_ok() && done_rx.recv().unwrap_or(false) {
             #[cfg(windows)]
             {
                 std::thread::sleep(Duration::from_millis(250));
@@ -852,9 +971,8 @@ fn schedule_side_menu_idle_destroy(app: AppHandle) {
 }
 
 #[tauri::command]
-fn get_resolved_locale(state: State<'_, AppState>) -> String {
-    let lang = state.settings.lock().unwrap().language.clone();
-    i18n::effective_locale(&lang).to_string()
+fn get_resolved_locale() -> String {
+    i18n::detect_system_locale().to_string()
 }
 
 #[cfg(windows)]
@@ -872,7 +990,6 @@ fn win_trim_process_tree_working_set(force: bool) {
 
     #[link(name = "kernel32")]
     extern "system" {
-        fn GetCurrentProcess() -> isize;
         fn SetProcessWorkingSetSize(
             h_process: isize,
             dw_minimum_working_set_size: usize,
@@ -886,10 +1003,10 @@ fn win_trim_process_tree_working_set(force: bool) {
     use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_SET_QUOTA};
 
     unsafe {
-        let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
-
-        // Also trim every WebView2 child process (browser / GPU / renderer / utility) assigned to
-        // our Job Object so Chromium sheds cold V8, Blink, and Skia working-set pages too.
+        // Keep KuroCat.exe's own working set hot in RAM so WH_MOUSE_LL / WH_KEYBOARD_LL hooks,
+        // input dispatch, and the hit-test thread never suffer hard page-fault stalls (#152).
+        // Only trim WebView2 child processes (browser / GPU / renderer / utility) assigned to
+        // our Job Object so Chromium sheds cold V8, Blink, and Skia working-set pages.
         let raw_job = WINDOWS_JOB_HANDLE.load(Ordering::Relaxed);
         if raw_job == 0 {
             return;
@@ -929,9 +1046,14 @@ fn win_trim_process_tree_working_set(force: bool) {
 }
 
 #[tauri::command]
-fn trim_idle_memory() {
+async fn trim_idle_memory() {
     #[cfg(windows)]
-    win_trim_process_tree_working_set(false);
+    {
+        let _ = tauri::async_runtime::spawn_blocking(|| {
+            win_trim_process_tree_working_set(false);
+        })
+        .await;
+    }
 }
 
 #[derive(Clone, Serialize)]
@@ -977,6 +1099,11 @@ fn get_cats() -> Vec<CatSkinConfig> {
 #[tauri::command]
 fn get_game_active() -> bool {
     game_detect::is_game_active()
+}
+
+#[tauri::command]
+fn get_gpu_eco_active() -> bool {
+    game_detect::is_heavy_gpu_app_active()
 }
 
 #[tauri::command]
@@ -1035,16 +1162,13 @@ fn get_agent_hooks_config(state: State<'_, AppState>) -> String {
         .map(|p| p.to_string_lossy().to_string())
         .unwrap_or_else(|_| "KuroCat.exe".to_string());
     let exe_json = serde_json::to_string(&exe).unwrap_or_else(|_| "\"KuroCat.exe\"".to_string());
-    let agy_cmd = format!("\"{}\" --hook --source Antigravity", exe);
     let claude_cmd = format!("\"{}\" --hook --source Claude", exe);
-    let cursor_cmd = format!("\"{}\" --hook --source Cursor", exe);
     let windsurf_cmd = format!("\"{}\" --hook --source Windsurf", exe);
     let wb_cmd = format!("\"{}\" --hook --source WorkBuddy", exe);
     let codex_cmd = format!("\"{}\" --hook --source Codex", exe);
     let dsh_cmd = format!("\"{}\" --hook --source DeepSeek", exe);
     let qwen_cmd = format!("\"{}\" --hook --source Qwen", exe);
     let gemini_cmd = format!("\"{}\" --hook --source Gemini", exe);
-    let copilot_cmd = format!("\"{}\" --hook --source Copilot", exe);
     let dsh_plugin_dir = mcp::ensure_dsh_bridge_plugin(port)
         .unwrap_or_else(|| config::app_data_dir().join("dsh-plugin"));
     let dsh_plugin_dir_slash = dsh_plugin_dir.to_string_lossy().replace('\\', "/");
@@ -1118,17 +1242,7 @@ fn get_agent_hooks_config(state: State<'_, AppState>) -> String {
                 "SessionEnd": [{ "hooks": [{ "type": "command", "command": claude_cmd, "timeout": 3 }] }]
             }
         },
-        "cursor_hooks_json": {
-            "target_file": "~/.cursor/hooks.json",
-            "version": 1,
-            "hooks": {
-                "beforeSubmitPrompt": [{ "command": cursor_cmd }],
-                "preToolUse": [{ "command": cursor_cmd, "matcher": ".*" }],
-                "postToolUse": [{ "command": cursor_cmd, "matcher": ".*" }],
-                "postToolUseFailure": [{ "command": cursor_cmd, "matcher": ".*" }],
-                "stop": [{ "command": cursor_cmd }]
-            }
-        },
+        "cursor_hooks_json": companion_hooks::cursor_config(&exe),
         "windsurf_hooks_json": {
             "target_file": "~/.codeium/windsurf/hooks.json",
             "hooks": {
@@ -1180,16 +1294,7 @@ fn get_agent_hooks_config(state: State<'_, AppState>) -> String {
                 "SessionEnd": [{ "hooks": [{ "type": "command", "command": qwen_cmd, "timeout": 3 }] }]
             }
         },
-        "antigravity_hooks_json": {
-            "target_file": "~/.gemini/config/hooks.json",
-            "kurocat-companion": {
-                "SessionStart": [{ "type": "command", "command": agy_cmd, "timeout": 3 }],
-                "PreInvocation": [{ "type": "command", "command": agy_cmd, "timeout": 3 }],
-                "PreToolUse": [{ "matcher": "*", "hooks": [{ "type": "command", "command": agy_cmd, "timeout": 3 }] }],
-                "PostToolUse": [{ "matcher": "*", "hooks": [{ "type": "command", "command": agy_cmd, "timeout": 3 }] }],
-                "Stop": [{ "type": "command", "command": agy_cmd, "timeout": 3 }]
-            }
-        },
+        "antigravity_hooks_json": companion_hooks::antigravity_config(&exe),
         "gemini_cli_hooks": {
             "target_file": "~/.gemini/settings.json",
             "hooks": {
@@ -1201,17 +1306,7 @@ fn get_agent_hooks_config(state: State<'_, AppState>) -> String {
                 "SessionEnd": [{ "matcher": ".*", "hooks": [{ "name": "kurocat", "type": "command", "command": gemini_cmd, "timeout": 3000 }] }]
             }
         },
-        "copilot_hooks_json": {
-            "target_file": "~/.copilot/hooks/kurocat.json (or project .github/hooks/kurocat.json)",
-            "version": 1,
-            "hooks": {
-                "UserPromptSubmit": [{ "type": "command", "command": copilot_cmd, "timeout": 3 }],
-                "PreToolUse": [{ "type": "command", "command": copilot_cmd, "timeout": 3 }],
-                "PostToolUse": [{ "type": "command", "command": copilot_cmd, "timeout": 3 }],
-                "ErrorOccurred": [{ "type": "command", "command": copilot_cmd, "timeout": 3 }],
-                "Stop": [{ "type": "command", "command": copilot_cmd, "timeout": 3 }]
-            }
-        },
+        "copilot_hooks_json": companion_hooks::copilot_config(&exe),
         "opencode_plugin": {
             "mode": "native_opencode_plugin (tracks tool.execute.before/after, session.status, session.idle, session.error, permission.asked — zero token cost)",
             "source_file": opencode_plugin_path,
@@ -1222,13 +1317,15 @@ fn get_agent_hooks_config(state: State<'_, AppState>) -> String {
     .unwrap_or_default();
 
     let resolved = crate::i18n::effective_locale(&lang);
-    if resolved == "zh-CN" || resolved == "zh-TW" {
+    let chinese = resolved == "zh-CN" || resolved == "zh-TW";
+    let upgrade = companion_hooks::upgrade_instructions(chinese);
+    if chinese {
         format!(
             "请帮我把桌面宠物 KuroCat 的**任务状态联动**接入你当前运行的客户端（请自动判断你是 DeepSeek Harness (`dsh`) / OpenCode / Cursor / Windsurf / Claude Code / Codex / Antigravity / Gemini CLI / VS Code Copilot / WorkBuddy / 千问 / 豆包工作版 / Trae 等，目标是干活时桌宠自动敲键盘，思考/待确认/出错/任务完成时实时气泡提醒）：\n\
             1. **情况 A — 无本地 hooks 配置文件的客户端（如豆包工作版、未开放 hooks 的桌面 Agent）**：\n\
                - **不要修改别的客户端配置，也不要在项目/桌面目录创建临时 `.ps1` 或 `.json` 脚本文件**；\n\
                - 请直接把下方 `doubao_work_setup.memory_rule` **保存为你的跨会话长期偏好/记忆**，统一通过 UTF-8 JSON 调用本地 `POST http://127.0.0.1:{}/hook` 同步 `working / waiting / error / done`。\n\
-            2. **情况 B — 支持原生插件或本地 hooks 的客户端（只改你自己的配置文件，合并写入、完整保留我原有项，绝不覆盖删除）**：\n\
+            2. **情况 B — 支持原生插件或本地 hooks 的客户端**：只合并当前客户端的配置，保留用户自定义项。{upgrade}\n\
                - **DeepSeek Harness (`dsh`)**：**不要只配 MCP 让模型手动汇报！**KuroCat 已自动生成零依赖原生 Cordis 插件 `dsh-kurocat`：若你是 DSH 官方桌面端，请提醒我直接在左侧「插件 → 添加插件」粘贴 `deepseek_harness_plugin.desktop_ui_tgz_path`（或执行 `install_desktop_command`）；若你是 WebUI/CLI，请执行 `install_web_command` / `install_cli_command` 并提醒重启 `dsh`（同时保留 `mcpServers.kurocat`），零 Token 实时同步思考、每步工具、Todo 进度、审批与完成！\n\
                - **OpenCode**：**不要只配 MCP！**请把 `opencode_plugin.source_file` 复制到 `~/.config/opencode/plugins/kurocat.js` 并提醒重启 OpenCode（零 Token 实时监听工具、会话与权限）\n\
                - **Cursor**：在 `~/.cursor/hooks.json` 合并写入 `cursor_hooks_json` 的 `version` 与 `hooks`（扁平结构，不要套用 Claude Code 嵌套结构），并保留 `mcpServers.kurocat`\n\
@@ -1250,7 +1347,7 @@ fn get_agent_hooks_config(state: State<'_, AppState>) -> String {
             1. **Case A — Clients without local hooks config files (e.g. Doubao Work)**:\n\
                - **Do NOT touch other clients' config files and do NOT create temporary `.ps1`/`.json` scripts in my workspace**;\n\
                - Save `doubao_work_setup.memory_rule` into your **long-term memory / preferences** so future chats automatically POST UTF-8 JSON to `http://127.0.0.1:{}/hook` (`working` / `waiting` / `error` / `done`). When several tasks run at once, include a distinct `taskId` so each gets its own stacked bubble.\n\
-            2. **Case B — Clients with native plugins or local hooks config (ONLY edit your own client's config, MERGE cleanly without overwriting existing entries)**:\n\
+            2. **Case B — Clients with native plugins or local hooks config**: merge only the current client's configuration and preserve user-defined entries. {upgrade}\n\
                - **DeepSeek Harness (`dsh`)**: **Do NOT rely on manual MCP status calls.** KuroCat auto-generated the zero-dependency native Cordis plugin `dsh-kurocat`: for DSH Desktop App, paste `deepseek_harness_plugin.desktop_ui_tgz_path` into **Plugins -> Add Plugin** (or run `install_desktop_command`); for WebUI/CLI, run `install_web_command` / `install_cli_command` and restart `dsh` once for full zero-token real-time session/event sync!\n\
                - **OpenCode**: **Do NOT rely on manual MCP calls.** Copy `opencode_plugin.source_file` to `~/.config/opencode/plugins/kurocat.js` and restart OpenCode for zero-token real-time tool/session/permission sync.\n\
                - **Cursor**: merge `cursor_hooks_json` (`version: 1` + flat `hooks`) into `~/.cursor/hooks.json` (do NOT use nested Claude Code syntax)\n\
@@ -1269,150 +1366,174 @@ fn get_agent_hooks_config(state: State<'_, AppState>) -> String {
     }
 }
 
+/// Must be `async fn` + `spawn_blocking` so window resizes/topmost updates/IPC emits never
+/// re-enter Windows WebView2 COM STA synchronously inside `WebMessageReceived` (which deadlocks
+/// the Win32 message loop and ghosts `KuroCat Menu (未响应)`).
 #[tauri::command]
-fn update_settings(app: AppHandle, state: State<'_, AppState>, mut patch: AppSettings) -> AppSettings {
-    if *state.settings.lock().unwrap() != patch {
-        handover_stage::cancel(&app);
-    }
-    patch.scale = patch.scale.clamp(0.20, 1.50);
-    patch.opacity = config::normalize_opacity(patch.opacity);
-    patch.sound_volume = config::normalize_sound_volume(patch.sound_volume);
-    let clean_breed = sanitize_cat_id(&patch.cat_breed);
-    patch.cat_breed = if cat_exists(&clean_breed) {
-        clean_breed
-    } else {
-        "black".to_string()
-    };
-    if patch.mcp_port == 0 {
-        patch.mcp_port = 27420;
-    }
-    if patch.obs_port == 0 {
-        patch.obs_port = 27421;
-    }
-    if !patch.obs_enabled {
-        patch.obs_hide_pet = false;
-    }
-    if !patch.live_capture_enabled {
-        patch.live_hide_pet = false;
-    }
-    patch.live_chroma_color = config::normalize_live_chroma_color(&patch.live_chroma_color);
-    patch.keyboard_layout = normalize_keyboard_layout(&patch.keyboard_layout);
-    patch.keyboard_orientation = normalize_keyboard_orientation(&patch.keyboard_orientation);
-    patch.tail_key_mode = normalize_tail_key_mode(&patch.tail_key_mode);
-    patch.tail_key_ids = normalize_tail_key_ids(&patch.tail_key_ids);
-    patch.render_mode = config::normalize_render_mode(&patch.render_mode);
-    patch.collar_color = config::normalize_collar_color(&patch.collar_color);
-    patch.headphone_mode = config::normalize_headphone_mode(&patch.headphone_mode);
-    patch.tablet_mode = config::normalize_tablet_mode(&patch.tablet_mode);
-    patch.gamepad_mode = config::normalize_gamepad_mode(&patch.gamepad_mode);
-    patch.eye_gaze_mode = config::normalize_eye_gaze_mode(&patch.eye_gaze_mode);
-    patch.fps_cap = config::normalize_fps_cap(patch.fps_cap);
-    patch.language = config::normalize_language(&patch.language);
-    patch.pause_hotkey = config::normalize_pause_hotkey(&patch.pause_hotkey);
-    patch.treat_flavor = config::normalize_treat_flavor(&patch.treat_flavor);
+async fn update_settings(app: AppHandle, mut patch: AppSettings) -> Result<AppSettings, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        if *state.settings.lock().unwrap() != patch {
+            handover_stage::cancel(&app);
+        }
+        patch.scale = patch.scale.clamp(0.20, 1.50);
+        patch.opacity = config::normalize_opacity(patch.opacity);
+        patch.sound_volume = config::normalize_sound_volume(patch.sound_volume);
+        let clean_breed = sanitize_cat_id(&patch.cat_breed);
+        patch.cat_breed = if cat_exists(&clean_breed) {
+            clean_breed
+        } else {
+            "black".to_string()
+        };
+        if patch.mcp_port == 0 {
+            patch.mcp_port = 27420;
+        }
+        if patch.obs_port == 0 {
+            patch.obs_port = 27421;
+        }
+        if !patch.obs_enabled {
+            patch.obs_hide_pet = false;
+        }
+        if !patch.live_capture_enabled {
+            patch.live_hide_pet = false;
+        }
+        patch.live_chroma_color = config::normalize_live_chroma_color(&patch.live_chroma_color);
+        patch.keyboard_layout = normalize_keyboard_layout(&patch.keyboard_layout);
+        patch.keyboard_orientation = normalize_keyboard_orientation(&patch.keyboard_orientation);
+        patch.tail_key_mode = normalize_tail_key_mode(&patch.tail_key_mode);
+        patch.tail_key_ids = normalize_tail_key_ids(&patch.tail_key_ids);
+        patch.render_mode = config::normalize_render_mode(&patch.render_mode);
+        patch.collar_color = config::normalize_collar_color(&patch.collar_color);
+        patch.cat_name_tags = config::normalize_cat_name_tags(patch.cat_name_tags);
+        patch.headphone_mode = config::normalize_headphone_mode(&patch.headphone_mode);
+        patch.tablet_mode = config::normalize_tablet_mode(&patch.tablet_mode);
+        patch.gamepad_mode = config::normalize_gamepad_mode(&patch.gamepad_mode);
+        patch.eye_gaze_mode = config::normalize_eye_gaze_mode(&patch.eye_gaze_mode);
+        patch.fps_cap = config::normalize_fps_cap(patch.fps_cap);
+        patch.language = config::normalize_language(&patch.language);
+        patch.pause_hotkey = config::normalize_pause_hotkey(&patch.pause_hotkey);
+        patch.treat_flavor = config::normalize_treat_flavor(&patch.treat_flavor);
 
-    let (
-        prev_autostart,
-        prev_autostart_admin,
-        prev_scale,
-        prev_layout,
-        prev_hide_pet,
-        prev_live_enabled,
-        prev_language,
-        prev_pause_hotkey,
-    ) = {
-        let s = state.settings.lock().unwrap();
-        (
-            s.autostart,
-            s.autostart_admin,
-            s.scale,
-            s.keyboard_layout.clone(),
-            should_hide_desktop_pet(&s),
-            s.live_capture_enabled,
-            s.language.clone(),
-            s.pause_hotkey.clone(),
-        )
-    };
-    patch.autostart_admin = cfg!(windows) && patch.autostart && patch.autostart_admin;
-    // Elevated autostart transitions are owned by the async `set_autostart_mode` command so UAC never blocks
-    // unrelated setting writes; only apply non-elevated legacy `autostart` toggles inline here.
-    if patch.autostart_admin != prev_autostart_admin || prev_autostart_admin {
-        patch.autostart = prev_autostart;
-        patch.autostart_admin = prev_autostart_admin;
-    } else if patch.autostart != prev_autostart {
-        if set_windows_autostart(patch.autostart).is_err() {
+        let (
+            prev_autostart,
+            prev_autostart_admin,
+            prev_scale,
+            prev_layout,
+            prev_hide_pet,
+            prev_live_enabled,
+            prev_language,
+            prev_pause_hotkey,
+            prev_always_on_top,
+            prev_yield_on_fullscreen,
+        ) = {
+            let s = state.settings.lock().unwrap();
+            (
+                s.autostart,
+                s.autostart_admin,
+                s.scale,
+                s.keyboard_layout.clone(),
+                should_hide_desktop_pet(&s),
+                s.live_capture_enabled,
+                s.language.clone(),
+                s.pause_hotkey.clone(),
+                s.always_on_top,
+                s.yield_on_fullscreen,
+            )
+        };
+        patch.autostart_admin = cfg!(windows) && patch.autostart && patch.autostart_admin;
+        // Elevated autostart transitions are owned by the async `set_autostart_mode` command so UAC never blocks
+        // unrelated setting writes; only apply non-elevated legacy `autostart` toggles inline here.
+        if patch.autostart_admin != prev_autostart_admin || prev_autostart_admin {
             patch.autostart = prev_autostart;
-        }
-    }
-
-    state.mcp_enabled.store(patch.mcp_enabled, Ordering::Relaxed);
-    input_hook::set_expression_hotkeys_enabled(patch.expression_hotkeys);
-    if patch.pause_hotkey != prev_pause_hotkey {
-        input_hook::set_pause_hotkey(&patch.pause_hotkey);
-    }
-    obs::sync_obs_server(&app, patch.obs_enabled, patch.obs_port);
-
-    let next_hide_pet = should_hide_desktop_pet(&patch);
-    if next_hide_pet != prev_hide_pet && !state.paused_guard.load(Ordering::Relaxed) {
-        set_pet_visible(&app, !next_hide_pet);
-    }
-
-    let size_changed = (patch.scale - prev_scale).abs() > 0.005 || patch.keyboard_layout != prev_layout;
-    #[cfg(windows)]
-    if win_needs_win7_ulw() {
-        win7_layered::set_opacity(patch.opacity);
-    }
-    set_pet_always_on_top_with_yield(&app, patch.always_on_top, patch.yield_on_fullscreen);
-    if let Some(win) = app.get_webview_window("main") {
-        if size_changed {
-            if let Some((nx, ny)) =
-                resize_window_anchored_bottom_right(&win, &patch.keyboard_layout, patch.scale)
-            {
-                patch.x = Some(nx);
-                patch.y = Some(ny);
+            patch.autostart_admin = prev_autostart_admin;
+        } else if patch.autostart != prev_autostart {
+            if set_windows_autostart(patch.autostart).is_err() {
+                patch.autostart = prev_autostart;
             }
         }
-    }
 
-    {
-        let mut s = state.settings.lock().unwrap();
-        #[cfg(target_os = "macos")]
-        {
-            // Display placement is changed by the native menu and window drag, not by web settings.
-            patch.display_id = s.display_id.clone();
-            if patch.display_id.is_some() || !size_changed {
-                patch.x = s.x;
-                patch.y = s.y;
-            }
+        state.mcp_enabled.store(patch.mcp_enabled, Ordering::Relaxed);
+        input_hook::set_expression_hotkeys_enabled(patch.expression_hotkeys);
+        if patch.pause_hotkey != prev_pause_hotkey {
+            input_hook::set_pause_hotkey(&patch.pause_hotkey);
         }
+        obs::sync_obs_server(&app, patch.obs_enabled, patch.obs_port);
+
+        let next_hide_pet = should_hide_desktop_pet(&patch);
+        if next_hide_pet != prev_hide_pet && !state.paused_guard.load(Ordering::Relaxed) {
+            set_pet_visible(&app, !next_hide_pet);
+        }
+
+        let size_changed =
+            (patch.scale - prev_scale).abs() > 0.005 || patch.keyboard_layout != prev_layout;
         #[cfg(windows)]
+        if win_needs_win7_ulw() {
+            win7_layered::set_opacity(patch.opacity);
+        }
+        if patch.always_on_top != prev_always_on_top
+            || patch.yield_on_fullscreen != prev_yield_on_fullscreen
         {
-            patch.windows_display_id = s.windows_display_id.clone();
-            if !size_changed {
-                patch.x = s.x;
-                patch.y = s.y;
+            set_pet_always_on_top_with_yield(&app, patch.always_on_top, patch.yield_on_fullscreen);
+        }
+        if let Some(win) = app.get_webview_window("main") {
+            if size_changed {
+                if let Some((nx, ny)) =
+                    resize_window_anchored_bottom_right(&win, &patch.keyboard_layout, patch.scale)
+                {
+                    patch.x = Some(nx);
+                    patch.y = Some(ny);
+                }
             }
         }
-        *s = patch.clone();
-        save_settings(&s);
-    }
-    let live_needs_sync = patch.live_capture_enabled != prev_live_enabled
-        || (patch.live_capture_enabled && patch.keyboard_layout != prev_layout)
-        || (patch.live_capture_enabled && app.get_webview_window("live").is_none());
-    if live_needs_sync {
-        sync_live_capture_window(&app, patch.live_capture_enabled, &patch.keyboard_layout);
-    }
-    tray::sync_checkmarks(&patch);
-    let _ = app.emit("kuro-settings", patch.clone());
-    if patch.language != prev_language {
-        tray::refresh_tray_language(&app);
-    } else if patch.pause_hotkey != prev_pause_hotkey {
-        tray::refresh_tray_menu(&app);
-    }
-    if size_changed {
-        reposition_context_menu_if_open(&app);
-    }
-    patch
+
+        let to_save = {
+            let mut s = state.settings.lock().unwrap();
+            #[cfg(target_os = "macos")]
+            {
+                // Display placement is changed by the native menu and window drag, not by web settings.
+                patch.display_id = s.display_id.clone();
+                if patch.display_id.is_some() || !size_changed {
+                    patch.x = s.x;
+                    patch.y = s.y;
+                }
+            }
+            #[cfg(windows)]
+            {
+                patch.windows_display_id = s.windows_display_id.clone();
+                if !size_changed {
+                    patch.x = s.x;
+                    patch.y = s.y;
+                }
+            }
+            *s = patch.clone();
+            s.clone()
+        };
+        save_settings(&to_save);
+
+        let live_needs_sync = patch.live_capture_enabled != prev_live_enabled
+            || (patch.live_capture_enabled && patch.keyboard_layout != prev_layout)
+            || (patch.live_capture_enabled && app.get_webview_window("live").is_none());
+        if live_needs_sync {
+            sync_live_capture_window(&app, patch.live_capture_enabled, &patch.keyboard_layout);
+        }
+        let _ = app.emit("kuro-settings", patch.clone());
+        if patch.language != prev_language {
+            tray::refresh_tray_language(&app);
+        } else if patch.pause_hotkey != prev_pause_hotkey {
+            tray::refresh_tray_menu(&app);
+        } else {
+            let patch_for_tray = patch.clone();
+            let _ = app.run_on_main_thread(move || {
+                tray::sync_checkmarks(&patch_for_tray);
+            });
+        }
+        if size_changed {
+            reposition_context_menu_if_open(&app);
+        }
+        patch
+    })
+    .await
+    .map_err(|e| e.to_string())
 }
 
 pub(crate) fn apply_autostart_and_sync(
@@ -1463,7 +1584,7 @@ async fn set_autostart_mode(
     .map_err(|e| e.to_string())?
 }
 
-const SIDE_MENU_LOGICAL_W: f64 = 298.0;
+pub(crate) const SIDE_MENU_LOGICAL_W: f64 = 298.0;
 
 /// Computes a non-overlapping physical position `(mx, my)` for the floating menu popover
 /// beside the cat window: prefers LEFT (since the cat defaults to bottom-right), then RIGHT,
@@ -1546,6 +1667,7 @@ fn current_pet_rect_and_monitor(app: &AppHandle) -> Option<((i32, i32, i32, i32)
     };
 
     let (px, py, pw, ph) = pet_rect?;
+    let (px, py, pw, ph) = bubble_headroom::strip_headroom_rect(app, px, py, pw, ph);
     let pet_rect = (
         px,
         py,
@@ -1570,7 +1692,7 @@ fn current_pet_rect_and_monitor(app: &AppHandle) -> Option<((i32, i32, i32, i32)
     Some((pet_rect, work_area, sf))
 }
 
-fn side_menu_geometry(app: &AppHandle) -> Option<(i32, i32, f64, f64)> {
+fn side_menu_geometry(app: &AppHandle) -> Option<(i32, i32, f64, f64, u32, u32)> {
     let (pet_rect, work_area, sf) = current_pet_rect_and_monitor(app)?;
     let mon_logical_h = work_area.3 as f64 / sf.max(0.5);
     let menu_logical_h = (mon_logical_h - 24.0).clamp(360.0, 608.0);
@@ -1579,17 +1701,179 @@ fn side_menu_geometry(app: &AppHandle) -> Option<(i32, i32, f64, f64)> {
     let gap = (10.0 * sf).round() as i32;
     let pad = (10.0 * sf).round() as i32;
     let (mx, my) = compute_side_menu_pos(pet_rect, work_area, (mw, mh), gap, pad);
-    Some((mx, my, SIDE_MENU_LOGICAL_W, menu_logical_h))
+    Some((
+        mx,
+        my,
+        SIDE_MENU_LOGICAL_W,
+        menu_logical_h,
+        mw.max(1) as u32,
+        mh.max(1) as u32,
+    ))
+}
+
+/// Computes the AppKit Y-up logical-point frame `(ox, oy, mw, mh)` for the floating menu
+/// popover anchored under a macOS menu bar status item click `(ax, ay)`.
+/// Handles notched MacBook menu bars (~37pt), fullscreen auto-hiding menu bars where
+/// `visibleFrame == screen_frame`, multi-monitor negative-X screens, and bottom/left/right Docks.
+#[cfg(any(target_os = "macos", test))]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn compute_macos_tray_menu_frame_appkit(
+    anchor_pt: (f64, f64),
+    screen_frame: (f64, f64, f64, f64),
+    visible_frame: (f64, f64, f64, f64),
+    logical_w: f64,
+    max_logical_h: f64,
+    pad: f64,
+) -> (f64, f64, f64, f64) {
+    let (_fx, fy, _fw, fh) = screen_frame;
+    let (vx, vy, vw, vh) = visible_frame;
+
+    let menu_bar_floor = (vy + vh).min(fy + fh - 28.0).min(anchor_pt.1);
+    let avail_h = (menu_bar_floor - 6.0 - (vy + pad)).max(320.0);
+    let mh = avail_h
+        .clamp(360.0, max_logical_h)
+        .min((menu_bar_floor - vy - pad).max(240.0));
+    let mw = logical_w;
+    let min_x = vx + pad;
+    let max_x = (vx + vw - mw - pad).max(min_x);
+    let ox = (anchor_pt.0 - mw * 0.5).clamp(min_x, max_x);
+    let oy = (menu_bar_floor - 6.0 - mh).clamp(vy + pad, (menu_bar_floor - mh).max(vy + pad));
+    (ox, oy, mw, mh)
+}
+
+/// Computes a physical `(mx, my)` position for the floating menu popover anchored directly
+/// to a system tray icon click `(ax, ay)` on any taskbar edge (bottom, top, left, right)
+/// as well as the Windows 11 hidden-icons overflow drawer, always clamped inside `work_area`.
+#[cfg(any(not(target_os = "macos"), test))]
+fn compute_tray_menu_pos(
+    anchor: (i32, i32),
+    full_mon: (i32, i32, i32, i32),
+    work_area: (i32, i32, i32, i32),
+    menu_size: (i32, i32),
+    pad: i32,
+) -> (i32, i32) {
+    let (ax, ay) = anchor;
+    let (mx0, my0, mw0, _mh0) = full_mon;
+    let (wx, wy, ww, wh) = work_area;
+    let (mw, mh) = menu_size;
+
+    let min_x = wx + pad;
+    let max_x = (wx + ww - mw - pad).max(min_x);
+    let min_y = wy + pad;
+    let max_y = (wy + wh - mh - pad).max(min_y);
+
+    // Left vertical taskbar
+    if wx > mx0 && ax < wx {
+        let my = (ay - mh / 2).clamp(min_y, max_y);
+        return (min_x, my);
+    }
+    // Right vertical taskbar
+    if wx + ww < mx0 + mw0 && ax >= wx + ww {
+        let my = (ay - mh / 2).clamp(min_y, max_y);
+        return (max_x, my);
+    }
+    // Top taskbar / macOS menu bar
+    if (wy > my0 && ay < wy) || ay < wy + wh / 3 {
+        let mx = (ax - mw / 2).clamp(min_x, max_x);
+        return (mx, min_y);
+    }
+    // Bottom taskbar (default on Windows, including Win11 overflow flyout in bottom half)
+    let mx = (ax - mw / 2).clamp(min_x, max_x);
+    (mx, max_y)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn tray_menu_geometry(
+    app: &AppHandle,
+    anchor: (i32, i32),
+) -> Option<(i32, i32, f64, f64, u32, u32)> {
+    let main_win = app.get_webview_window("main")?;
+    let monitors = main_win.available_monitors().unwrap_or_default();
+    let (ax, ay) = anchor;
+
+    let matched = monitors
+        .iter()
+        .find(|m| {
+            let p = m.position();
+            let s = m.size();
+            ax >= p.x
+                && ax < p.x + s.width as i32
+                && ay >= p.y
+                && ay < p.y + s.height as i32
+        })
+        .cloned()
+        .or_else(|| {
+            monitors
+                .into_iter()
+                .min_by_key(|m| {
+                    let p = m.position();
+                    let s = m.size();
+                    let cx = p.x + (s.width as i32) / 2;
+                    let cy = p.y + (s.height as i32) / 2;
+                    let dx = i64::from(ax - cx);
+                    let dy = i64::from(ay - cy);
+                    dx * dx + dy * dy
+                })
+        })
+        .or_else(|| main_win.primary_monitor().ok().flatten());
+
+    let (sf, full_mon, work_area) = if let Some(mon) = matched {
+        let sf = mon.scale_factor().max(0.5);
+        let mp = mon.position();
+        let ms = mon.size();
+        let full = (mp.x, mp.y, ms.width as i32, ms.height as i32);
+        let wa = mon.work_area();
+        let work = if wa.size.width > 0 && wa.size.height > 0 {
+            (
+                wa.position.x,
+                wa.position.y,
+                wa.size.width as i32,
+                wa.size.height as i32,
+            )
+        } else {
+            let taskbar_margin = (48.0 * sf).round() as i32;
+            (
+                mp.x,
+                mp.y,
+                ms.width as i32,
+                (ms.height as i32 - taskbar_margin).max(320),
+            )
+        };
+        (sf, full, work)
+    } else {
+        let sf = main_win.scale_factor().unwrap_or(1.0).max(0.5);
+        let full = (0, 0, (1920.0 * sf).round() as i32, (1080.0 * sf).round() as i32);
+        let work = (0, 0, (1920.0 * sf).round() as i32, (1032.0 * sf).round() as i32);
+        (sf, full, work)
+    };
+
+    let mon_logical_h = work_area.3 as f64 / sf;
+    let menu_logical_h = (mon_logical_h - 24.0).clamp(360.0, 608.0);
+    let mw = (SIDE_MENU_LOGICAL_W * sf).round() as i32;
+    let mh = (menu_logical_h * sf).round() as i32;
+    let pad = (10.0 * sf).round() as i32;
+    let (mx, my) = compute_tray_menu_pos(anchor, full_mon, work_area, (mw, mh), pad);
+    Some((
+        mx,
+        my,
+        SIDE_MENU_LOGICAL_W,
+        menu_logical_h,
+        mw.max(1) as u32,
+        mh.max(1) as u32,
+    ))
 }
 
 fn reposition_context_menu_if_open(app: &AppHandle) {
+    if app.state::<AppState>().menu_anchor_tray.load(Ordering::Acquire) {
+        return;
+    }
     let Some(menu_win) = app.get_webview_window("menu") else {
         return;
     };
     if !menu_win.is_visible().unwrap_or(false) {
         return;
     }
-    if let Some((mx, my, lw, lh)) = side_menu_geometry(app) {
+    if let Some((mx, my, lw, lh, _pw, _ph)) = side_menu_geometry(app) {
         let _ = menu_win.set_size(Size::Logical(LogicalSize::new(lw, lh)));
         let _ = menu_win.set_position(PhysicalPosition::new(mx, my));
     }
@@ -1609,20 +1893,128 @@ fn win_is_menu_still_focused(menu_win: &tauri::WebviewWindow) -> bool {
     if fg.is_null() {
         return false;
     }
-    fg == menu_hwnd || unsafe { IsChild(menu_hwnd, fg) != 0 }
+    fg == menu_hwnd
+        || unsafe { IsChild(menu_hwnd, fg) != 0 }
+        || is_ime_overlay_class(&win_window_class_name(fg))
+}
+
+#[cfg(windows)]
+fn win_activate_menu_window(menu_win: &tauri::WebviewWindow) {
+    use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        BringWindowToTop, GetForegroundWindow, GetWindowThreadProcessId, SetForegroundWindow,
+        SetWindowPos, HWND_TOPMOST, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW,
+    };
+    let Ok(raw_hwnd) = menu_win.hwnd() else {
+        return;
+    };
+    let hwnd = raw_hwnd.0 as windows_sys::Win32::Foundation::HWND;
+    if hwnd.is_null() {
+        return;
+    }
+    unsafe {
+        let _ = SetWindowPos(
+            hwnd,
+            HWND_TOPMOST,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
+        );
+        let _ = BringWindowToTop(hwnd);
+        if SetForegroundWindow(hwnd) == 0 {
+            let fg = GetForegroundWindow();
+            if !fg.is_null() && fg != hwnd {
+                let cur_tid = GetCurrentThreadId();
+                let fg_tid = GetWindowThreadProcessId(fg, std::ptr::null_mut());
+                if fg_tid != 0 && fg_tid != cur_tid {
+                    let attached = AttachThreadInput(cur_tid, fg_tid, 1) != 0;
+                    let _ = BringWindowToTop(hwnd);
+                    let _ = SetForegroundWindow(hwnd);
+                    if attached {
+                        let _ = AttachThreadInput(cur_tid, fg_tid, 0);
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// IMPORTANT: Must be `async fn` so Tauri executes it off the Windows UI main thread!
 /// Calling `WebviewWindowBuilder::build()` inside a synchronous `#[tauri::command]`
 /// deadlocks the Windows WebView2 / tao event loop (freezing right-click, left-drag, and tray exit).
 pub(crate) async fn open_context_menu_from_tray(app: AppHandle) -> Result<(), String> {
-    open_context_menu(app).await
+    let paused = app.state::<AppState>().paused_guard.load(Ordering::SeqCst);
+    let anchor = if is_pet_visible(&app) && !paused {
+        None
+    } else {
+        #[cfg(target_os = "linux")]
+        {
+            input_hook::linux_hook::cursor_pos()
+        }
+        #[cfg(windows)]
+        {
+            let mut pt = windows_sys::Win32::Foundation::POINT { x: 0, y: 0 };
+            if unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut pt) } != 0 {
+                Some((pt.x, pt.y))
+            } else {
+                None
+            }
+        }
+        #[cfg(all(not(target_os = "linux"), not(windows)))]
+        {
+            None
+        }
+    };
+    open_context_menu_with_anchor(app, anchor).await
+}
+
+/// Toggles the floating `menu.html` panel anchored directly at the taskbar/tray icon click
+/// coordinates `(ax, ay)`. Includes an anti-flicker guard so right-clicking the tray icon while
+/// the tray-anchored menu is open cleanly closes it instead of blur-closing on MouseDown and
+/// immediately reopening on MouseUp.
+pub(crate) async fn toggle_context_menu_from_tray(
+    app: AppHandle,
+    anchor: Option<(i32, i32)>,
+) -> Result<(), String> {
+    {
+        let state = app.state::<AppState>();
+        if state.menu_open.load(Ordering::Acquire) {
+            close_context_menu_inner(&app);
+            return Ok(());
+        }
+        if state.menu_anchor_tray.load(Ordering::Acquire)
+            && state.menu_last_hidden_at.lock().unwrap().elapsed() < Duration::from_millis(320)
+        {
+            return Ok(());
+        }
+    }
+    open_context_menu_with_anchor(app, anchor).await
 }
 
 #[tauri::command]
 async fn open_context_menu(app: AppHandle) -> Result<(), String> {
-    let Some((mx, my, lw, lh)) = side_menu_geometry(&app) else {
-        return Err("side_menu_geometry returned None".into());
+    open_context_menu_with_anchor(app, None).await
+}
+
+async fn open_context_menu_with_anchor(
+    app: AppHandle,
+    tray_anchor: Option<(i32, i32)>,
+) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    let geom = match tray_anchor {
+        Some(_) => Some((0, 0, SIDE_MENU_LOGICAL_W, 608.0, 0u32, 0u32)),
+        None => side_menu_geometry(&app),
+    };
+    #[cfg(not(target_os = "macos"))]
+    let geom = match tray_anchor {
+        Some(anchor) => tray_menu_geometry(&app, anchor).or_else(|| side_menu_geometry(&app)),
+        None => side_menu_geometry(&app),
+    };
+    #[cfg_attr(target_os = "macos", allow(unused_variables))]
+    let Some((mx, my, lw, lh, phys_w, phys_h)) = geom else {
+        return Err("menu_geometry returned None".into());
     };
 
     struct ResetFlag(Arc<AtomicBool>);
@@ -1695,27 +2087,48 @@ async fn open_context_menu(app: AppHandle) -> Result<(), String> {
                     let state = app_ev.state::<AppState>();
                     let elapsed = state.menu_opened_at.lock().unwrap().elapsed();
                     if elapsed >= Duration::from_millis(360) {
-                        if let Some(w) = app_ev.get_webview_window("menu") {
-                            #[cfg(windows)]
-                            if win_is_menu_still_focused(&w) {
+                        // Defer hiding to the next message-loop turn so we never call `w.hide()`
+                        // re-entrantly inside Win32 `WM_KILLFOCUS` / `WM_ACTIVATE` / IME transitions.
+                        let handle = app_ev.clone();
+                        let _ = app_ev.run_on_main_thread(move || {
+                            let state = handle.state::<AppState>();
+                            if !state.menu_open.load(Ordering::Acquire) {
                                 return;
                             }
-                            let _ = w.hide();
-                        }
-                        state.menu_open.store(false, Ordering::Relaxed);
-                        schedule_side_menu_idle_destroy(app_ev.clone());
+                            if state.menu_opened_at.lock().unwrap().elapsed()
+                                < Duration::from_millis(360)
+                            {
+                                return;
+                            }
+                            if let Some(w) = handle.get_webview_window("menu") {
+                                #[cfg(windows)]
+                                if win_is_menu_still_focused(&w) {
+                                    return;
+                                }
+                                #[cfg(target_os = "macos")]
+                                if macos_window::is_menu_still_focused(&w) {
+                                    return;
+                                }
+                                let _ = w.hide();
+                            }
+                            *state.menu_last_hidden_at.lock().unwrap() = Instant::now();
+                            state.menu_open.store(false, Ordering::Relaxed);
+                            schedule_side_menu_idle_destroy(handle.clone());
+                        });
                     }
                 }
                 tauri::WindowEvent::CloseRequested { api, .. } => {
                     api.prevent_close();
-                    if let Some(w) = app_ev.get_webview_window("menu") {
-                        let _ = w.hide();
-                    }
-                    app_ev
-                        .state::<AppState>()
-                        .menu_open
-                        .store(false, Ordering::Relaxed);
-                    schedule_side_menu_idle_destroy(app_ev.clone());
+                    let handle = app_ev.clone();
+                    let _ = app_ev.run_on_main_thread(move || {
+                        if let Some(w) = handle.get_webview_window("menu") {
+                            let _ = w.hide();
+                        }
+                        let state = handle.state::<AppState>();
+                        *state.menu_last_hidden_at.lock().unwrap() = Instant::now();
+                        state.menu_open.store(false, Ordering::Relaxed);
+                        schedule_side_menu_idle_destroy(handle.clone());
+                    });
                 }
                 _ => {}
             });
@@ -1725,37 +2138,198 @@ async fn open_context_menu(app: AppHandle) -> Result<(), String> {
 
     let state = app.state::<AppState>();
     *state.menu_opened_at.lock().unwrap() = Instant::now();
-    state.menu_open.store(true, Ordering::Relaxed);
+    state
+        .menu_anchor_tray
+        .store(tray_anchor.is_some(), Ordering::Release);
+    state.menu_open.store(true, Ordering::Release);
 
-    let _ = menu_win.set_size(Size::Logical(LogicalSize::new(lw, lh)));
-    let _ = menu_win.set_position(PhysicalPosition::new(mx, my));
-    let _ = menu_win.set_always_on_top(true);
-    let _ = menu_win.show();
-    let _ = menu_win.set_focus();
+    #[cfg(target_os = "macos")]
+    {
+        if tray_anchor.is_none() {
+            let _ = menu_win.set_size(Size::Logical(LogicalSize::new(lw, lh)));
+            let _ = menu_win.set_position(PhysicalPosition::new(mx, my));
+        }
+        macos_window::present_menu_window(&app, &menu_win, tray_anchor);
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        if tray_anchor.is_some() {
+            // Move to target monitor first so mixed-DPI monitors apply the right scale factor,
+            // then apply exact physical size and re-pin position cleanly above the taskbar.
+            let _ = menu_win.set_position(PhysicalPosition::new(mx, my));
+            let _ = menu_win.set_size(Size::Physical(tauri::PhysicalSize::new(phys_w, phys_h)));
+            let _ = menu_win.set_position(PhysicalPosition::new(mx, my));
+        } else {
+            let _ = menu_win.set_size(Size::Logical(LogicalSize::new(lw, lh)));
+            let _ = menu_win.set_position(PhysicalPosition::new(mx, my));
+        }
+        let _ = menu_win.set_always_on_top(true);
+        let _ = menu_win.show();
+        let _ = menu_win.set_focus();
+        #[cfg(windows)]
+        if tray_anchor.is_some() {
+            let handle = app.clone();
+            let _ = app.run_on_main_thread(move || {
+                if let Some(w) = handle.get_webview_window("menu") {
+                    win_activate_menu_window(&w);
+                }
+            });
+        }
+    }
     let _ = app.emit("kuro-menu-opened", ());
     Ok(())
 }
 
-#[tauri::command]
-fn close_context_menu(app: AppHandle) {
+fn close_context_menu_inner(app: &AppHandle) {
     if let Some(menu_win) = app.get_webview_window("menu") {
         let _ = menu_win.hide();
     }
-    app.state::<AppState>()
-        .menu_open
-        .store(false, Ordering::Relaxed);
-    schedule_side_menu_idle_destroy(app);
+    let state = app.state::<AppState>();
+    *state.menu_last_hidden_at.lock().unwrap() = Instant::now();
+    state.menu_open.store(false, Ordering::Relaxed);
+    schedule_side_menu_idle_destroy(app.clone());
+}
+
+#[derive(Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PetRuntimeStatus {
+    visible: bool,
+    paused_guard: bool,
+}
+
+#[derive(Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DisplayOption {
+    pub id: String,
+    pub name: String,
+    pub index: usize,
+    pub primary: bool,
+}
+
+#[derive(Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DisplaySelectorState {
+    pub supported: bool,
+    pub selected_id: Option<String>,
+    pub displays: Vec<DisplayOption>,
+}
+
+fn current_pet_runtime_status(app: &AppHandle) -> PetRuntimeStatus {
+    PetRuntimeStatus {
+        visible: is_pet_visible(app),
+        paused_guard: app.state::<AppState>().paused_guard.load(Ordering::SeqCst),
+    }
 }
 
 #[tauri::command]
-fn open_tail_picker_from_menu(app: AppHandle) {
-    close_context_menu(app.clone());
-    set_pet_visible(&app, true);
-    let _ = app.emit("kuro-open-tail-picker", ());
+fn get_pet_runtime_status(app: AppHandle) -> PetRuntimeStatus {
+    current_pet_runtime_status(&app)
+}
+
+#[tauri::command]
+fn set_pet_visible_from_menu(app: AppHandle, visible: bool) -> PetRuntimeStatus {
+    let state = app.state::<AppState>();
+    if visible {
+        if state.paused_guard.load(Ordering::SeqCst) {
+            tray::set_pause_guard(&app, false);
+        }
+        let updated = {
+            let mut s = state.settings.lock().unwrap();
+            if s.obs_hide_pet || s.live_hide_pet {
+                s.obs_hide_pet = false;
+                s.live_hide_pet = false;
+                save_settings(&s);
+                Some(s.clone())
+            } else {
+                None
+            }
+        };
+        if let Some(updated) = updated {
+            tray::sync_checkmarks(&updated);
+            let _ = app.emit("kuro-settings", updated);
+        }
+        set_pet_visible(&app, true);
+    } else {
+        set_pet_visible(&app, false);
+    }
+    current_pet_runtime_status(&app)
+}
+
+#[tauri::command]
+fn toggle_pause_guard_from_menu(app: AppHandle) -> PetRuntimeStatus {
+    let _ = tray::toggle_pause_guard(&app);
+    current_pet_runtime_status(&app)
+}
+
+#[tauri::command]
+fn get_display_selector_state(app: AppHandle) -> DisplaySelectorState {
+    #[cfg(windows)]
+    {
+        windows_display::selector_state(&app)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos_window::selector_state(&app)
+    }
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    {
+        let _ = app;
+        DisplaySelectorState {
+            supported: false,
+            selected_id: None,
+            displays: Vec::new(),
+        }
+    }
+}
+
+#[tauri::command]
+fn select_display_from_menu(
+    app: AppHandle,
+    display_id: Option<String>,
+) -> DisplaySelectorState {
+    #[cfg(any(windows, target_os = "macos"))]
+    let clean = display_id
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    #[cfg(windows)]
+    {
+        windows_display::select_display(&app, clean)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos_window::select_display(&app, clean)
+    }
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    {
+        let _ = (app, display_id);
+        DisplaySelectorState {
+            supported: false,
+            selected_id: None,
+            displays: Vec::new(),
+        }
+    }
+}
+
+#[tauri::command]
+async fn close_context_menu(app: AppHandle) {
+    let _ = tauri::async_runtime::spawn_blocking(move || {
+        close_context_menu_inner(&app);
+    })
+    .await;
+}
+
+#[tauri::command]
+async fn open_tail_picker_from_menu(app: AppHandle) {
+    let _ = tauri::async_runtime::spawn_blocking(move || {
+        close_context_menu_inner(&app);
+        set_pet_visible(&app, true);
+        let _ = app.emit("kuro-open-tail-picker", ());
+    })
+    .await;
 }
 
 pub(crate) fn trigger_treat_feed_internal(app: &AppHandle, flavor: Option<String>) {
-    close_context_menu(app.clone());
+    close_context_menu_inner(app);
     let state = app.state::<AppState>();
     let resolved_flavor = {
         let mut s = state.settings.lock().unwrap();
@@ -1782,8 +2356,11 @@ pub(crate) fn trigger_treat_feed_internal(app: &AppHandle, flavor: Option<String
 }
 
 #[tauri::command]
-fn start_treat_feed_from_menu(app: AppHandle, flavor: Option<String>) {
-    trigger_treat_feed_internal(&app, flavor);
+async fn start_treat_feed_from_menu(app: AppHandle, flavor: Option<String>) {
+    let _ = tauri::async_runtime::spawn_blocking(move || {
+        trigger_treat_feed_internal(&app, flavor);
+    })
+    .await;
 }
 
 #[tauri::command]
@@ -1792,32 +2369,36 @@ fn set_treat_active(state: State<'_, AppState>, active: bool) {
 }
 
 #[tauri::command]
-fn record_treat_fed(
+async fn record_treat_fed(
     app: AppHandle,
-    state: State<'_, AppState>,
     flavor: Option<String>,
-) -> AppSettings {
-    let updated = {
-        let mut s = state.settings.lock().unwrap();
-        if let Some(f) = flavor {
-            s.treat_flavor = config::normalize_treat_flavor(&f);
-        }
-        s.treat_fed_count = s.treat_fed_count.saturating_add(1);
-        save_settings(&s);
-        s.clone()
-    };
-    let _ = app.emit("kuro-settings", updated.clone());
-    updated
+) -> Result<AppSettings, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let updated = {
+            let mut s = state.settings.lock().unwrap();
+            if let Some(f) = flavor {
+                s.treat_flavor = config::normalize_treat_flavor(&f);
+            }
+            s.treat_fed_count = s.treat_fed_count.saturating_add(1);
+            s.clone()
+        };
+        save_settings(&updated);
+        let _ = app.emit("kuro-settings", updated.clone());
+        updated
+    })
+    .await
+    .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-fn preview_scale(app: AppHandle, scale: f64) {
+async fn preview_scale(app: AppHandle, scale: f64) {
     let clamped = scale.clamp(0.20, 1.50);
     let _ = app.emit("kuro-scale-preview", clamped);
 }
 
 #[tauri::command]
-fn preview_opacity(app: AppHandle, opacity: f64) {
+async fn preview_opacity(app: AppHandle, opacity: f64) {
     let clamped = config::normalize_opacity(opacity);
     #[cfg(windows)]
     if win_needs_win7_ulw() {
@@ -1827,7 +2408,7 @@ fn preview_opacity(app: AppHandle, opacity: f64) {
 }
 
 #[tauri::command]
-fn preview_sound_volume(app: AppHandle, volume: f64, muted: bool) {
+async fn preview_sound_volume(app: AppHandle, volume: f64, muted: bool) {
     let clamped = config::normalize_sound_volume(volume);
     let _ = app.emit(
         "kuro-volume-preview",
@@ -1842,7 +2423,7 @@ fn get_obs_url(state: State<'_, AppState>) -> String {
 }
 
 #[tauri::command]
-fn broadcast_pet_interaction(
+async fn broadcast_pet_interaction(
     app: AppHandle,
     payload: serde_json::Value,
     exclude_main: Option<bool>,
@@ -1858,7 +2439,7 @@ fn broadcast_pet_interaction(
 }
 
 #[tauri::command]
-fn trigger_pet_emotion(app: AppHandle, emotion: String) {
+async fn trigger_pet_emotion(app: AppHandle, emotion: String) {
     let clean = match emotion.trim().to_ascii_lowercase().as_str() {
         "happy" | "pet" => "happy",
         "angry" | "cross" => "angry",
@@ -1900,22 +2481,31 @@ fn set_status_bubble_hits(state: State<'_, AppState>, rects: Vec<[f64; 4]>) {
 }
 
 #[tauri::command]
-fn save_tail_picker_selection(
+async fn save_tail_picker_selection(
     app: AppHandle,
-    state: State<'_, AppState>,
     key_ids: Vec<String>,
 ) -> Result<AppSettings, String> {
-    let updated = {
-        let mut settings = state.settings.lock().unwrap();
-        let mut updated = settings.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let mut updated = {
+            let settings = state.settings.lock().unwrap();
+            settings.clone()
+        };
         updated.tail_key_mode = "custom".to_string();
         updated.tail_key_ids = normalize_tail_key_ids(&key_ids);
-        try_save_settings(&updated).map_err(|error| format!("保存自定义尾巴按键失败: {error}"))?;
-        *settings = updated.clone();
-        updated
-    };
-    let _ = app.emit("kuro-settings", updated.clone());
-    Ok(updated)
+        try_save_settings(&updated)
+            .map_err(|error| format!("保存自定义尾巴按键失败: {error}"))?;
+        {
+            let mut settings = state.settings.lock().unwrap();
+            settings.tail_key_mode = updated.tail_key_mode.clone();
+            settings.tail_key_ids = updated.tail_key_ids.clone();
+            updated = settings.clone();
+        }
+        let _ = app.emit("kuro-settings", updated.clone());
+        Ok(updated)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[cfg(windows)]
@@ -2025,6 +2615,9 @@ fn run_windows_native_drag(app: AppHandle, initial_cursor: Option<(i32, i32)>) -
         return false;
     }
 
+    let ins = bubble_headroom::insets_phys(&app);
+    let pet_win_w = (win_w - ins.left - ins.right).max(1);
+    let pet_win_h = (win_h - ins.top).max(1);
     let offset_x = start_cx - start_wx;
     let offset_y = start_cy - start_wy;
 
@@ -2125,16 +2718,18 @@ fn run_windows_native_drag(app: AppHandle, initial_cursor: Option<(i32, i32)>) -
                     GetSystemMetrics(SM_CYVIRTUALSCREEN),
                 )
             };
-            let (nx, ny) = clamp_pet_drag_position(
-                pt.x - offset_x,
-                pt.y - offset_y,
-                win_w,
-                win_h,
+            let (nx_pet, ny_pet) = clamp_pet_drag_position(
+                pt.x - offset_x + ins.left,
+                pt.y - offset_y + ins.top,
+                pet_win_w,
+                pet_win_h,
                 v_left,
                 v_top,
                 v_w,
                 v_h,
             );
+            let nx = nx_pet - ins.left;
+            let ny = ny_pet - ins.top;
             if nx != last_x || ny != last_y {
                 let mut ok = true;
                 if is_win7 {
@@ -2189,10 +2784,10 @@ fn run_windows_native_drag(app: AppHandle, initial_cursor: Option<(i32, i32)>) -
             let detected_edge = detect_corner_safe_peek_edge(
                 pt.x,
                 pt.y,
-                last_x,
-                last_y,
-                win_w,
-                win_h,
+                last_x + ins.left,
+                last_y + ins.top,
+                pet_win_w,
+                pet_win_h,
                 active_mon.0,
                 active_mon.1,
                 active_mon.2,
@@ -2245,7 +2840,11 @@ fn run_windows_native_drag(app: AppHandle, initial_cursor: Option<(i32, i32)>) -
         WIN_FALLBACK_FINALIZED.store(true, Ordering::Release);
     }
     drop(guard);
-    save_window_pos(app);
+    save_window_pos_inner(app.clone());
+    if ins.is_active() {
+        // Re-clamp top/left/right bubble aprons to the new monitor & screen edges.
+        bubble_headroom::collapse(&app);
+    }
     true
 }
 
@@ -2297,6 +2896,8 @@ fn run_macos_native_drag(app: AppHandle, initial_cursor_pts: Option<(f64, f64)>)
     }
 
     MACOS_FALLBACK_FINALIZED.store(false, Ordering::Release);
+    handover_stage::cancel(&app);
+    bubble_headroom::collapse(&app);
     let (dragging_flag, paused_guard, peek_edge_state, peek_preview_state) = {
         let state = app.state::<AppState>();
         (
@@ -2452,24 +3053,29 @@ fn run_macos_native_drag(app: AppHandle, initial_cursor_pts: Option<(f64, f64)>)
         MACOS_FALLBACK_FINALIZED.store(true, Ordering::Release);
     }
     drop(guard);
-    save_window_pos(app);
+    save_window_pos_inner(app);
     true
 }
 
 #[tauri::command]
-fn set_dragging(app: AppHandle, state: State<'_, AppState>, dragging: bool) {
-    if dragging {
-        handover_stage::cancel(&app);
-    }
-    #[cfg(windows)]
-    if !dragging && WIN_NATIVE_DRAG_ACTIVE.load(Ordering::Acquire) {
-        return;
-    }
-    #[cfg(target_os = "macos")]
-    if !dragging && MACOS_NATIVE_DRAG_ACTIVE.load(Ordering::Acquire) {
-        return;
-    }
-    state.dragging.store(dragging, Ordering::Release);
+async fn set_dragging(app: AppHandle, dragging: bool) {
+    let _ = tauri::async_runtime::spawn_blocking(move || {
+        if dragging {
+            handover_stage::cancel(&app);
+        }
+        #[cfg(windows)]
+        if !dragging && WIN_NATIVE_DRAG_ACTIVE.load(Ordering::Acquire) {
+            return;
+        }
+        #[cfg(target_os = "macos")]
+        if !dragging && MACOS_NATIVE_DRAG_ACTIVE.load(Ordering::Acquire) {
+            return;
+        }
+        app.state::<AppState>()
+            .dragging
+            .store(dragging, Ordering::Release);
+    })
+    .await;
 }
 
 fn clear_peek_state(app: &AppHandle) {
@@ -2485,20 +3091,24 @@ fn clear_peek_state(app: &AppHandle) {
 }
 
 #[tauri::command]
-fn set_peek_edge(app: AppHandle, state: State<'_, AppState>, edge: String) {
-    handover_stage::cancel(&app);
-    let clean = match edge.as_str() {
-        "left" | "right" => edge,
-        _ => "none".to_string(),
-    };
-    if let Ok(mut guard) = state.peek_preview_edge.lock() {
-        *guard = "none".to_string();
-    }
-    if let Ok(mut guard) = state.peek_edge.lock() {
-        *guard = clean.clone();
-    }
-    let _ = app.emit("kuro-peek-preview", "none");
-    let _ = app.emit("kuro-peek-edge", clean);
+async fn set_peek_edge(app: AppHandle, edge: String) {
+    let _ = tauri::async_runtime::spawn_blocking(move || {
+        handover_stage::cancel(&app);
+        let clean = match edge.as_str() {
+            "left" | "right" => edge,
+            _ => "none".to_string(),
+        };
+        let state = app.state::<AppState>();
+        if let Ok(mut guard) = state.peek_preview_edge.lock() {
+            *guard = "none".to_string();
+        }
+        if let Ok(mut guard) = state.peek_edge.lock() {
+            *guard = clean.clone();
+        }
+        let _ = app.emit("kuro-peek-preview", "none");
+        let _ = app.emit("kuro-peek-edge", clean);
+    })
+    .await;
 }
 
 /// Corner-safe screen-edge peek intent detector (left/right vertical edges only):
@@ -2666,7 +3276,14 @@ fn finalize_peek_edge_for_app(app: &AppHandle) -> String {
                 _ => None,
             };
 
-            if let Some((pos_x, pos_y, win_w, win_h)) = pet_rect {
+            if let Some((raw_x, raw_y, raw_w, raw_h)) = pet_rect {
+                let ins = bubble_headroom::insets_phys(app);
+                let (pos_x, pos_y, win_w, win_h) = (
+                    raw_x + ins.left,
+                    raw_y + ins.top,
+                    (raw_w - ins.left - ins.right).max(1),
+                    (raw_h - ins.top).max(1),
+                );
                 let cx = pos_x + win_w / 2;
                 let cy = pos_y + win_h / 2;
                 let sf = win.scale_factor().unwrap_or(1.0);
@@ -2737,7 +3354,9 @@ fn finalize_peek_edge_for_app(app: &AppHandle) -> String {
                         wh,
                     );
 
-                    if let Some((sx, sy)) = snap_pos {
+                    if let Some((sx_pet, sy_pet)) = snap_pos {
+                        let sx = sx_pet - ins.left;
+                        let sy = sy_pet - ins.top;
                         #[cfg(windows)]
                         if win_needs_win7_ulw() {
                             win7_layered::set_position(sx, sy);
@@ -2766,26 +3385,30 @@ fn finalize_peek_edge_for_app(app: &AppHandle) -> String {
 }
 
 #[tauri::command]
-fn sync_peek_edge_after_drag(app: AppHandle) -> String {
-    #[cfg(windows)]
-    if WIN_FALLBACK_FINALIZED.swap(false, Ordering::AcqRel) {
-        return app
-            .state::<AppState>()
-            .peek_edge
-            .lock()
-            .map(|g| g.clone())
-            .unwrap_or_else(|_| "none".to_string());
-    }
-    #[cfg(target_os = "macos")]
-    if MACOS_FALLBACK_FINALIZED.swap(false, Ordering::AcqRel) {
-        return app
-            .state::<AppState>()
-            .peek_edge
-            .lock()
-            .map(|g| g.clone())
-            .unwrap_or_else(|_| "none".to_string());
-    }
-    finalize_peek_edge_for_app(&app)
+async fn sync_peek_edge_after_drag(app: AppHandle) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        #[cfg(windows)]
+        if WIN_FALLBACK_FINALIZED.swap(false, Ordering::AcqRel) {
+            return app
+                .state::<AppState>()
+                .peek_edge
+                .lock()
+                .map(|g| g.clone())
+                .unwrap_or_else(|_| "none".to_string());
+        }
+        #[cfg(target_os = "macos")]
+        if MACOS_FALLBACK_FINALIZED.swap(false, Ordering::AcqRel) {
+            return app
+                .state::<AppState>()
+                .peek_edge
+                .lock()
+                .map(|g| g.clone())
+                .unwrap_or_else(|_| "none".to_string());
+        }
+        finalize_peek_edge_for_app(&app)
+    })
+    .await
+    .map_err(|e| e.to_string())
 }
 
 /// Native 120Hz unclamped pointer drag on Windows and macOS:
@@ -3109,18 +3732,20 @@ fn diagnose_macos_input() {
 }
 
 #[tauri::command]
-fn restart_as_admin(app: AppHandle) {
-    #[cfg(windows)]
-    if !win_is_elevated() {
-        win_restart_as_admin(app);
-    }
-    #[cfg(not(windows))]
-    let _ = app;
+async fn restart_as_admin(app: AppHandle) {
+    let _ = tauri::async_runtime::spawn_blocking(move || {
+        #[cfg(windows)]
+        if !win_is_elevated() {
+            win_restart_as_admin(app);
+        }
+        #[cfg(not(windows))]
+        let _ = app;
+    })
+    .await;
 }
 
-#[tauri::command]
 #[cfg(windows)]
-fn save_window_pos(app: AppHandle) {
+fn save_window_pos_inner(app: AppHandle) {
     if win_needs_win7_ulw() {
         if let Some((x, y, _, _)) = win7_layered::get_rect() {
             windows_display::remember_dragged_position(&app, PhysicalPosition::new(x, y));
@@ -3129,13 +3754,16 @@ fn save_window_pos(app: AppHandle) {
         .get_webview_window("main")
         .and_then(|win| win.outer_position().ok())
     {
-        windows_display::remember_dragged_position(&app, position);
+        let ins = bubble_headroom::insets_phys(&app);
+        windows_display::remember_dragged_position(
+            &app,
+            PhysicalPosition::new(position.x + ins.left, position.y + ins.top),
+        );
     }
 }
 
-#[tauri::command]
 #[cfg(target_os = "macos")]
-fn save_window_pos(app: AppHandle) {
+fn save_window_pos_inner(app: AppHandle) {
     let handle = app.clone();
     let _ = app.run_on_main_thread(move || {
         let Some(win) = handle.get_webview_window("main") else {
@@ -3144,6 +3772,7 @@ fn save_window_pos(app: AppHandle) {
         let Ok(position) = win.outer_position() else {
             return;
         };
+        let ins = bubble_headroom::insets_phys(&handle);
         let state = handle.state::<AppState>();
         let unpinned = {
             let mut settings = state.settings.lock().unwrap();
@@ -3154,8 +3783,8 @@ fn save_window_pos(app: AppHandle) {
             if unpinned {
                 settings.display_id = None;
             }
-            settings.x = Some(position.x);
-            settings.y = Some(position.y);
+            settings.x = Some(position.x + ins.left);
+            settings.y = Some(position.y + ins.top);
             save_settings(&settings);
             unpinned.then(|| settings.clone())
         };
@@ -3166,31 +3795,45 @@ fn save_window_pos(app: AppHandle) {
     });
 }
 
-#[tauri::command]
 #[cfg(all(not(windows), not(target_os = "macos")))]
-fn save_window_pos(app: AppHandle, state: State<'_, AppState>) {
+fn save_window_pos_inner(app: AppHandle) {
     if let Some(win) = app.get_webview_window("main") {
         #[cfg(target_os = "linux")]
         let pos_opt = linux_window_client_rect(&win).map(|(x, y, _, _)| (x, y));
         #[cfg(not(target_os = "linux"))]
         let pos_opt = win.outer_position().ok().map(|p| (p.x, p.y));
         if let Some((x, y)) = pos_opt {
+            let ins = bubble_headroom::insets_phys(&app);
+            let state = app.state::<AppState>();
             let mut s = state.settings.lock().unwrap();
-            s.x = Some(x);
-            s.y = Some(y);
+            s.x = Some(x + ins.left);
+            s.y = Some(y + ins.top);
             save_settings(&s);
         }
     }
 }
 
 #[tauri::command]
-fn reset_position(app: AppHandle) {
-    reset_window_position(&app);
+async fn save_window_pos(app: AppHandle) {
+    let _ = tauri::async_runtime::spawn_blocking(move || {
+        save_window_pos_inner(app);
+    })
+    .await;
 }
 
 #[tauri::command]
-fn create_desktop_shortcut() -> Result<String, String> {
-    config::create_desktop_shortcut()
+async fn reset_position(app: AppHandle) {
+    let _ = tauri::async_runtime::spawn_blocking(move || {
+        reset_window_position(&app);
+    })
+    .await;
+}
+
+#[tauri::command]
+async fn create_desktop_shortcut() -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(config::create_desktop_shortcut)
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -3199,12 +3842,15 @@ fn get_pause_hotkey_status() -> String {
 }
 
 #[tauri::command]
-fn quit_app(app: AppHandle) {
-    shutdown_pet_windows();
-    if let Some(w) = app.get_webview_window("live") {
-        let _ = w.destroy();
-    }
-    app.exit(0);
+async fn quit_app(app: AppHandle) {
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        shutdown_pet_windows();
+        if let Some(w) = handle.get_webview_window("live") {
+            let _ = w.destroy();
+        }
+        handle.exit(0);
+    });
 }
 
 pub fn apply_breed_and_save(app: &AppHandle, breed: &str) {
@@ -3414,6 +4060,7 @@ pub fn apply_tail_key_mode_and_save(app: &AppHandle, mode: &str) {
 #[cfg(target_os = "macos")]
 pub fn reset_window_position(app: &AppHandle) {
     handover_stage::cancel(app);
+    bubble_headroom::collapse_for_resize(app);
     clear_peek_state(app);
     let handle = app.clone();
     let _ = app.run_on_main_thread(move || {
@@ -3435,6 +4082,7 @@ pub fn reset_window_position(app: &AppHandle) {
 #[cfg(not(target_os = "macos"))]
 pub fn reset_window_position(app: &AppHandle) {
     handover_stage::cancel(app);
+    bubble_headroom::collapse_for_resize(app);
     clear_peek_state(app);
     if let Some(win) = app.get_webview_window("main") {
         #[cfg(windows)]
@@ -3474,6 +4122,7 @@ pub fn reset_window_position(app: &AppHandle) {
         s.x = Some(target_x);
         s.y = Some(target_y);
         save_settings(&s);
+        bubble_headroom::notify_resize_settled(app);
     }
 }
 
@@ -3567,11 +4216,60 @@ pub(crate) unsafe fn win_set_window_long_ptr_w(
 }
 
 #[cfg(windows)]
-fn win_is_click_through(win: &tauri::WebviewWindow) -> Option<bool> {
+fn win_is_click_through_hwnd(hwnd: windows_sys::Win32::Foundation::HWND) -> Option<bool> {
     use windows_sys::Win32::UI::WindowsAndMessaging::{GWL_EXSTYLE, WS_EX_TRANSPARENT};
-    let hwnd = win.hwnd().ok()?.0 as windows_sys::Win32::Foundation::HWND;
+    if hwnd.is_null() {
+        return None;
+    }
     let ex = unsafe { win_get_window_long_ptr_w(hwnd, GWL_EXSTYLE) };
     Some((ex & (WS_EX_TRANSPARENT as isize)) != 0)
+}
+
+/// Fast per-monitor DPI query directly from user32 (`GetDpiForWindow`, Win10 1607+) without
+/// marshaling onto Tauri's main UI thread. Returns `None` on Win7/8/8.1 so callers fall back
+/// cleanly to a cached `win.scale_factor()`.
+#[cfg(windows)]
+fn win_window_scale_factor_fast(hwnd: windows_sys::Win32::Foundation::HWND) -> Option<f64> {
+    use std::sync::OnceLock;
+    use windows_sys::Win32::Foundation::HWND;
+    use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+
+    if hwnd.is_null() {
+        return None;
+    }
+
+    type GetDpiForWindowFn = unsafe extern "system" fn(HWND) -> u32;
+    static GET_DPI_FOR_WINDOW: OnceLock<Option<GetDpiForWindowFn>> = OnceLock::new();
+    let f = *GET_DPI_FOR_WINDOW.get_or_init(|| unsafe {
+        let user32: [u16; 11] = [
+            b'u' as u16,
+            b's' as u16,
+            b'e' as u16,
+            b'r' as u16,
+            b'3' as u16,
+            b'2' as u16,
+            b'.' as u16,
+            b'd' as u16,
+            b'l' as u16,
+            b'l' as u16,
+            0,
+        ];
+        let hmod = GetModuleHandleW(user32.as_ptr());
+        if hmod.is_null() {
+            return None;
+        }
+        let proc = GetProcAddress(hmod, b"GetDpiForWindow\0".as_ptr())?;
+        Some(std::mem::transmute::<*const std::ffi::c_void, GetDpiForWindowFn>(
+            proc as *const std::ffi::c_void,
+        ))
+    });
+
+    let dpi = unsafe { f?(hwnd) };
+    if dpi >= 48 {
+        Some((dpi as f64) / 96.0)
+    } else {
+        None
+    }
 }
 
 #[cfg(windows)]
@@ -3824,21 +4522,33 @@ fn win_window_class_name(hwnd: windows_sys::Win32::Foundation::HWND) -> String {
 }
 
 #[cfg(windows)]
-fn win_process_exe_name(hwnd: windows_sys::Win32::Foundation::HWND) -> String {
+fn win_process_exe_name_by_pid(pid: u32) -> String {
+    use std::sync::OnceLock;
     use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
     use windows_sys::Win32::System::Threading::{
         OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
     };
-    use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
 
-    let mut pid: u32 = 0;
-    unsafe {
-        let _ = GetWindowThreadProcessId(hwnd, &mut pid);
-    }
     if pid == 0 {
         return String::new();
     }
-    unsafe {
+
+    const CACHE_MAX: usize = 64;
+    const CACHE_TTL: Duration = Duration::from_secs(30);
+    static EXE_CACHE: OnceLock<Mutex<Vec<(u32, String, Instant)>>> = OnceLock::new();
+    let cache = EXE_CACHE.get_or_init(|| Mutex::new(Vec::with_capacity(CACHE_MAX)));
+    let now = Instant::now();
+
+    if let Ok(mut guard) = cache.lock() {
+        if let Some(idx) = guard.iter().position(|(cached_pid, _, _)| *cached_pid == pid) {
+            if now.saturating_duration_since(guard[idx].2) < CACHE_TTL {
+                return guard[idx].1.clone();
+            }
+            guard.swap_remove(idx);
+        }
+    }
+
+    let resolved = unsafe {
         let handle: HANDLE = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
         if handle.is_null() {
             return String::new();
@@ -3856,7 +4566,40 @@ fn win_process_exe_name(hwnd: windows_sys::Win32::Foundation::HWND) -> String {
             .and_then(|n| n.to_str())
             .unwrap_or("")
             .to_ascii_lowercase()
+    };
+
+    // Never permanently cache empty strings (e.g. transient access denied or exiting PID).
+    if !resolved.is_empty() {
+        if let Ok(mut guard) = cache.lock() {
+            guard.retain(|(cached_pid, _, ts)| {
+                *cached_pid != pid && now.saturating_duration_since(*ts) < CACHE_TTL
+            });
+            if guard.len() >= CACHE_MAX {
+                if let Some((oldest_idx, _)) = guard
+                    .iter()
+                    .enumerate()
+                    .min_by_key(|(_, (_, _, ts))| *ts)
+                {
+                    guard.swap_remove(oldest_idx);
+                }
+            }
+            guard.push((pid, resolved.clone(), now));
+        }
     }
+
+    resolved
+}
+
+#[cfg(windows)]
+#[allow(dead_code)]
+fn win_process_exe_name(hwnd: windows_sys::Win32::Foundation::HWND) -> String {
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
+
+    let mut pid: u32 = 0;
+    unsafe {
+        let _ = GetWindowThreadProcessId(hwnd, &mut pid);
+    }
+    win_process_exe_name_by_pid(pid)
 }
 
 #[cfg(windows)]
@@ -3946,13 +4689,9 @@ fn win_point_belongs_to_pet(
 }
 
 #[cfg(windows)]
-fn win_is_ignored_shell_window(hwnd: windows_sys::Win32::Foundation::HWND) -> bool {
-    let class_name = win_window_class_name(hwnd);
-    if class_name.is_empty() {
-        return false;
-    }
+fn is_ignored_shell_window_class(class_name: &str) -> bool {
     matches!(
-        class_name.as_str(),
+        class_name,
         "Shell_TrayWnd"
             | "Shell_SecondaryTrayWnd"
             | "Progman"
@@ -3969,6 +4708,34 @@ fn win_is_ignored_shell_window(hwnd: windows_sys::Win32::Foundation::HWND) -> bo
 }
 
 #[cfg(windows)]
+fn win_is_ignored_shell_window(hwnd: windows_sys::Win32::Foundation::HWND) -> bool {
+    let class_name = win_window_class_name(hwnd);
+    !class_name.is_empty() && is_ignored_shell_window_class(&class_name)
+}
+
+#[cfg(windows)]
+fn win_rect_overlaps_hwnd(
+    our_rc: &windows_sys::Win32::Foundation::RECT,
+    other: windows_sys::Win32::Foundation::HWND,
+) -> bool {
+    use windows_sys::Win32::Foundation::RECT;
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowRect;
+    let mut rc = RECT {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    };
+    if unsafe { GetWindowRect(other, &mut rc) } == 0 {
+        return true;
+    }
+    our_rc.left < rc.right
+        && our_rc.right > rc.left
+        && our_rc.top < rc.bottom
+        && our_rc.bottom > rc.top
+}
+
+#[cfg(windows)]
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 enum WinYieldAction {
     None,
@@ -3978,6 +4745,13 @@ enum WinYieldAction {
     PlaceBelowTopmost(isize),
     /// Temporarily drop HWND_TOPMOST behind a fullscreen Remote Desktop or non-topmost shell flyout.
     DemoteBehind(isize),
+}
+
+#[cfg(windows)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+struct WinYieldScanResult {
+    action: WinYieldAction,
+    fg_above_our: bool,
 }
 
 #[cfg(windows)]
@@ -4093,36 +4867,22 @@ fn win_detect_yield_action(
     our_hwnd: windows_sys::Win32::Foundation::HWND,
     fg_hwnd: windows_sys::Win32::Foundation::HWND,
     yield_on_fullscreen: bool,
-) -> WinYieldAction {
+    heavy_gpu_active: bool,
+) -> WinYieldScanResult {
     use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM, RECT};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         EnumWindows, GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
         GWL_EXSTYLE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
     };
 
+    let none_res = WinYieldScanResult {
+        action: WinYieldAction::None,
+        fg_above_our: false,
+    };
     if our_hwnd.is_null() {
-        return WinYieldAction::None;
+        return none_res;
     }
 
-    // 1. Fullscreen Remote Desktop (always) OR any true fullscreen video/game (when user enables
-    //    `yield_on_fullscreen`) overlapping KuroCat on the same monitor -> yield behind it cleanly.
-    if !fg_hwnd.is_null() && fg_hwnd != our_hwnd && !win_is_iconic(fg_hwnd) {
-        if yield_on_fullscreen && win_is_true_fullscreen_app(fg_hwnd, our_hwnd) {
-            return WinYieldAction::DemoteBehind(fg_hwnd as isize);
-        }
-        let fg_cls = win_window_class_name(fg_hwnd);
-        let fg_exe = win_process_exe_name(fg_hwnd);
-        if (is_remote_desktop_window(&fg_cls, &fg_exe)
-            || (!win_is_topmost(fg_hwnd) && is_dedicated_screenshot_exe(&fg_exe)))
-            && win_is_fullscreen_on_monitor(fg_hwnd)
-            && win_rects_overlap(fg_hwnd, our_hwnd)
-        {
-            return WinYieldAction::DemoteBehind(fg_hwnd as isize);
-        }
-    }
-
-    // 2. Overlapping visible, uncloaked system flyouts (Calendar / Notifications / Quick Settings)
-    //    and third-party topmost toast popups (e.g. Telegram notifications).
     let mut our_rc = RECT {
         left: 0,
         top: 0,
@@ -4130,15 +4890,60 @@ fn win_detect_yield_action(
         bottom: 0,
     };
     if unsafe { GetWindowRect(our_hwnd, &mut our_rc) } == 0 {
-        return WinYieldAction::None;
+        return none_res;
     }
 
+    let mut fg_pid: u32 = 0;
+    let mut track_fg_above = false;
+
+    // 1. Fullscreen Remote Desktop (always) OR any true fullscreen video/game (when user enables
+    //    `yield_on_fullscreen`) overlapping KuroCat on the same monitor -> yield behind it cleanly.
+    if !fg_hwnd.is_null() && fg_hwnd != our_hwnd {
+        unsafe {
+            let _ = GetWindowThreadProcessId(fg_hwnd, &mut fg_pid);
+        }
+        let fg_cls = win_window_class_name(fg_hwnd);
+        let fg_ignored_shell = !fg_cls.is_empty() && is_ignored_shell_window_class(&fg_cls);
+        let fg_overlaps = win_rect_overlaps_hwnd(&our_rc, fg_hwnd);
+        track_fg_above = !fg_ignored_shell && fg_overlaps;
+
+        if !win_is_iconic(fg_hwnd) {
+            if yield_on_fullscreen && win_is_true_fullscreen_app(fg_hwnd, our_hwnd) {
+                return WinYieldScanResult {
+                    action: WinYieldAction::DemoteBehind(fg_hwnd as isize),
+                    fg_above_our: false,
+                };
+            }
+            let fg_exe = win_process_exe_name_by_pid(fg_pid);
+            if (is_remote_desktop_window(&fg_cls, &fg_exe)
+                || (!win_is_topmost(fg_hwnd) && is_dedicated_screenshot_exe(&fg_exe)))
+                && win_is_fullscreen_on_monitor(fg_hwnd)
+                && fg_overlaps
+            {
+                return WinYieldScanResult {
+                    action: WinYieldAction::DemoteBehind(fg_hwnd as isize),
+                    fg_above_our: false,
+                };
+            }
+        }
+    }
+
+    // 2. Single-pass EnumWindows scan covering:
+    //    - whether `fg_hwnd` sits above `our_hwnd` in Z-order (eliminating a 2nd EnumWindows),
+    //    - overlapping visible, uncloaked system flyouts & third-party topmost toast popups,
+    //    - gentle HoldBelow for heavy GPU/CAD foreground popups (e.g. AutoCAD Dynamic Input /
+    //      palettes / tooltips / autocomplete) so we never fight their Z-order (#152).
     #[repr(C)]
     struct YieldScanCtx {
         our_hwnd: HWND,
         our_pid: u32,
         our_rc: RECT,
+        fg_hwnd: HWND,
+        fg_pid: u32,
+        heavy_gpu_active: bool,
+        track_fg_above: bool,
         seen_our_hwnd: bool,
+        fg_is_above_our: bool,
         any_blocker_above: bool,
         lowest_topmost_below: isize,
         lowest_non_topmost_flyout_below: isize,
@@ -4149,6 +4954,9 @@ fn win_detect_yield_action(
         if hwnd == ctx.our_hwnd {
             ctx.seen_our_hwnd = true;
             return 1;
+        }
+        if ctx.track_fg_above && !ctx.seen_our_hwnd && hwnd == ctx.fg_hwnd {
+            ctx.fg_is_above_our = true;
         }
         if IsWindowVisible(hwnd) == 0 || IsIconic(hwnd) != 0 {
             return 1;
@@ -4170,7 +4978,12 @@ fn win_detect_yield_action(
         }
         let w = rc.right - rc.left;
         let h = rc.bottom - rc.top;
-        if w < 40 || h < 40 {
+        let is_fg_heavy_pid = ctx.heavy_gpu_active && ctx.fg_pid != 0 && pid == ctx.fg_pid;
+        if is_fg_heavy_pid {
+            if w < 16 || h < 16 {
+                return 1;
+            }
+        } else if w < 40 || h < 40 {
             return 1;
         }
         if !(rc.left < ctx.our_rc.right
@@ -4193,12 +5006,29 @@ fn win_detect_yield_action(
             return 1;
         }
         let is_flyout = is_system_shell_flyout_class(&cls);
+        let is_tool_or_noactivate = (ex & (WS_EX_TOOLWINDOW as isize)) != 0
+            || (ex & (WS_EX_NOACTIVATE as isize)) != 0;
+
+        // While a heavy GPU/CAD app is foreground, treat its overlapping WS_EX_TOPMOST tool or
+        // non-activating popups gently: HoldBelow if already above us, and avoid SetWindowPos
+        // Z-order churn if they sit below us (#152).
+        if !is_flyout && is_fg_heavy_pid && is_topmost && is_tool_or_noactivate {
+            if !ctx.seen_our_hwnd && !win_is_window_cloaked(hwnd) {
+                ctx.any_blocker_above = true;
+            }
+            return 1;
+        }
+
+        if w < 40 || h < 40 {
+            return 1;
+        }
+
         let is_toast = !is_flyout
             && is_topmost
-            && ((ex & (WS_EX_TOOLWINDOW as isize)) != 0 || (ex & (WS_EX_NOACTIVATE as isize)) != 0)
+            && is_tool_or_noactivate
             && is_plausible_toast_popup_size(w, h);
         let is_screenshot_overlay = if !is_flyout && !is_toast && is_topmost {
-            let exe = win_process_exe_name(hwnd);
+            let exe = win_process_exe_name_by_pid(pid);
             is_screenshot_overlay_window(&exe, true, win_is_fullscreen_on_monitor(hwnd))
         } else {
             false
@@ -4225,7 +5055,12 @@ fn win_detect_yield_action(
         our_hwnd,
         our_pid: std::process::id(),
         our_rc,
+        fg_hwnd,
+        fg_pid,
+        heavy_gpu_active,
+        track_fg_above,
         seen_our_hwnd: false,
+        fg_is_above_our: false,
         any_blocker_above: false,
         lowest_topmost_below: 0,
         lowest_non_topmost_flyout_below: 0,
@@ -4234,7 +5069,7 @@ fn win_detect_yield_action(
         let _ = EnumWindows(Some(scan_proc), (&mut ctx as *mut YieldScanCtx) as LPARAM);
     }
 
-    if ctx.lowest_non_topmost_flyout_below != 0 {
+    let action = if ctx.lowest_non_topmost_flyout_below != 0 {
         WinYieldAction::DemoteBehind(ctx.lowest_non_topmost_flyout_below)
     } else if ctx.lowest_topmost_below != 0 {
         WinYieldAction::PlaceBelowTopmost(ctx.lowest_topmost_below)
@@ -4242,6 +5077,10 @@ fn win_detect_yield_action(
         WinYieldAction::HoldBelow
     } else {
         WinYieldAction::None
+    };
+    WinYieldScanResult {
+        action,
+        fg_above_our: ctx.fg_is_above_our,
     }
 }
 
@@ -4988,6 +5827,7 @@ fn is_over_interactive_silhouette(rx: f64, ry: f64, layout: &str, peek_edge: &st
     (over_cat || over_tail || over_desk, over_cat)
 }
 
+#[cfg(any(not(target_os = "linux"), test))]
 fn tail_picker_captures_cursor(
     bounds: Option<TailPickerBounds>,
     rx: f64,
@@ -5171,6 +6011,14 @@ fn start_hit_test_loop(
         let mut win_lbtn_was_down = false;
         #[cfg(windows)]
         let mut win_press_start: Option<(i32, i32, Instant)> = None;
+        #[cfg(windows)]
+        let mut win_cached_hwnd: isize = 0;
+        #[cfg(windows)]
+        let mut win_cached_sf: f64 = 1.0;
+        #[cfg(windows)]
+        let mut win_last_sf_refresh = Instant::now() - Duration::from_secs(10);
+        #[cfg(windows)]
+        let mut win_last_size: (i32, i32) = (0, 0);
         #[cfg(target_os = "macos")]
         let mut mac_lbtn_was_down = false;
         #[cfg(target_os = "macos")]
@@ -5204,6 +6052,7 @@ fn start_hit_test_loop(
                 {
                     win_press_start = None;
                     win_lbtn_was_down = true;
+                    win_cached_hwnd = 0;
                 }
                 #[cfg(target_os = "macos")]
                 {
@@ -5218,6 +6067,26 @@ fn start_hit_test_loop(
             #[cfg(not(windows))]
             let is_win7_ulw = false;
 
+            // Resolve our HWND once and validate via user32 `IsWindow` on the hit-test thread
+            // so we avoid 4+ synchronous Tauri main-UI-thread round-trips on every 25-80ms tick (#152).
+            #[cfg(windows)]
+            let win_our_hwnd_opt: Option<windows_sys::Win32::Foundation::HWND> = if is_win7_ulw {
+                win7_layered::hwnd()
+            } else {
+                let cached = win_cached_hwnd as windows_sys::Win32::Foundation::HWND;
+                if !cached.is_null()
+                    && unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsWindow(cached) } != 0
+                {
+                    Some(cached)
+                } else if let Ok(raw) = win.hwnd() {
+                    win_cached_hwnd = raw.0 as isize;
+                    Some(raw.0 as windows_sys::Win32::Foundation::HWND)
+                } else {
+                    win_cached_hwnd = 0;
+                    None
+                }
+            };
+
             #[cfg(target_os = "macos")]
             let cached_mac_geom = if !dragging.load(Ordering::Acquire)
                 && !MACOS_NATIVE_DRAG_ACTIVE.load(Ordering::Acquire)
@@ -5230,7 +6099,7 @@ fn start_hit_test_loop(
                 None
             };
 
-            let (sf, cached_mac_rect) = {
+            let (sf, cached_win_rect) = {
                 #[cfg(target_os = "macos")]
                 if let Some(snap) = cached_mac_geom {
                     if !snap.visible {
@@ -5281,22 +6150,85 @@ fn start_hit_test_loop(
                         )),
                     )
                 }
-                #[cfg(not(target_os = "macos"))]
+                #[cfg(windows)]
                 {
                     if is_win7_ulw {
-                        #[cfg(windows)]
                         if !win7_layered::is_visible() {
                             win_press_start = None;
                             win_lbtn_was_down = true;
                             sleep_ms = 120;
                             continue;
                         }
-                    } else if !win.is_visible().unwrap_or(false) {
-                        #[cfg(windows)]
+                        let Some((ux, uy, uw, uh)) = win7_layered::get_rect() else {
+                            continue;
+                        };
+                        let rw = uw.max(1);
+                        let rh = uh.max(1);
+                        if (rw, rh) != win_last_size
+                            || win_last_sf_refresh.elapsed() >= Duration::from_secs(2)
+                        {
+                            win_cached_sf = win_our_hwnd_opt
+                                .and_then(win_window_scale_factor_fast)
+                                .or_else(|| win.scale_factor().ok())
+                                .unwrap_or(win_cached_sf);
+                            win_last_size = (rw, rh);
+                            win_last_sf_refresh = Instant::now();
+                        }
+                        (win_cached_sf, Some((ux, uy, rw as f64, rh as f64)))
+                    } else {
+                        let Some(our_hwnd) = win_our_hwnd_opt else {
+                            win_press_start = None;
+                            win_lbtn_was_down = true;
+                            sleep_ms = 50;
+                            continue;
+                        };
+                        if unsafe {
+                            windows_sys::Win32::UI::WindowsAndMessaging::IsWindowVisible(our_hwnd)
+                        } == 0
                         {
                             win_press_start = None;
                             win_lbtn_was_down = true;
+                            sleep_ms = 120;
+                            continue;
                         }
+                        let mut rc = windows_sys::Win32::Foundation::RECT {
+                            left: 0,
+                            top: 0,
+                            right: 0,
+                            bottom: 0,
+                        };
+                        if unsafe {
+                            windows_sys::Win32::UI::WindowsAndMessaging::GetWindowRect(
+                                our_hwnd, &mut rc,
+                            )
+                        } == 0
+                        {
+                            continue;
+                        }
+                        let rw = (rc.right - rc.left).max(1);
+                        let rh = (rc.bottom - rc.top).max(1);
+                        let sf = if let Some(fast_sf) = win_window_scale_factor_fast(our_hwnd) {
+                            win_cached_sf = fast_sf;
+                            win_last_size = (rw, rh);
+                            fast_sf
+                        } else {
+                            if (rw, rh) != win_last_size
+                                || win_last_sf_refresh.elapsed() >= Duration::from_secs(2)
+                            {
+                                if let Ok(queried_sf) = win.scale_factor() {
+                                    win_cached_sf = queried_sf;
+                                }
+                                win_last_size = (rw, rh);
+                                win_last_sf_refresh = Instant::now();
+                            }
+                            win_cached_sf
+                        };
+                        (sf, Some((rc.left, rc.top, rw as f64, rh as f64)))
+                    }
+                }
+                #[cfg(all(not(target_os = "macos"), not(windows)))]
+                {
+                    if !win.is_visible().unwrap_or(false) {
                         sleep_ms = 120;
                         continue;
                     }
@@ -5314,14 +6246,20 @@ fn start_hit_test_loop(
                 if let Some((_, _, raw_w, raw_h)) = linux_window_client_rect(&win) {
                     let win_log_w = ((raw_w.max(1) as f64) / sf).round() as i32;
                     let win_log_h = ((raw_h.max(1) as f64) / sf).round() as i32;
-                    let (locked_l, layout_l, scale_l) = {
+                    let (locked_l, layout_l, scale_l, is_2d_stage_l) = {
                         let s = settings.lock().unwrap();
                         let layout: &'static str = match s.keyboard_layout.as_str() {
                             "108" => "108",
                             "98" => "98",
                             _ => "65",
                         };
-                        (s.click_through_locked, layout, s.scale.clamp(0.20, 1.50))
+                        let use_2d = s.render_mode == "2d" || s.cat_breed == "dafeiyu";
+                        (
+                            s.click_through_locked,
+                            layout,
+                            s.scale.clamp(0.20, 1.50),
+                            use_2d,
+                        )
                     };
                     let effective_locked_l = locked_l && !input_hook::is_alt_pressed();
                     let is_drag_l = dragging.load(Ordering::Relaxed);
@@ -5336,19 +6274,48 @@ fn start_hit_test_loop(
                             _ => "none",
                         })
                         .unwrap_or("none");
+                    let ins_log = bubble_headroom::sanitize_log_insets_for_window(
+                        bubble_headroom::insets_log(&app),
+                        f64::from(win_log_w),
+                        f64::from(win_log_h),
+                    );
+                    let top_offset_log = ins_log
+                        .top
+                        .round()
+                        .clamp(0.0, f64::from((win_log_h - 1).max(0)))
+                        as i32;
+                    let left_offset_log = ins_log
+                        .left
+                        .round()
+                        .clamp(0.0, f64::from((win_log_w - 1).max(0)))
+                        as i32;
+                    let right_offset_log = ins_log
+                        .right
+                        .round()
+                        .clamp(0.0, f64::from((win_log_w - 1 - left_offset_log).max(0)))
+                        as i32;
+                    let stage_log_w = (win_log_w - left_offset_log - right_offset_log).max(1);
+                    let stage_log_h = (win_log_h - top_offset_log).max(1);
+                    let shift_rect = |r: (i32, i32, i32, i32)| {
+                        (r.0 + left_offset_log, r.1 + top_offset_log, r.2, r.3)
+                    };
                     let picker_rects = picker_l.map(|b| {
                         [
-                            linux_webview::norm_box_to_logical_rect(
-                                b.toolbar, win_log_w, win_log_h,
-                            ),
-                            linux_webview::norm_box_to_logical_rect(
-                                b.keyboard, win_log_w, win_log_h,
-                            ),
-                            linux_webview::norm_box_to_logical_rect(
+                            shift_rect(linux_webview::norm_box_to_logical_rect(
+                                b.toolbar,
+                                stage_log_w,
+                                stage_log_h,
+                            )),
+                            shift_rect(linux_webview::norm_box_to_logical_rect(
+                                b.keyboard,
+                                stage_log_w,
+                                stage_log_h,
+                            )),
+                            shift_rect(linux_webview::norm_box_to_logical_rect(
                                 b.close_button,
-                                win_log_w,
-                                win_log_h,
-                            ),
+                                stage_log_w,
+                                stage_log_h,
+                            )),
                         ]
                     });
                     let spec = linux_webview::LinuxInputRegionSpec {
@@ -5360,6 +6327,10 @@ fn start_hit_test_loop(
                         scale_millis: (scale_l * 1000.0).round() as u16,
                         peek_edge: peek_l,
                         banner_open: is_banner_l,
+                        top_offset_log,
+                        left_offset_log,
+                        right_offset_log,
+                        is_2d_stage: is_2d_stage_l,
                         picker_rects,
                     };
                     if last_linux_region_spec.as_ref() != Some(&spec) {
@@ -5379,18 +6350,8 @@ fn start_hit_test_loop(
                 continue;
             };
 
-            let (win_x, win_y, w, h) = if let Some(rect) = cached_mac_rect {
+            let (win_x, win_y, w, h) = if let Some(rect) = cached_win_rect {
                 rect
-            } else if is_win7_ulw {
-                #[cfg(windows)]
-                {
-                    let Some((ux, uy, uw, uh)) = win7_layered::get_rect() else {
-                        continue;
-                    };
-                    (ux, uy, uw.max(1) as f64, uh.max(1) as f64)
-                }
-                #[cfg(not(windows))]
-                unreachable!()
             } else {
                 #[cfg(target_os = "linux")]
                 {
@@ -5410,19 +6371,32 @@ fn start_hit_test_loop(
                     (pos.x, pos.y, size.width.max(1) as f64, size.height.max(1) as f64)
                 }
             };
-            // The transparent right-hand stage must not stretch the original
-            // hit silhouettes or take desktop clicks in the empty apron.
-            let w = handover_stage::hit_width(&app, sf, w);
-            let rx = (cx - win_x) as f64 / w;
-            let ry = (cy - win_y) as f64 / h;
+            // The transparent handover stage and top/left/right bubble headroom aprons must not
+            // stretch the original hit silhouettes or capture desktop clicks above/beside the cat.
+            let ins = bubble_headroom::sanitize_insets_for_window(
+                bubble_headroom::insets_phys(&app),
+                w,
+                h,
+            );
+            let pet_x = win_x + ins.left;
+            let pet_y = win_y + ins.top;
+            let w = handover_stage::hit_width(
+                &app,
+                sf,
+                (w - f64::from(ins.left + ins.right)).max(1.0),
+            );
+            let h = (h - f64::from(ins.top)).max(1.0);
+            let rx = (cx - pet_x) as f64 / w;
+            let ry = (cy - pet_y) as f64 / h;
             let inside = rx >= 0.0 && rx <= 1.0 && ry >= 0.0 && ry <= 1.0;
-            let (locked, always_on_top, yield_on_fullscreen, layout_str, cur_scale, is_bear) = {
+            let (locked, always_on_top, yield_on_fullscreen, layout_str, cur_scale, is_bear, is_2d_stage) = {
                 let s = settings.lock().unwrap();
                 let layout = match s.keyboard_layout.as_str() {
                     "108" => "108",
                     "98" => "98",
                     _ => "65",
                 };
+                let use_2d = is_win7_ulw || s.render_mode == "2d" || s.cat_breed == "dafeiyu";
                 (
                     s.click_through_locked,
                     s.always_on_top,
@@ -5430,6 +6404,7 @@ fn start_hit_test_loop(
                     layout,
                     s.scale.clamp(0.20, 1.50),
                     s.cat_breed == "xiong-xiong",
+                    use_2d,
                 )
             };
             #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
@@ -5447,7 +6422,9 @@ fn start_hit_test_loop(
                 dragging.load(Ordering::Acquire) || MACOS_NATIVE_DRAG_ACTIVE.load(Ordering::Acquire);
             #[cfg(all(not(windows), not(target_os = "macos")))]
             let is_drag = dragging.load(Ordering::Relaxed);
+            #[cfg(not(target_os = "linux"))]
             let is_banner = update_banner_open.load(Ordering::Relaxed);
+            #[cfg(not(target_os = "linux"))]
             let is_treat = treat_active.load(Ordering::Relaxed);
 
             // Continuous ADR-0096-style Windows Z-order guard with #40 yield support:
@@ -5468,28 +6445,36 @@ fn start_hit_test_loop(
                 let need_check =
                     fg_just_changed || last_topmost_check.elapsed() >= Duration::from_millis(200);
                 if need_check {
+                    let heavy_gpu_now = game_detect::is_heavy_gpu_app_active();
+                    let yield_check_gap = if heavy_gpu_now {
+                        Duration::from_millis(1200)
+                    } else {
+                        Duration::from_millis(900)
+                    };
                     let run_enum = fg_just_changed
-                        || fg_above_attempts > 0
+                        || (fg_above_attempts > 0 && fg_above_attempts < 3)
                         || yielded_notopmost
-                        || last_enum_check.elapsed() >= Duration::from_millis(450);
+                        || last_enum_check.elapsed() >= yield_check_gap;
                     fg_just_changed = false;
                     last_topmost_check = Instant::now();
-                    let our_hwnd_opt = if is_win7_ulw {
-                        win7_layered::hwnd()
-                    } else {
-                        win.hwnd()
-                            .ok()
-                            .map(|h| h.0 as windows_sys::Win32::Foundation::HWND)
-                    };
-                    if let Some(our_hwnd) = our_hwnd_opt {
+                    if let Some(our_hwnd) = win_our_hwnd_opt {
                         if !win_is_iconic(our_hwnd) {
-                            let yield_action = if run_enum {
-                                win_detect_yield_action(our_hwnd, fg_raw, yield_on_fullscreen)
+                            let yield_res = if run_enum {
+                                last_enum_check = Instant::now();
+                                win_detect_yield_action(
+                                    our_hwnd,
+                                    fg_raw,
+                                    yield_on_fullscreen,
+                                    heavy_gpu_now,
+                                )
                             } else {
-                                WinYieldAction::None
+                                WinYieldScanResult {
+                                    action: WinYieldAction::None,
+                                    fg_above_our: false,
+                                }
                             };
 
-                            match yield_action {
+                            match yield_res.action {
                                 WinYieldAction::DemoteBehind(target_raw) => {
                                     fg_above_attempts = 0;
                                     let needs_demote = !yielded_notopmost
@@ -5525,7 +6510,6 @@ fn start_hit_test_loop(
                                             });
                                         }
                                     }
-                                    last_enum_check = Instant::now();
                                 }
                                 WinYieldAction::PlaceBelowTopmost(target_raw) => {
                                     fg_above_attempts = 0;
@@ -5552,11 +6536,9 @@ fn start_hit_test_loop(
                                             }
                                         });
                                     }
-                                    last_enum_check = Instant::now();
                                 }
                                 WinYieldAction::HoldBelow => {
                                     fg_above_attempts = 0;
-                                    last_enum_check = Instant::now();
                                 }
                                 WinYieldAction::None => {
                                     if yielded_notopmost && run_enum {
@@ -5576,19 +6558,10 @@ fn start_hit_test_loop(
                                             });
                                         }
                                         last_topmost_reassert = Instant::now();
-                                        last_enum_check = Instant::now();
                                     } else if !yielded_notopmost {
                                         let lost_topmost = !win_is_topmost(our_hwnd);
-                                        let fg_above = if !lost_topmost
-                                            && run_enum
-                                            && !fg_raw.is_null()
-                                            && fg_raw != our_hwnd
-                                        {
-                                            last_enum_check = Instant::now();
-                                            win_window_is_above(fg_raw, our_hwnd)
-                                        } else {
-                                            false
-                                        };
+                                        let fg_above =
+                                            !lost_topmost && run_enum && yield_res.fg_above_our;
 
                                         if !lost_topmost && !fg_above {
                                             if run_enum {
@@ -5695,17 +6668,22 @@ fn start_hit_test_loop(
             let alt_override = input_hook::is_alt_pressed();
             let effective_locked = locked && !alt_override;
 
-            // Map window-relative (rx, ry) into exact pet-local (pet_rx, pet_ry),
-            // since at small scales (20%..90%) the pet is anchored bottom-right inside a min-safe menu window!
+            // Map window-relative (rx, ry) into exact pet-local (pet_rx, pet_ry):
+            // - In 2D mode (and Win7 ULW), when the window hits a min floor larger than `base * scale`,
+            //   `catEngine.ts` anchors the pet bottom-right (`offsetX = cw - drawW`, `offsetY = ch - drawH`).
+            // - In 3D mode, `catEngine3d.ts` always frames the pet centered across the full `#pet-stage`.
             let (bw, bh) = base_dimensions(layout_str);
             let win_log_w = (w / sf).max(1.0);
             let win_log_h = (h / sf).max(1.0);
-            let pet_w_frac = ((bw * cur_scale) / win_log_w).clamp(0.05, 1.0);
-            let pet_h_frac = ((bh * cur_scale) / win_log_h).clamp(0.05, 1.0);
-            let pet_x0 = 1.0 - pet_w_frac;
-            let pet_y0 = 1.0 - pet_h_frac;
-            let pet_rx = (rx - pet_x0) / pet_w_frac;
-            let pet_ry = (ry - pet_y0) / pet_h_frac;
+            let (pet_rx, pet_ry) = if is_2d_stage {
+                let pet_w_frac = ((bw * cur_scale) / win_log_w).clamp(0.05, 1.0);
+                let pet_h_frac = ((bh * cur_scale) / win_log_h).clamp(0.05, 1.0);
+                let pet_x0 = 1.0 - pet_w_frac;
+                let pet_y0 = 1.0 - pet_h_frac;
+                ((rx - pet_x0) / pet_w_frac, (ry - pet_y0) / pet_h_frac)
+            } else {
+                (rx, ry)
+            };
             let inside_pet = pet_rx >= 0.0 && pet_rx <= 1.0 && pet_ry >= 0.0 && pet_ry <= 1.0;
 
             let cur_peek = peek_edge_state
@@ -5729,6 +6707,8 @@ fn start_hit_test_loop(
             } else {
                 (false, false)
             };
+            #[cfg(target_os = "linux")]
+            let _ = over_interactive;
             // While click-through is locked (and Alt is not held), suppress petting hover so users
             // aren't misled by squinting eyes when the cat is intentionally click-through.
             let over_cat = if effective_locked { false } else { raw_over_cat };
@@ -5738,12 +6718,14 @@ fn start_hit_test_loop(
                 win7_layered::set_over_cat(over_cat);
             }
 
+            #[cfg(not(target_os = "linux"))]
             let over_banner = is_banner && inside && ry <= banner_hit_ry_limit(win_log_h);
             let over_bubble = {
                 let hits = status_bubble_hits.lock().unwrap();
                 hit_test::status_bubble_captures_cursor(&hits, rx, ry)
             };
             // The picker lives inside the pet window, unlike the separate side menu.
+            #[cfg(not(target_os = "linux"))]
             let over_tail_picker =
                 inside && tail_picker_captures_cursor(picker_bounds, rx, ry, !is_win7_ulw);
 
@@ -5770,15 +6752,8 @@ fn start_hit_test_loop(
                     win_press_start = None;
                 } else if !win_lbtn_was_down && lbtn {
                     let hit_pet = if over_interactive {
-                        win.hwnd()
-                            .ok()
-                            .map(|h| {
-                                win_point_belongs_to_pet(
-                                    cx,
-                                    cy,
-                                    h.0 as windows_sys::Win32::Foundation::HWND,
-                                )
-                            })
+                        win_our_hwnd_opt
+                            .map(|h| win_point_belongs_to_pet(cx, cy, h))
                             .unwrap_or(false)
                     } else {
                         false
@@ -5871,7 +6846,7 @@ fn start_hit_test_loop(
                     let actual_opt = if is_win7_ulw {
                         win7_layered::is_click_through()
                     } else {
-                        win_is_click_through(&win)
+                        win_our_hwnd_opt.and_then(win_is_click_through_hwnd)
                     };
                     if let Some(actual_transparent) = actual_opt {
                         if actual_transparent != should_ignore {
@@ -5940,11 +6915,11 @@ fn start_hit_test_loop(
             let cursor_moved = last_cursor.0 == i32::MIN
                 || (cx - last_cursor.0).abs() > 1
                 || (cy - last_cursor.1).abs() > 1;
-            let game_now = game_detect::is_game_active();
+            let game_now = game_detect::is_heavy_gpu_app_active();
             let min_emit_gap = if inside_pet {
                 Duration::from_millis(30)
             } else if game_now {
-                Duration::from_millis(65)
+                Duration::from_millis(90)
             } else {
                 Duration::from_millis(45)
             };
@@ -5968,7 +6943,7 @@ fn start_hit_test_loop(
                 );
             }
 
-            // Adaptive polling interval: fast 25ms near/over pet window, low-overhead 50-65ms elsewhere!
+            // Adaptive polling interval: fast 25ms near/over pet window, low-overhead 50-80ms elsewhere!
             let near_window = rx >= -0.15 && rx <= 1.15 && ry >= -0.15 && ry <= 1.15;
             #[cfg(target_os = "macos")]
             let mac_drag_armed = mac_press_start.is_some();
@@ -5984,7 +6959,7 @@ fn start_hit_test_loop(
             {
                 25
             } else if game_now {
-                65
+                80
             } else {
                 50
             };
@@ -6887,15 +7862,18 @@ pub fn run() {
 
     let run_result = tauri::Builder::default()
         .manage(handover_stage::HandoverStage::default())
+        .manage(bubble_headroom::BubbleHeadroom::default())
         .manage(AppState {
             settings: settings_arc,
             menu_open,
+            menu_anchor_tray: Arc::new(AtomicBool::new(false)),
             tail_picker_bounds: Arc::new(Mutex::new(None)),
             status_bubble_hits: Arc::new(Mutex::new(Vec::new())),
             menu_creating,
             live_creating: Arc::new(AtomicBool::new(false)),
             menu_close_gen: Arc::new(AtomicU64::new(0)),
             menu_opened_at,
+            menu_last_hidden_at: Arc::new(Mutex::new(Instant::now() - Duration::from_secs(10))),
             dragging,
             mcp_enabled,
             update_banner_open,
@@ -6905,6 +7883,8 @@ pub fn run() {
             peek_preview_edge: Arc::new(Mutex::new("none".to_string())),
         })
         .setup(move |app| {
+            handover_stage::init_main_thread();
+            bubble_headroom::init_main_thread();
             let handle = app.handle().clone();
             let _ = APP_HANDLE_FOR_SHUTDOWN.set(handle.clone());
             let s = settings_for_setup.lock().unwrap().clone();
@@ -6925,6 +7905,7 @@ pub fn run() {
                         #[cfg(not(target_os = "macos"))]
                         let _ = scale_factor;
                         handover_stage::dpi_changed(&stage_handle);
+                        bubble_headroom::dpi_changed(&stage_handle);
                     }
                     #[cfg(target_os = "macos")]
                     tauri::WindowEvent::Moved(pos) => {
@@ -6942,6 +7923,16 @@ pub fn run() {
                 });
                 #[cfg(target_os = "linux")]
                 linux_webview::configure_transparent_webview(&win)?;
+                #[cfg(windows)]
+                let allow_small_min_size = !win_needs_win7_ulw();
+                #[cfg(not(windows))]
+                let allow_small_min_size = true;
+                if allow_small_min_size {
+                    // Override OS/WM default minimum track sizes (Windows SM_CXMINTRACK ~136px,
+                    // macOS AppKit / Linux GTK geometry hints) so small pet scales (20%-30%,
+                    // down to 100x100 logical px) shrink cleanly without clamping or hitbox drift.
+                    let _ = win.set_min_size(Some(Size::Logical(LogicalSize::new(60.0, 60.0))));
+                }
                 let (win_w, win_h) = window_dimensions(&s.keyboard_layout, s.scale);
                 let _ = win.set_size(Size::Logical(LogicalSize::new(win_w, win_h)));
                 #[cfg(not(target_os = "macos"))]
@@ -7061,6 +8052,9 @@ pub fn run() {
             #[cfg(windows)]
             win_start_single_instance_wake_listener(handle.clone());
             updater::start_background_update_checker(handle.clone());
+            std::thread::spawn(|| {
+                companion_hooks::repair_legacy_companion_hooks_on_startup();
+            });
 
             let http_handle = handle.clone();
             let agent_handle = handle.clone();
@@ -7214,6 +8208,7 @@ pub fn run() {
             trim_idle_memory,
             get_cats,
             get_game_active,
+            get_gpu_eco_active,
             get_tablet_active,
             get_gamepad_active,
             get_admin_status,
@@ -7230,6 +8225,11 @@ pub fn run() {
             set_autostart_mode,
             open_context_menu,
             close_context_menu,
+            get_pet_runtime_status,
+            set_pet_visible_from_menu,
+            toggle_pause_guard_from_menu,
+            get_display_selector_state,
+            select_display_from_menu,
             close_live_capture_window,
             open_tail_picker_from_menu,
             start_treat_feed_from_menu,
@@ -7260,6 +8260,7 @@ pub fn run() {
             open_release_page,
             handover_stage::begin_handover_stage,
             handover_stage::end_handover_stage,
+            bubble_headroom::set_agent_bubble_headroom,
             get_pause_hotkey_status,
             quit_app,
         ])
@@ -7556,6 +8557,49 @@ mod side_menu_layout_tests {
         assert_eq!(mx, 1580 - 298 - 10);
         assert!(mx + menu.0 <= pet.0);
         assert_eq!(my, 620 + 410 - 568);
+    }
+
+    #[test]
+    fn places_tray_menu_cleanly_on_all_taskbar_edges_and_overflow_drawer() {
+        let full = (0, 0, 1920, 1080);
+        let menu = (298, 608);
+        let pad = 10;
+
+        // Bottom taskbar (standard Windows): anchored directly above taskbar, horizontally centered over icon & clamped
+        let work_bottom = (0, 0, 1920, 1032);
+        let (bx, by) = super::compute_tray_menu_pos((1750, 1056), full, work_bottom, menu, pad);
+        assert_eq!(bx, 1750 - 149);
+        assert_eq!(by, 1032 - 608 - 10);
+
+        // Win11 hidden-icons overflow popup near right edge: clamps cleanly to right margin and sits snug above taskbar
+        let (ox, oy) = super::compute_tray_menu_pos((1850, 960), full, work_bottom, menu, pad);
+        assert_eq!(ox, 1920 - 298 - 10);
+        assert_eq!(oy, 1032 - 608 - 10);
+
+        // Top taskbar: opens cleanly below top bar
+        let work_top = (0, 48, 1920, 1032);
+        let (tx, ty) = super::compute_tray_menu_pos((1700, 20), full, work_top, menu, pad);
+        assert_eq!(tx, 1700 - 149);
+        assert_eq!(ty, 48 + 10);
+
+        // Left vertical taskbar: opens cleanly to right of taskbar
+        let work_left = (64, 0, 1856, 1080);
+        let (lx, ly) = super::compute_tray_menu_pos((32, 950), full, work_left, menu, pad);
+        assert_eq!(lx, 64 + 10);
+        assert_eq!(ly, 1080 - 608 - 10);
+
+        // Right vertical taskbar: opens cleanly to left of taskbar
+        let work_right = (0, 0, 1856, 1080);
+        let (rx, ry) = super::compute_tray_menu_pos((1890, 950), full, work_right, menu, pad);
+        assert_eq!(rx, 1856 - 298 - 10);
+        assert_eq!(ry, 1080 - 608 - 10);
+
+        // Negative-X secondary monitor (150% DPI scaled work area)
+        let full_sec = (-2880, 0, 2880, 1620);
+        let work_sec = (-2880, 0, 2880, 1548);
+        let (sx, sy) = super::compute_tray_menu_pos((-120, 1580), full_sec, work_sec, (447, 912), 15);
+        assert_eq!(sx, -447 - 15);
+        assert_eq!(sy, 1548 - 912 - 15);
     }
 
     #[test]
@@ -8251,5 +9295,119 @@ mod side_menu_layout_tests {
         cache.store_full(true, 2.0, 10, 20, 400, 400, t0);
         cache.invalidate();
         assert!(cache.get_fresh(t0, ttl).is_none());
+    }
+
+    #[test]
+    fn macos_tray_menu_frame_appkit_handles_retina_notch_fullscreen_multimonitor_and_dock() {
+        let w = super::SIDE_MENU_LOGICAL_W;
+        let max_h = 608.0;
+        let pad = 10.0;
+
+        // 1. Retina 2x primary (non-notch 1440x900 logical pts, 25pt menu bar, 64pt bottom Dock)
+        let (ox, oy, mw, mh) = super::compute_macos_tray_menu_frame_appkit(
+            (1200.0, 875.0),
+            (0.0, 0.0, 1440.0, 900.0),
+            (0.0, 64.0, 1440.0, 811.0),
+            w,
+            max_h,
+            pad,
+        );
+        assert_eq!((mw, mh), (298.0, 608.0));
+        assert_eq!(ox, 1200.0 - 149.0);
+        assert_eq!(oy, 872.0 - 6.0 - 608.0);
+        assert!(oy >= 64.0 + pad && oy + mh <= 872.0 - 6.0 + 1e-6);
+
+        // 2. Notch MacBook Pro 14" (1512x982 pts, 37pt notch menu bar -> visible top 945, 70pt bottom Dock)
+        // Clicking near right bezel clamps cleanly inside right margin while clearing notch menu bar
+        let (nx, ny, nw, nh) = super::compute_macos_tray_menu_frame_appkit(
+            (1450.0, 945.0),
+            (0.0, 0.0, 1512.0, 982.0),
+            (0.0, 70.0, 1512.0, 875.0),
+            w,
+            max_h,
+            pad,
+        );
+        assert_eq!((nw, nh), (298.0, 608.0));
+        assert_eq!(nx, 1512.0 - 298.0 - pad);
+        assert_eq!(ny, 945.0 - 6.0 - 608.0);
+        assert!(ny + nh <= 945.0 - 6.0 + 1e-6);
+
+        // 3. Fullscreen Space where `visibleFrame == frame` (auto-hiding menu bar):
+        // ceiling must still drop at least 28pt below top of screen even when cursor is at y=980
+        let (fx, fy, fw, fh) = super::compute_macos_tray_menu_frame_appkit(
+            (1280.0, 980.0),
+            (0.0, 0.0, 1512.0, 982.0),
+            (0.0, 0.0, 1512.0, 982.0),
+            w,
+            max_h,
+            pad,
+        );
+        assert_eq!((fw, fh), (298.0, 608.0));
+        assert_eq!(fx, 1280.0 - 149.0);
+        assert_eq!(fy, (982.0 - 28.0) - 6.0 - 608.0);
+        assert!(fy + fh <= 982.0 - 28.0 - 6.0 + 1e-6);
+
+        // 4. Negative-X external display (-2304, 120, 2304x1296, visibleFrame height 1271)
+        let (ex_r, ey_r, ew_r, eh_r) = super::compute_macos_tray_menu_frame_appkit(
+            (-100.0, 1391.0),
+            (-2304.0, 120.0, 2304.0, 1296.0),
+            (-2304.0, 120.0, 2304.0, 1271.0),
+            w,
+            max_h,
+            pad,
+        );
+        assert_eq!((ew_r, eh_r), (298.0, 608.0));
+        assert_eq!(ex_r, -298.0 - pad);
+        assert_eq!(ey_r, (120.0 + 1296.0 - 28.0) - 6.0 - 608.0);
+
+        let (ex_l, _, _, _) = super::compute_macos_tray_menu_frame_appkit(
+            (-2280.0, 1391.0),
+            (-2304.0, 120.0, 2304.0, 1296.0),
+            (-2304.0, 120.0, 2304.0, 1271.0),
+            w,
+            max_h,
+            pad,
+        );
+        assert_eq!(ex_l, -2304.0 + pad);
+
+        // 5. Dock on LEFT: clamps cleanly to right of left Dock
+        let (lx, ly, lw, lh) = super::compute_macos_tray_menu_frame_appkit(
+            (40.0, 945.0),
+            (0.0, 0.0, 1512.0, 982.0),
+            (72.0, 0.0, 1440.0, 945.0),
+            w,
+            max_h,
+            pad,
+        );
+        assert_eq!((lw, lh), (298.0, 608.0));
+        assert_eq!(lx, 72.0 + pad);
+        assert!(ly >= pad && ly + lh <= 945.0 - 6.0 + 1e-6);
+
+        // 6. Dock on RIGHT: clamps cleanly to left of right Dock
+        let (rx, ry, rw, rh) = super::compute_macos_tray_menu_frame_appkit(
+            (1480.0, 945.0),
+            (0.0, 0.0, 1512.0, 982.0),
+            (0.0, 0.0, 1440.0, 945.0),
+            w,
+            max_h,
+            pad,
+        );
+        assert_eq!((rw, rh), (298.0, 608.0));
+        assert_eq!(rx, 1440.0 - 298.0 - pad);
+        assert!(rx + rw <= 1440.0 - pad + 1e-6);
+        assert!(ry >= pad);
+
+        // 7. Short display with bottom Dock: shrinks height below 360 so it never overlaps Dock
+        let (_sx, sy, _sw, sh) = super::compute_macos_tray_menu_frame_appkit(
+            (700.0, 395.0),
+            (0.0, 0.0, 1024.0, 420.0),
+            (0.0, 64.0, 1024.0, 331.0),
+            w,
+            max_h,
+            pad,
+        );
+        assert!(sh < 360.0 && sh >= 240.0);
+        assert!(sy >= 64.0 + pad, "menu bottom must stay above bottom Dock");
+        assert!(sy + sh <= 420.0 - 28.0 + 1e-6, "menu top must stay below menu bar");
     }
 }

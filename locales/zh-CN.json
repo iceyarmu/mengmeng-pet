@@ -180,7 +180,21 @@
     "treat_flavor_tuna": "金枪鱼",
     "treat_flavor_chicken": "鲜鸡肉",
     "treat_flavor_salmon": "三文鱼",
-    "treat_flavor_bonito": "海盐鲣鱼"
+    "treat_flavor_bonito": "海盐鲣鱼",
+    "nametag_short": "小鱼猫牌",
+    "nametag_placeholder": "输入猫咪名字…",
+    "nametag_clear_title": "清除猫牌名字",
+    "nametag_material_short": "鱼牌质感",
+    "pet_hidden_banner": "小猫已隐藏",
+    "pet_paused_banner": "已暂停监听并隐藏",
+    "show_pet_btn": "显示小猫",
+    "resume_pet_btn": "恢复监听",
+    "toggle_pet_visible": "显示桌面小猫",
+    "toggle_pause_guard": "暂停监听并隐藏（防反作弊）",
+    "display_short": "显示屏幕",
+    "display_free": "自由摆放",
+    "display_primary": "主显示器",
+    "display_nth": "显示器 {n}"
   },
   "breeds": {
     "black": "经典小黑猫",

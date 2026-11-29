@@ -1,5 +1,7 @@
 import { KuroCatEngine } from './catEngine';
 import type { CollarColorId, KuroCatEngine3D } from './catEngine3d';
+import { buildNameTagConfigForCat, type CatNameTagMap } from './catNameTag';
+import { getActiveLocale, setActiveLocale } from './i18n';
 import { DEFAULT_TAIL_KEY_IDS, type KeyboardOrientation, type TailKeyMode } from './tailKeyTypes';
 import type { GamepadInputState } from './gamepadTypes';
 import { BUILTIN_WEB_CATS } from '../website/src/builtinCats';
@@ -10,7 +12,7 @@ import {
   resolveKeyByVk,
   type KeyboardLayoutId,
 } from './keyboardLayout';
-import type { TreatFlavor } from './treatTypes';
+import type { TreatFlavor, TreatStatusSnapshot } from './treatTypes';
 
 function normalizeTreatFlavor(raw: unknown): TreatFlavor {
   return raw === 'chicken' || raw === 'salmon' || raw === 'bonito' ? raw : 'tuna';
@@ -23,6 +25,9 @@ interface AndroidSettingsPayload {
   catBreed?: string;
   renderMode?: RenderMode;
   collarColor?: CollarColorId;
+  catNameTags?: CatNameTagMap;
+  language?: string;
+  resolvedLocale?: string;
   laoWuHandover?: boolean;
   keyboardLayout?: KeyboardLayoutId;
   keyboardOrientation?: KeyboardOrientation;
@@ -66,6 +71,9 @@ let lastOrient: KeyboardOrientation | null = null;
 let lastTailKeyMode: TailKeyMode | null = null;
 let currentRenderMode: RenderMode = '2d';
 let currentCollar: CollarColorId = 'none';
+let currentLanguage: string | undefined;
+let currentResolvedLocale: string | undefined;
+let currentCatNameTags: CatNameTagMap | undefined;
 let currentLaoWuHandover = true;
 let currentTailKeyMode: TailKeyMode = 'smart';
 let currentHeadphones = false;
@@ -78,6 +86,10 @@ let currentPrivacyMode = false;
 let currentShowBubbles = true;
 let currentTreatFlavor: TreatFlavor = 'tuna';
 let treatActive = false;
+let suppressTreatEndSync = false;
+let treatSessionId = 0;
+let previewPettingActive = false;
+let previewTouchStartedInTreat = false;
 let currentSkin = BUILTIN_WEB_CATS[0];
 
 function shouldUseGamepadNow(): boolean {
@@ -93,6 +105,95 @@ function normalizeCollar(raw: unknown): CollarColorId {
 
 function normalizeRenderMode(raw: unknown): RenderMode {
   return raw === '3d' || raw === '3d-flat' ? raw : '2d';
+}
+
+function getActiveEngine(): KuroCatEngine | KuroCatEngine3D {
+  return active3d && engine3d ? engine3d : engine;
+}
+
+function getActiveCanvas(): HTMLCanvasElement {
+  return active3d && engine3d ? canvas3d : canvas;
+}
+
+function normalizedToClientPoint(nx: number, ny: number): { clientX: number; clientY: number } {
+  const target = getActiveCanvas();
+  const rect = target.getBoundingClientRect();
+  const clampedX = Number.isFinite(nx) ? Math.max(0, Math.min(1, nx)) : 0.5;
+  const clampedY = Number.isFinite(ny) ? Math.max(0, Math.min(1, ny)) : 0.5;
+  return {
+    clientX: rect.left + clampedX * (rect.width || target.clientWidth || 1),
+    clientY: rect.top + clampedY * (rect.height || target.clientHeight || 1),
+  };
+}
+
+interface KuroAndroidHostBridge {
+  onTreatEnded?: () => void;
+  onTreatEndedWithSession?: (sessionId: number) => void;
+  onTreatSyncActive?: (active: boolean, sessionId: number) => void;
+}
+
+function getAndroidHost(): KuroAndroidHostBridge | undefined {
+  return (window as unknown as { KuroAndroidHost?: KuroAndroidHostBridge }).KuroAndroidHost;
+}
+
+function notifyHostTreatEnded(sessionId?: number): void {
+  try {
+    const host = getAndroidHost();
+    if (!host) return;
+    if (typeof host.onTreatEndedWithSession === 'function' && typeof sessionId === 'number') {
+      host.onTreatEndedWithSession(sessionId);
+    } else {
+      host.onTreatEnded?.();
+    }
+  } catch {
+    // optional host bridge
+  }
+}
+
+function notifyHostTreatSyncActive(active: boolean, sessionId?: number): void {
+  try {
+    const host = getAndroidHost();
+    if (!host) return;
+    if (typeof host.onTreatSyncActive === 'function') {
+      host.onTreatSyncActive(
+        Boolean(active),
+        typeof sessionId === 'number' ? sessionId : treatSessionId,
+      );
+    }
+  } catch {
+    // optional host bridge
+  }
+}
+
+function stopTreatEnginesSilently(): void {
+  suppressTreatEndSync = true;
+  try {
+    engine.stopTreatMode();
+    engine3d?.stopTreatMode();
+  } finally {
+    suppressTreatEndSync = false;
+  }
+}
+
+function handleTreatUpdate(source: '2d' | '3d', st: TreatStatusSnapshot): void {
+  if (suppressTreatEndSync) return;
+  const isActiveSource = source === '3d' ? Boolean(active3d && engine3d) : !(active3d && engine3d);
+  if (!isActiveSource) return;
+  if (!st.active && treatActive) {
+    treatActive = false;
+    notifyHostTreatEnded(treatSessionId);
+  }
+}
+
+function buildCurrentNameTagConfig() {
+  return buildNameTagConfigForCat({
+    catId: currentSkin.id,
+    customCatName: currentSkin.name,
+    builtin: currentSkin.builtin !== false,
+    collarColor: currentCollar,
+    catNameTags: currentCatNameTags,
+    locale: getActiveLocale(),
+  });
 }
 
 function syncEngine3DState(prevSkinForHandover?: typeof currentSkin): void {
@@ -111,7 +212,8 @@ function syncEngine3DState(prevSkinForHandover?: typeof currentSkin): void {
   } else {
     engine3d.setCatSkin(currentSkin);
   }
-  engine3d.setCollar(currentCollar);
+  engine3d.setCollar(currentSkin.id === 'dafeiyu' ? 'none' : currentCollar);
+  engine3d.setNameTag(buildCurrentNameTagConfig());
   engine3d.setKeyboardConfig(lastLayout ?? '65', lastOrient ?? 'cat', false);
   engine3d.showKeyBubbles = currentShowBubbles;
   engine3d.setPrivacyMode(currentPrivacyMode);
@@ -124,6 +226,12 @@ function syncEngine3DState(prevSkinForHandover?: typeof currentSkin): void {
 }
 
 function activateRenderEngine(prevSkinForHandover?: typeof currentSkin): void {
+  if (treatActive && (currentPrivacyMode || currentSkin.id === 'dafeiyu')) {
+    stopTreatEnginesSilently();
+    treatActive = false;
+    notifyHostTreatEnded(treatSessionId);
+  }
+
   const want3d =
     currentRenderMode !== '2d' && currentSkin.id !== 'dafeiyu' && !webgl3dUnavailable;
   if (want3d) {
@@ -136,12 +244,7 @@ function activateRenderEngine(prevSkinForHandover?: typeof currentSkin): void {
             try {
               engine3d = new Engine3DCtor(canvas3d, { embedded: true });
               engine3d.setRenderScale(1.0);
-              engine3d.onTreatUpdate = (st) => {
-                if (!st.active && treatActive) {
-                  treatActive = false;
-                  notifyHostTreatEnded();
-                }
-              };
+              engine3d.onTreatUpdate = (st) => handleTreatUpdate('3d', st);
               syncEngine3DState();
               activateRenderEngine();
             } catch (err) {
@@ -158,10 +261,25 @@ function activateRenderEngine(prevSkinForHandover?: typeof currentSkin): void {
             activateRenderEngine();
           });
       }
+      if (treatActive) {
+        const st2d = engine.getTreatStatus();
+        if (st2d.active && st2d.flavor !== currentTreatFlavor) {
+          engine.setTreatFlavor(currentTreatFlavor);
+        }
+      }
       return;
     }
 
     const was3d = active3d;
+    const switched = !was3d;
+    if (switched) {
+      suppressTreatEndSync = true;
+      try {
+        engine.stopTreatMode();
+      } finally {
+        suppressTreatEndSync = false;
+      }
+    }
     active3d = true;
     engine.stop();
     canvas.classList.add('hidden');
@@ -173,9 +291,29 @@ function activateRenderEngine(prevSkinForHandover?: typeof currentSkin): void {
     syncEngine3DState(was3d ? prevSkinForHandover : undefined);
     engine3d.start();
     if (treatActive) {
-      engine3d.startTreatMode(currentTreatFlavor);
+      const st = engine3d.getTreatStatus();
+      if (switched || !st.active) {
+        suppressTreatEndSync = true;
+        try {
+          engine3d.startTreatMode(currentTreatFlavor);
+        } finally {
+          suppressTreatEndSync = false;
+        }
+      } else if (st.flavor !== currentTreatFlavor) {
+        engine3d.setTreatFlavor(currentTreatFlavor);
+      }
     }
   } else {
+    const was3d = active3d;
+    const switched = was3d;
+    if (switched) {
+      suppressTreatEndSync = true;
+      try {
+        engine3d?.stopTreatMode();
+      } finally {
+        suppressTreatEndSync = false;
+      }
+    }
     active3d = false;
     if (engine3d) {
       engine3d.stop();
@@ -185,27 +323,22 @@ function activateRenderEngine(prevSkinForHandover?: typeof currentSkin): void {
     engine.resize();
     engine.start();
     if (treatActive) {
-      engine.startTreatMode(currentTreatFlavor);
+      const st = engine.getTreatStatus();
+      if (switched || !st.active) {
+        suppressTreatEndSync = true;
+        try {
+          engine.startTreatMode(currentTreatFlavor);
+        } finally {
+          suppressTreatEndSync = false;
+        }
+      } else if (st.flavor !== currentTreatFlavor) {
+        engine.setTreatFlavor(currentTreatFlavor);
+      }
     }
   }
 }
 
-function notifyHostTreatEnded(): void {
-  try {
-    const host = (window as unknown as { KuroAndroidHost?: { onTreatEnded?: () => void } })
-      .KuroAndroidHost;
-    host?.onTreatEnded?.();
-  } catch {
-    // optional host bridge
-  }
-}
-
-engine.onTreatUpdate = (st) => {
-  if (!st.active && treatActive) {
-    treatActive = false;
-    notifyHostTreatEnded();
-  }
-};
+engine.onTreatUpdate = (st) => handleTreatUpdate('2d', st);
 
 function computeKeySoundPan(vk: number): number {
   const kbLayout: KeyboardLayoutId = normalizeKeyboardLayout(engine.keyboardLayout);
@@ -238,6 +371,17 @@ function tapVk(vk: number, delayMs: number, holdMs = 82, fromDirectClick = false
 
 function applySettings(payload: AndroidSettingsPayload): void {
   if (!payload || typeof payload !== 'object') return;
+  if (payload.language !== undefined) {
+    currentLanguage = payload.language;
+  }
+  if (payload.resolvedLocale !== undefined) {
+    currentResolvedLocale = payload.resolvedLocale;
+  }
+  setActiveLocale(currentLanguage, currentResolvedLocale);
+  if (payload.catNameTags !== undefined) {
+    currentCatNameTags = payload.catNameTags;
+  }
+
   const prevSkin = currentSkin;
   const breedId = payload.catBreed || lastBreedId || 'black';
   const skin = BUILTIN_WEB_CATS.find((c) => c.id === breedId) ?? BUILTIN_WEB_CATS[0];
@@ -266,6 +410,10 @@ function applySettings(payload: AndroidSettingsPayload): void {
     lastBreedId = skin.id;
     needsResize = true;
   }
+
+  const nameTagCfg = buildCurrentNameTagConfig();
+  engine.setNameTag(nameTagCfg);
+  engine3d?.setNameTag(nameTagCfg);
 
   const layout: KeyboardLayoutId =
     payload.keyboardLayout !== undefined
@@ -303,11 +451,13 @@ function applySettings(payload: AndroidSettingsPayload): void {
   if (typeof payload.privacyMode === 'boolean' && payload.privacyMode !== currentPrivacyMode) {
     currentPrivacyMode = payload.privacyMode;
     engine.setPrivacyMode(currentPrivacyMode);
-    if (currentPrivacyMode && treatActive) {
+    if (
+      currentPrivacyMode &&
+      (treatActive || engine.getTreatStatus().active || Boolean(engine3d?.getTreatStatus().active))
+    ) {
+      stopTreatEnginesSilently();
       treatActive = false;
-      engine.stopTreatMode();
-      engine3d?.stopTreatMode();
-      notifyHostTreatEnded();
+      notifyHostTreatEnded(treatSessionId);
     }
   }
   if (typeof payload.headphones === 'boolean') {
@@ -524,48 +674,137 @@ const bridge = {
     }
   },
 
-  startTreat(flavor?: string): void {
-    if (currentPrivacyMode || currentSkin.id === 'dafeiyu') return;
+  startTreat(flavor?: string, sessionId?: number): void {
+    if (typeof sessionId === 'number' && Number.isFinite(sessionId)) {
+      treatSessionId = sessionId;
+    }
+    if (currentPrivacyMode || currentSkin.id === 'dafeiyu') {
+      stopTreatEnginesSilently();
+      treatActive = false;
+      notifyHostTreatEnded(treatSessionId);
+      return;
+    }
     cancelPetBurst();
     currentTreatFlavor = normalizeTreatFlavor(flavor ?? currentTreatFlavor);
-    treatActive = true;
-    if (active3d && engine3d) {
-      engine.stopTreatMode();
-      engine3d.startTreatMode(currentTreatFlavor);
-    } else {
-      engine3d?.stopTreatMode();
-      engine.startTreatMode(currentTreatFlavor);
+    suppressTreatEndSync = true;
+    try {
+      treatActive = true;
+      if (active3d && engine3d) {
+        engine.stopTreatMode();
+        engine3d.startTreatMode(currentTreatFlavor);
+      } else {
+        engine3d?.stopTreatMode();
+        engine.startTreatMode(currentTreatFlavor);
+      }
+    } finally {
+      suppressTreatEndSync = false;
     }
   },
 
-  stopTreat(): void {
-    if (!treatActive) return;
+  stopTreat(sessionId?: number): void {
+    if (typeof sessionId === 'number' && Number.isFinite(sessionId)) {
+      treatSessionId = sessionId;
+    }
     treatActive = false;
-    engine.stopTreatMode();
-    engine3d?.stopTreatMode();
+    stopTreatEnginesSilently();
   },
 
-  setTreatPointer(nx: number, ny: number, pressed: boolean): void {
-    if (!treatActive) return;
-    const target = active3d && engine3d ? canvas3d : canvas;
-    const rect = target.getBoundingClientRect();
-    const clampedX = Number.isFinite(nx) ? Math.max(0, Math.min(1, nx)) : 0.5;
-    const clampedY = Number.isFinite(ny) ? Math.max(0, Math.min(1, ny)) : 0.5;
-    const clientX = rect.left + clampedX * (rect.width || target.clientWidth || 1);
-    const clientY = rect.top + clampedY * (rect.height || target.clientHeight || 1);
-    if (active3d && engine3d) engine3d.setTreatPointer(clientX, clientY, Boolean(pressed));
-    else engine.setTreatPointer(clientX, clientY, Boolean(pressed));
+  setTreatPointer(nx: number, ny: number, pressed = true): void {
+    const activeEngine = getActiveEngine();
+    if (!treatActive) {
+      if (activeEngine.getTreatStatus().active) {
+        treatActive = true;
+        notifyHostTreatSyncActive(true, treatSessionId);
+      } else {
+        return;
+      }
+    }
+    const { clientX, clientY } = normalizedToClientPoint(nx, ny);
+    activeEngine.setTreatPointer(clientX, clientY, Boolean(pressed));
+  },
+
+  onPreviewTouch(
+    phase: 'down' | 'move' | 'up' | 'cancel',
+    nx: number,
+    ny: number,
+    rubbing = false,
+    isTap = false,
+  ): void {
+    const activeEngine = getActiveEngine();
+    const engineTreatActive = activeEngine.getTreatStatus().active;
+    if (!treatActive && engineTreatActive) {
+      treatActive = true;
+      notifyHostTreatSyncActive(true, treatSessionId);
+    } else if (treatActive && !engineTreatActive) {
+      treatActive = false;
+      notifyHostTreatEnded(treatSessionId);
+    }
+
+    if (phase === 'down') {
+      previewTouchStartedInTreat = treatActive;
+      previewPettingActive = false;
+    }
+
+    if (treatActive) {
+      if (previewPettingActive) {
+        previewPettingActive = false;
+        if (active3d && engine3d) engine3d.onWindowCursor(-1, -1, false);
+        else engine.onWindowCursor(-1, -1, false, 'touch');
+      }
+      const { clientX, clientY } = normalizedToClientPoint(nx, ny);
+      activeEngine.setTreatPointer(clientX, clientY, phase === 'down' || phase === 'move');
+      if (phase === 'up' || phase === 'cancel') {
+        previewTouchStartedInTreat = false;
+      }
+      return;
+    }
+
+    if (phase === 'down') {
+      return;
+    }
+    if (phase === 'move') {
+      if (rubbing) {
+        previewPettingActive = true;
+        const clampedX = Number.isFinite(nx) ? Math.max(0, Math.min(1, nx)) : 0.5;
+        const clampedY = Number.isFinite(ny) ? Math.max(0, Math.min(1, ny)) : 0.5;
+        if (active3d && engine3d) engine3d.onWindowCursor(clampedX, clampedY, true);
+        else engine.onWindowCursor(clampedX, clampedY, true, 'touch');
+      }
+      return;
+    }
+    if (phase === 'up') {
+      const startedInTreat = previewTouchStartedInTreat;
+      previewTouchStartedInTreat = false;
+      if (rubbing || previewPettingActive) {
+        previewPettingActive = false;
+        if (active3d && engine3d) engine3d.onWindowCursor(-1, -1, false);
+        else engine.onWindowCursor(-1, -1, false, 'touch');
+      } else if (isTap && !startedInTreat) {
+        bridge.tapAt(nx, ny);
+      }
+      return;
+    }
+    if (phase === 'cancel') {
+      previewTouchStartedInTreat = false;
+      if (rubbing || previewPettingActive) {
+        previewPettingActive = false;
+        if (active3d && engine3d) engine3d.onWindowCursor(-1, -1, false);
+        else engine.onWindowCursor(-1, -1, false, 'touch');
+      }
+    }
   },
 
   setPrivacyMode(active: boolean): void {
     currentPrivacyMode = Boolean(active);
     engine.setPrivacyMode(currentPrivacyMode);
     engine3d?.setPrivacyMode(currentPrivacyMode);
-    if (currentPrivacyMode && treatActive) {
+    if (
+      currentPrivacyMode &&
+      (treatActive || engine.getTreatStatus().active || Boolean(engine3d?.getTreatStatus().active))
+    ) {
+      stopTreatEnginesSilently();
       treatActive = false;
-      engine.stopTreatMode();
-      engine3d?.stopTreatMode();
-      notifyHostTreatEnded();
+      notifyHostTreatEnded(treatSessionId);
     }
   },
 

@@ -82,7 +82,7 @@ pub(crate) fn looks_like_password_field_label(raw: &str) -> bool {
     if trimmed.is_empty() || trimmed.chars().count() > 64 {
         return false;
     }
-    let lower = trimmed.to_ascii_lowercase();
+    let lower = trimmed.to_lowercase();
 
     // Explicit denylist prevents false positives on search bars, browser omniboxes, account/OTP
     // fields, or chat/editor inputs whose surrounding copy mentions passwords.
@@ -127,12 +127,27 @@ pub(crate) fn looks_like_password_field_label(raw: &str) -> bool {
         "editor",
         "console",
         "terminal",
+        "pesquisar",
+        "buscar",
+        "suche",
+        "поиск",
+        "検索",
+        "검색",
     ];
     if DENY_SUBSTRINGS.iter().any(|bad| lower.contains(bad)) {
         return false;
     }
 
-    if trimmed.contains("密码") || trimmed.contains("口令") {
+    if trimmed.contains("密码")
+        || trimmed.contains("口令")
+        || trimmed.contains("パスワード")
+        || trimmed.contains("비밀번호")
+        || trimmed.contains("암호")
+        || lower.contains("пароль")
+        || lower.contains("contraseña")
+        || lower.contains("contrasena")
+        || lower.contains("mot de passe")
+    {
         return true;
     }
 
@@ -162,7 +177,16 @@ pub(crate) fn looks_like_password_field_label(raw: &str) -> bool {
     for tok in &tokens {
         if matches!(
             tok.as_str(),
-            "password" | "passcode" | "passwd" | "passphrase" | "pwd" | "pin"
+            "password"
+                | "passcode"
+                | "passwd"
+                | "passphrase"
+                | "pwd"
+                | "pin"
+                | "senha"
+                | "passwort"
+                | "kennwort"
+                | "clave"
         ) {
             return true;
         }
@@ -173,13 +197,15 @@ pub(crate) fn looks_like_password_field_label(raw: &str) -> bool {
 #[cfg(any(windows, target_os = "macos", test))]
 const MAX_SLOW_BREAKER_PIDS: usize = 64;
 #[cfg(any(windows, target_os = "macos", test))]
-const UIA_SLOW_STRIKE_MS: u64 = 22;
+const UIA_SLOW_STRIKE_MS: u64 = 14;
 #[cfg(any(windows, target_os = "macos", test))]
-const UIA_HARD_STALL_MS: u64 = 55;
+const UIA_HARD_STALL_MS: u64 = 40;
 #[cfg(any(windows, target_os = "macos", test))]
-const UIA_BREAKER_FIRST_COOLDOWN: Duration = Duration::from_secs(300);
+const UIA_BREAKER_FIRST_COOLDOWN: Duration = Duration::from_secs(900); // 15 min
 #[cfg(any(windows, target_os = "macos", test))]
-const UIA_BREAKER_REPEAT_COOLDOWN: Duration = Duration::from_secs(900);
+const UIA_BREAKER_SECOND_COOLDOWN: Duration = Duration::from_secs(1800); // 30 min
+#[cfg(any(windows, target_os = "macos", test))]
+const UIA_BREAKER_MAX_COOLDOWN: Duration = Duration::from_secs(3600); // 60 min
 
 #[cfg(any(windows, target_os = "macos", test))]
 #[derive(Clone, Copy)]
@@ -191,9 +217,9 @@ struct SlowPidEntry {
 }
 
 /// Universal adaptive latency circuit breaker shared by Windows UIA and macOS AXUIElement:
-/// if cross-process accessibility polling against ANY slow/heavy app stalls (`>= 55ms` once or
-/// `>= 22ms` twice in a row), trip AX/UIA off for that PID (5 min -> 15 min) while preserving
-/// zero-cost OS checks (`ES_PASSWORD` on Windows, `IsSecureEventInputEnabled` on macOS).
+/// if cross-process accessibility polling against ANY slow/heavy app stalls (`>= 40ms` once or
+/// `>= 14ms` twice in a row), trip AX/UIA off for that PID (15 min -> 30 min -> 60 min) while
+/// preserving zero-cost OS checks (`ES_PASSWORD` on Windows, `IsSecureEventInputEnabled` on macOS).
 #[cfg(any(windows, target_os = "macos", test))]
 pub(crate) struct SlowPidBreaker {
     entries: Vec<SlowPidEntry>,
@@ -242,10 +268,10 @@ impl SlowPidBreaker {
             if ms >= UIA_HARD_STALL_MS || entry.strikes >= 2 {
                 entry.strikes = 0;
                 entry.trips = entry.trips.saturating_add(1);
-                let cd = if entry.trips >= 2 {
-                    UIA_BREAKER_REPEAT_COOLDOWN
-                } else {
-                    UIA_BREAKER_FIRST_COOLDOWN
+                let cd = match entry.trips {
+                    0 | 1 => UIA_BREAKER_FIRST_COOLDOWN,
+                    2 => UIA_BREAKER_SECOND_COOLDOWN,
+                    _ => UIA_BREAKER_MAX_COOLDOWN,
                 };
                 entry.cooldown_until = Some(now + cd);
                 return true;
@@ -312,6 +338,7 @@ mod win_impl {
     const EMBEDDED_FALLBACK_TTL_IDLE: Duration = Duration::from_millis(900);
     const EMBEDDED_FALLBACK_TTL_ACTIVE: Duration = Duration::from_millis(450);
     const IDLE_UIA_BACKOFF_TTL: Duration = Duration::from_millis(560);
+    const NEGATIVE_EXE_CACHE_TTL: Duration = Duration::from_secs(2);
     const MAX_WOKEN_HWNDS: usize = 32;
     const MAX_EXE_CACHE_PIDS: usize = 32;
 
@@ -324,6 +351,12 @@ mod win_impl {
         "acad.exe",
         "acadlt.exe",
         "accoreconsole.exe",
+        "acwebbrowser.exe",
+        "adcefwebbrowser.exe",
+        "adsso.exe",
+        "aclauncher.exe",
+        "cutecad.exe",
+        "cutocad.exe",
         "zwcad.exe",
         "zwcadm.exe",
         "zw3d.exe",
@@ -334,6 +367,7 @@ mod win_impl {
         "nanocad.exe",
         "caxa.exe",
         "caxacad.exe",
+        "caxadraft.exe",
         "revit.exe",
         "navisworks.exe",
         "archicad.exe",
@@ -397,12 +431,65 @@ mod win_impl {
         "godot.exe",
     ];
 
+    /// Unambiguous versioned CAD executable families (e.g. `zwcad2024.exe`, `gstarcad2025.exe`,
+    /// `caxa2024.exe`, `bricscad24.exe`) that ship year/edition suffixes on their main binary name.
+    const UIA_SKIP_EXE_PREFIXES: &[&str] = &[
+        "zwcad",
+        "zw3d",
+        "gstarcad",
+        "caxa",
+        "bricscad",
+        "draftsight",
+        "nanocad",
+        "cutecad",
+        "cutocad",
+    ];
+
+    /// Short CAD prefixes that require a version/edition suffix (digits, `_`, `-`, `lt`, `m`) so
+    /// unrelated binaries like `academy.exe`, `gcadapter.exe`, or `tarchive.exe` are never matched.
+    const UIA_SKIP_VERSIONED_PREFIXES: &[&str] = &["acad", "gcad", "tarch"];
+
+    fn is_cad_version_suffix(suffix: &str) -> bool {
+        if suffix.is_empty() {
+            return true;
+        }
+        let b = suffix.as_bytes()[0];
+        if b.is_ascii_digit() || b == b'_' || b == b'-' || b == b' ' {
+            return true;
+        }
+        if let Some(rest) = suffix.strip_prefix("lt") {
+            return rest.is_empty()
+                || matches!(rest.as_bytes()[0], b'0'..=b'9' | b'_' | b'-' | b' ');
+        }
+        suffix == "m"
+    }
+
     /// Microsoft Office desktop executables (Word / Excel / PowerPoint). Word 2010 and other
     /// Office builds hang or freeze their status bar / document canvas when external processes
     /// send `WM_GETOBJECT` / UIA probes during typing (#118). Native Win32 `ES_PASSWORD` dialogs
     /// (e.g. document encryption password) are checked BEFORE UIA, and embedded Chromium/WebView2
     /// sign-in popups inside Office 365 are still inspected when focused.
     const OFFICE_UIA_SKIP_EXES: &[&str] = &["winword.exe", "excel.exe", "powerpnt.exe"];
+
+    fn is_browser_exe(exe_name: &str) -> bool {
+        matches!(
+            exe_name,
+            "chrome.exe"
+                | "msedge.exe"
+                | "firefox.exe"
+                | "brave.exe"
+                | "opera.exe"
+                | "vivaldi.exe"
+                | "arc.exe"
+                | "360chrome.exe"
+                | "360se.exe"
+                | "qqbrowser.exe"
+                | "sogouexplorer.exe"
+                | "quark.exe"
+                | "waterfox.exe"
+                | "librewolf.exe"
+        )
+    }
 
     pub(super) fn is_office_exe(exe_path_or_name: &str) -> bool {
         let lower = exe_path_or_name.trim().replace('/', "\\").to_ascii_lowercase();
@@ -416,13 +503,28 @@ mod win_impl {
         if exe_name.is_empty() {
             return false;
         }
-        UIA_SKIP_EXES.contains(&exe_name)
+        if UIA_SKIP_EXES.contains(&exe_name) {
+            return true;
+        }
+        let Some(stem) = exe_name.strip_suffix(".exe") else {
+            return false;
+        };
+        if UIA_SKIP_EXE_PREFIXES
+            .iter()
+            .any(|prefix| stem.starts_with(prefix))
+        {
+            return true;
+        }
+        UIA_SKIP_VERSIONED_PREFIXES.iter().any(|prefix| {
+            stem.strip_prefix(prefix)
+                .is_some_and(is_cad_version_suffix)
+        })
     }
 
     /// Document & CAD viewport HWND classes that NEVER contain web/custom password fields
     /// (e.g. Word 2010/Office `_WwG`/`_WwF`/`_WwB`/`_WwN`/`_WwC`/`OpusApp`/`NetUIHWND`,
     /// Excel `EXCEL7`/`XLMAIN`, PowerPoint `paneClassDC`/`PPTFrameClass`, AutoCAD/MFC
-    /// viewports `AfxFrameOrView*` / `AcApDocWindow`, Scintilla editors). Embedded login popups
+    /// viewports `Afx:*` / `AfxFrameOrView*` / `AcAp*`, Scintilla editors). Embedded login popups
     /// inside Office use separate `Edit` / `Chrome_RenderWidgetHostHWND` HWNDs and still work!
     pub(super) fn is_known_document_canvas_class(class_name: &str) -> bool {
         let lower = class_name.to_ascii_lowercase();
@@ -441,6 +543,8 @@ mod win_impl {
             || lower == "mdiclass"
             || lower == "scintilla"
             || lower == "acapdocwindow"
+            || lower.starts_with("acap")
+            || lower.starts_with("afx:")
             || lower.starts_with("afxframeorview")
             || lower.starts_with("afxmdiframe")
     }
@@ -517,7 +621,9 @@ mod win_impl {
     struct Win32FocusSnapshot {
         fg: windows_sys::Win32::Foundation::HWND,
         fg_pid: u32,
+        fg_cls_name: String,
         hwnd_focus: windows_sys::Win32::Foundation::HWND,
+        focus_pid: u32,
         cls_name: String,
         is_classic_password: bool,
         is_multiline_classic_edit: bool,
@@ -535,13 +641,23 @@ mod win_impl {
             if tid == 0 {
                 return None;
             }
+            let mut fg_cls_buf = [0u16; 128];
+            let fg_cls_len = GetClassNameW(fg, fg_cls_buf.as_mut_ptr(), fg_cls_buf.len() as i32);
+            let fg_cls_name = if fg_cls_len > 0 {
+                String::from_utf16_lossy(&fg_cls_buf[..fg_cls_len as usize])
+            } else {
+                String::new()
+            };
+
             let mut info: GUITHREADINFO = std::mem::zeroed();
             info.cbSize = std::mem::size_of::<GUITHREADINFO>() as u32;
             if GetGUIThreadInfo(tid, &mut info) == 0 {
                 return Some(Win32FocusSnapshot {
                     fg,
                     fg_pid,
+                    fg_cls_name,
                     hwnd_focus: std::ptr::null_mut(),
+                    focus_pid: 0,
                     cls_name: String::new(),
                     is_classic_password: false,
                     is_multiline_classic_edit: false,
@@ -553,13 +669,18 @@ mod win_impl {
                 return Some(Win32FocusSnapshot {
                     fg,
                     fg_pid,
+                    fg_cls_name,
                     hwnd_focus,
+                    focus_pid: 0,
                     cls_name: String::new(),
                     is_classic_password: false,
                     is_multiline_classic_edit: false,
                     needs_em_probe: false,
                 });
             }
+
+            let mut focus_pid: u32 = 0;
+            let _ = GetWindowThreadProcessId(hwnd_focus, &mut focus_pid);
 
             let mut cls_buf = [0u16; 128];
             let cls_len = GetClassNameW(hwnd_focus, cls_buf.as_mut_ptr(), cls_buf.len() as i32);
@@ -586,7 +707,9 @@ mod win_impl {
             Some(Win32FocusSnapshot {
                 fg,
                 fg_pid,
+                fg_cls_name,
                 hwnd_focus,
+                focus_pid,
                 cls_name,
                 is_classic_password,
                 is_multiline_classic_edit,
@@ -608,7 +731,10 @@ mod win_impl {
     pub struct UiaDetector {
         uia: IUIAutomation,
         woken_hwnds: Vec<isize>,
-        exe_cache: Vec<(u32, String)>,
+        /// `(pid, exe_name, negative_cached_at)`: positive matches (`None`) stay cached for the
+        /// process lifetime; transient `OpenProcess` failures (`Some(Instant)`) expire after 2s so
+        /// AV/EDR denials never permanently blind CAD UIA skip checks.
+        exe_cache: Vec<(u32, String, Option<Instant>)>,
         slow_breaker: SlowPidBreaker,
         last_idle_uia: Option<((isize, isize), Instant, bool)>,
         last_em_probe: Option<(isize, Instant, bool)>,
@@ -642,8 +768,17 @@ mod win_impl {
             if pid == 0 {
                 return String::new();
             }
-            if let Some((_, name)) = self.exe_cache.iter().find(|(p, _)| *p == pid) {
-                return name.clone();
+            if let Some(pos) = self.exe_cache.iter().position(|(p, _, _)| *p == pid) {
+                let (_, ref name, neg_at) = self.exe_cache[pos];
+                if !name.is_empty() {
+                    return name.clone();
+                }
+                if let Some(at) = neg_at {
+                    if at.elapsed() < NEGATIVE_EXE_CACHE_TTL {
+                        return String::new();
+                    }
+                }
+                self.exe_cache.remove(pos);
             }
             let name = unsafe {
                 let hproc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
@@ -668,7 +803,12 @@ mod win_impl {
             if self.exe_cache.len() >= MAX_EXE_CACHE_PIDS {
                 self.exe_cache.remove(0);
             }
-            self.exe_cache.push((pid, name.clone()));
+            let neg_at = if name.is_empty() {
+                Some(Instant::now())
+            } else {
+                None
+            };
+            self.exe_cache.push((pid, name.clone(), neg_at));
             name
         }
 
@@ -848,6 +988,15 @@ mod win_impl {
                 let hwnd_focus = focus.map(|s| s.hwnd_focus).unwrap_or(std::ptr::null_mut());
                 let mut uia_resolved_inside_focus = false;
 
+                // Eliminate TOCTOU focus-switch race: if foreground switched (e.g. user clicked
+                // into AutoCAD) between inspect_win32_focus() and here, bail immediately so UIA
+                // never touches a newly focused skipped process.
+                if let Some(snap) = focus {
+                    if GetForegroundWindow() != snap.fg {
+                        return false;
+                    }
+                }
+
                 if let Ok(el) = self.uia.GetFocusedElement() {
                     let (is_pwd, resolved) = self.inspect_uia_element(&el, hwnd_focus);
                     if is_pwd {
@@ -872,15 +1021,26 @@ mod win_impl {
                     return false;
                 }
 
+                if GetForegroundWindow() != snap.fg {
+                    return false;
+                }
+
                 // Only reached for un-bridged embedded child HWNDs (e.g. WPF HwndHost + CefSharp).
                 // One-shot wake + lightweight O(depth <= 6) MSAA `accFocus` descent (never TreeScope_Subtree!).
                 if self.maybe_wake_embedded_accessibility_once(snap.hwnd_focus, &snap.cls_name) {
+                    if GetForegroundWindow() != snap.fg {
+                        return false;
+                    }
                     if let Ok(el) = self.uia.GetFocusedElement() {
                         let (is_pwd, _) = self.inspect_uia_element(&el, snap.hwnd_focus);
                         if is_pwd {
                             return true;
                         }
                     }
+                }
+
+                if GetForegroundWindow() != snap.fg {
+                    return false;
                 }
 
                 let pair = (snap.fg as isize, snap.hwnd_focus as isize);
@@ -1004,15 +1164,19 @@ mod win_impl {
 
     pub fn is_focused_password_field(mut uia: Option<&mut UiaDetector>) -> bool {
         let snap = inspect_win32_focus();
+        let own_pid = std::process::id();
         if let Some(ref s) = snap {
             // Fast, zero-IPC Win32 ES_PASSWORD bit check ALWAYS runs first — covers native
             // password dialogs even inside CAD / Office / circuit-broken processes!
             if s.is_classic_password {
                 return true;
             }
-            if s.fg_pid == std::process::id()
+            let focused_is_embedded_web = is_chromium_or_embedded_web_class(&s.cls_name);
+            if s.fg_pid == own_pid
+                || s.focus_pid == own_pid
                 || s.is_multiline_classic_edit
                 || is_known_document_canvas_class(&s.cls_name)
+                || (!focused_is_embedded_web && is_known_document_canvas_class(&s.fg_cls_name))
             {
                 return false;
             }
@@ -1024,32 +1188,30 @@ mod win_impl {
 
         let now = Instant::now();
         let fg_pid = snap.as_ref().map(|s| s.fg_pid).unwrap_or(0);
+        let focus_pid = snap.as_ref().map(|s| s.focus_pid).unwrap_or(0);
+        let focused_is_embedded_web = snap
+            .as_ref()
+            .is_some_and(|s| is_chromium_or_embedded_web_class(&s.cls_name));
+
         let mut is_browser_fg = false;
         if fg_pid != 0 {
             let exe_name = det.resolve_exe_name_cached(fg_pid);
-            is_browser_fg = matches!(
-                exe_name.as_str(),
-                "chrome.exe"
-                    | "msedge.exe"
-                    | "firefox.exe"
-                    | "brave.exe"
-                    | "opera.exe"
-                    | "vivaldi.exe"
-                    | "arc.exe"
-                    | "360chrome.exe"
-                    | "360se.exe"
-                    | "qqbrowser.exe"
-                    | "sogouexplorer.exe"
-                    | "quark.exe"
-                    | "waterfox.exe"
-                    | "librewolf.exe"
-            );
-            let focused_is_embedded_web = snap
-                .as_ref()
-                .is_some_and(|s| is_chromium_or_embedded_web_class(&s.cls_name));
+            is_browser_fg = is_browser_exe(&exe_name);
             if should_skip_uia_for_exe(&exe_name)
                 || (is_office_exe(&exe_name) && !focused_is_embedded_web)
                 || det.slow_breaker.is_tripped(fg_pid, now)
+            {
+                return false;
+            }
+        }
+
+        let mut is_browser_focus = false;
+        if focus_pid != 0 && focus_pid != fg_pid {
+            let focus_exe = det.resolve_exe_name_cached(focus_pid);
+            is_browser_focus = is_browser_exe(&focus_exe);
+            if should_skip_uia_for_exe(&focus_exe)
+                || (is_office_exe(&focus_exe) && !focused_is_embedded_web)
+                || det.slow_breaker.is_tripped(focus_pid, now)
             {
                 return false;
             }
@@ -1076,13 +1238,23 @@ mod win_impl {
         let probe_start = Instant::now();
         let is_pwd = det.focused_is_password(snap.as_ref());
         let elapsed = probe_start.elapsed();
+        let sample_now = Instant::now();
         // Never trip the slow breaker on a confirmed password hit, and give web browsers enough
         // headroom (~220ms) for one-time Chromium/Gecko accessibility tree warm-up.
-        if fg_pid != 0 && !is_pwd && (!is_browser_fg || elapsed >= Duration::from_millis(220)) {
-            det.slow_breaker.record_sample(fg_pid, elapsed, Instant::now());
+        if !is_pwd {
+            if fg_pid != 0 && (!is_browser_fg || elapsed >= Duration::from_millis(220)) {
+                det.slow_breaker.record_sample(fg_pid, elapsed, sample_now);
+            }
+            if focus_pid != 0
+                && focus_pid != fg_pid
+                && (!is_browser_focus || elapsed >= Duration::from_millis(220))
+            {
+                det.slow_breaker
+                    .record_sample(focus_pid, elapsed, sample_now);
+            }
         }
         if let Some(ref s) = snap {
-            det.last_idle_uia = Some(((s.fg as isize, s.hwnd_focus as isize), Instant::now(), is_pwd));
+            det.last_idle_uia = Some(((s.fg as isize, s.hwnd_focus as isize), sample_now, is_pwd));
         }
         is_pwd
     }
@@ -1329,12 +1501,42 @@ mod mac_impl {
 }
 
 #[cfg(any(target_os = "linux", test))]
+pub(crate) const ATSPI_ROLE_COMBO_BOX: u32 = 11;
+#[cfg(any(target_os = "linux", test))]
+pub(crate) const ATSPI_ROLE_PASSWORD_TEXT: u32 = 40;
+#[cfg(any(target_os = "linux", test))]
+pub(crate) const ATSPI_ROLE_TEXT: u32 = 61;
+#[cfg(any(target_os = "linux", test))]
+pub(crate) const ATSPI_ROLE_ENTRY: u32 = 79;
+
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn is_atspi_password_role_id(role_id: u32) -> bool {
+    role_id == ATSPI_ROLE_PASSWORD_TEXT
+}
+
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn is_atspi_text_entry_role_id(role_id: u32) -> bool {
+    matches!(
+        role_id,
+        ATSPI_ROLE_ENTRY | ATSPI_ROLE_TEXT | ATSPI_ROLE_COMBO_BOX
+    )
+}
+
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn is_atspi_text_entry_role_name(role_name: &str) -> bool {
+    matches!(
+        role_name.trim().to_ascii_lowercase().as_str(),
+        "entry" | "text" | "combo box" | "combo-box"
+    )
+}
+
+#[cfg(any(target_os = "linux", test))]
 pub(crate) fn is_atspi_password_role_or_label(role_name: &str, accessible_name: &str) -> bool {
     let role = role_name.trim().to_ascii_lowercase();
-    if role == "password text" {
+    if matches!(role.as_str(), "password text" | "password-text" | "password") {
         return true;
     }
-    if matches!(role.as_str(), "entry" | "text" | "combo box") {
+    if is_atspi_text_entry_role_name(&role) {
         return looks_like_password_field_label(accessible_name);
     }
     false
@@ -1346,7 +1548,7 @@ pub(crate) fn is_atspi_password_role_or_label(role_name: &str, accessible_name: 
 #[cfg(any(target_os = "linux", test))]
 pub(crate) fn is_linux_password_prompt_window(wm_class: &str, wm_name: &str) -> bool {
     let cls = wm_class.trim().to_ascii_lowercase();
-    let title = wm_name.trim().to_ascii_lowercase();
+    let title = wm_name.trim().to_lowercase();
     if cls.is_empty() && title.is_empty() {
         return false;
     }
@@ -1397,13 +1599,23 @@ pub(crate) fn is_linux_password_prompt_window(wm_class: &str, wm_name: &str) -> 
         || title == "unlock keyring"
         || title == "需要身份验证"
         || title == "解锁密钥环"
+        || title == "autenticação necessária"
+        || title == "autenticar"
+        || title == "desbloquear chaveiro"
+        || title == "se requiere autenticación"
+        || title == "authentifizierung erforderlich"
+        || title == "authentification requise"
         || title.starts_with("enter password for")
         || title.starts_with("unlock login keyring")
 }
 
 #[cfg(target_os = "linux")]
 mod linux_impl {
-    use super::{is_atspi_password_role_or_label, is_linux_password_prompt_window};
+    use super::{
+        is_atspi_password_role_id, is_atspi_password_role_or_label, is_atspi_text_entry_role_id,
+        is_atspi_text_entry_role_name, is_linux_password_prompt_window,
+        looks_like_password_field_label,
+    };
     use std::ffi::{c_char, c_int, c_void, CStr, CString};
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Mutex, Once};
@@ -1473,6 +1685,7 @@ mod linux_impl {
     type GVariantGetChildValueFn = unsafe extern "C" fn(*mut c_void, usize) -> *mut c_void;
     type GVariantGetStringFn = unsafe extern "C" fn(*mut c_void, *mut usize) -> *const c_char;
     type GVariantGetInt32Fn = unsafe extern "C" fn(*mut c_void) -> i32;
+    type GVariantGetUint32Fn = unsafe extern "C" fn(*mut c_void) -> u32;
     type GVariantGetVariantFn = unsafe extern "C" fn(*mut c_void) -> *mut c_void;
     type GVariantIsOfTypeFn = unsafe extern "C" fn(*mut c_void, *const c_char) -> c_int;
     type GVariantUnrefFn = unsafe extern "C" fn(*mut c_void);
@@ -1494,6 +1707,7 @@ mod linux_impl {
         variant_get_child_value: GVariantGetChildValueFn,
         variant_get_string: GVariantGetStringFn,
         variant_get_int32: GVariantGetInt32Fn,
+        variant_get_uint32: Option<GVariantGetUint32Fn>,
         variant_get_variant: GVariantGetVariantFn,
         variant_is_of_type: GVariantIsOfTypeFn,
         variant_unref: GVariantUnrefFn,
@@ -1541,6 +1755,7 @@ mod linux_impl {
             variant_get_child_value: load_sym(&libs, b"g_variant_get_child_value\0")?,
             variant_get_string: load_sym(&libs, b"g_variant_get_string\0")?,
             variant_get_int32: load_sym(&libs, b"g_variant_get_int32\0")?,
+            variant_get_uint32: load_sym(&libs, b"g_variant_get_uint32\0"),
             variant_get_variant: load_sym(&libs, b"g_variant_get_variant\0")?,
             variant_is_of_type: load_sym(&libs, b"g_variant_is_of_type\0")?,
             variant_unref: load_sym(&libs, b"g_variant_unref\0")?,
@@ -1563,6 +1778,55 @@ mod linux_impl {
         Some(CStr::from_ptr(ptr).to_string_lossy().into_owned())
     }
 
+    /// Locale-independent AT-SPI2 numeric role query (`GetRole() -> (u)`).
+    /// `40` (`ATSPI_ROLE_PASSWORD_TEXT`) is stable across every toolkit and desktop locale.
+    unsafe fn query_atspi_role_id(
+        api: &GioDbusApi,
+        conn: *mut c_void,
+        sender: *const c_char,
+        path: *const c_char,
+    ) -> Option<u32> {
+        let get_u32 = api.variant_get_uint32?;
+        let mut err: *mut c_void = std::ptr::null_mut();
+        let reply = (api.conn_call_sync)(
+            conn,
+            sender,
+            path,
+            b"org.a11y.atspi.Accessible\0".as_ptr() as *const c_char,
+            b"GetRole\0".as_ptr() as *const c_char,
+            std::ptr::null_mut(),
+            std::ptr::null(),
+            G_DBUS_CALL_FLAGS_NONE,
+            150,
+            std::ptr::null_mut(),
+            &mut err,
+        );
+        if !err.is_null() {
+            (api.error_free)(err);
+        }
+        if reply.is_null() {
+            return None;
+        }
+        let out = if (api.variant_n_children)(reply) >= 1 {
+            let child = (api.variant_get_child_value)(reply, 0);
+            let val = if !child.is_null()
+                && (api.variant_is_of_type)(child, b"u\0".as_ptr() as *const c_char) != 0
+            {
+                Some(get_u32(child))
+            } else {
+                None
+            };
+            if !child.is_null() {
+                (api.variant_unref)(child);
+            }
+            val
+        } else {
+            None
+        };
+        (api.variant_unref)(reply);
+        out
+    }
+
     unsafe fn query_atspi_role_name(
         api: &GioDbusApi,
         conn: *mut c_void,
@@ -1579,7 +1843,7 @@ mod linux_impl {
             std::ptr::null_mut(),
             std::ptr::null(),
             G_DBUS_CALL_FLAGS_NONE,
-            80,
+            150,
             std::ptr::null_mut(),
             &mut err,
         );
@@ -1603,16 +1867,17 @@ mod linux_impl {
         out
     }
 
-    unsafe fn query_atspi_accessible_name(
+    unsafe fn query_atspi_accessible_prop(
         api: &GioDbusApi,
         conn: *mut c_void,
         sender: *const c_char,
         path: *const c_char,
+        prop_name_nul: &'static [u8],
     ) -> Option<String> {
         let iface = (api.variant_new_string)(
             b"org.a11y.atspi.Accessible\0".as_ptr() as *const c_char,
         );
-        let prop = (api.variant_new_string)(b"Name\0".as_ptr() as *const c_char);
+        let prop = (api.variant_new_string)(prop_name_nul.as_ptr() as *const c_char);
         let items = [iface, prop];
         let params = (api.variant_new_tuple)(items.as_ptr(), 2);
         let mut err: *mut c_void = std::ptr::null_mut();
@@ -1625,7 +1890,7 @@ mod linux_impl {
             params,
             std::ptr::null(),
             G_DBUS_CALL_FLAGS_NONE,
-            80,
+            150,
             std::ptr::null_mut(),
             &mut err,
         );
@@ -1658,6 +1923,81 @@ mod linux_impl {
         };
         (api.variant_unref)(reply);
         out
+    }
+
+    unsafe fn evaluate_atspi_focus(
+        api: &GioDbusApi,
+        conn: *mut c_void,
+        sender_name: *const c_char,
+        object_path: *const c_char,
+        focused: bool,
+    ) {
+        let sender_str = CStr::from_ptr(sender_name).to_string_lossy().into_owned();
+        let path_str = CStr::from_ptr(object_path).to_string_lossy().into_owned();
+
+        if !focused {
+            if let Ok(mut guard) = ATSPI_LAST_PWD_TARGET.lock() {
+                if guard
+                    .as_ref()
+                    .is_some_and(|(s, p)| s == &sender_str && p == &path_str)
+                {
+                    *guard = None;
+                    ATSPI_PWD_FOCUSED.store(false, Ordering::Relaxed);
+                }
+            }
+            return;
+        }
+
+        // 1. Prefer locale-independent numeric AtspiRole (`40` == ATSPI_ROLE_PASSWORD_TEXT).
+        let role_id = query_atspi_role_id(api, conn, sender_name, object_path);
+        let is_pwd = if role_id.is_some_and(is_atspi_password_role_id) {
+            true
+        } else {
+            let role_name = if role_id.is_some_and(is_atspi_text_entry_role_id) {
+                String::new()
+            } else {
+                query_atspi_role_name(api, conn, sender_name, object_path).unwrap_or_default()
+            };
+            if is_atspi_password_role_or_label(&role_name, "") {
+                true
+            } else if role_id.is_some_and(is_atspi_text_entry_role_id)
+                || is_atspi_text_entry_role_name(&role_name)
+            {
+                // Query Name first, then Description (Chromium/GTK often expose placeholder text in Description).
+                let name = query_atspi_accessible_prop(
+                    api,
+                    conn,
+                    sender_name,
+                    object_path,
+                    b"Name\0",
+                )
+                .unwrap_or_default();
+                if looks_like_password_field_label(&name) {
+                    true
+                } else {
+                    let desc = query_atspi_accessible_prop(
+                        api,
+                        conn,
+                        sender_name,
+                        object_path,
+                        b"Description\0",
+                    )
+                    .unwrap_or_default();
+                    looks_like_password_field_label(&desc)
+                }
+            } else {
+                false
+            }
+        };
+
+        if let Ok(mut guard) = ATSPI_LAST_PWD_TARGET.lock() {
+            if is_pwd {
+                *guard = Some((sender_str, path_str));
+            } else {
+                *guard = None;
+            }
+        }
+        ATSPI_PWD_FOCUSED.store(is_pwd, Ordering::Relaxed);
     }
 
     unsafe extern "C" fn on_atspi_state_changed(
@@ -1701,41 +2041,59 @@ mod linux_impl {
             (api.variant_unref)(c1);
         }
 
-        let sender_str = CStr::from_ptr(sender_name).to_string_lossy().into_owned();
-        let path_str = CStr::from_ptr(object_path).to_string_lossy().into_owned();
+        evaluate_atspi_focus(api, conn, sender_name, object_path, focused);
+    }
 
-        if !focused {
-            if let Ok(mut guard) = ATSPI_LAST_PWD_TARGET.lock() {
-                if guard.as_ref().is_some_and(|(s, p)| s == &sender_str && p == &path_str) {
-                    *guard = None;
-                    ATSPI_PWD_FOCUSED.store(false, Ordering::Relaxed);
-                }
-            }
+    /// Secondary listener for legacy/toolkit `focus:` (`org.a11y.atspi.Event.Focus::Focus`)
+    /// signals emitted by some Qt/Electron/Chromium builds alongside or instead of
+    /// `object:state-changed:focused`.
+    unsafe extern "C" fn on_atspi_focus(
+        conn: *mut c_void,
+        sender_name: *const c_char,
+        object_path: *const c_char,
+        _interface_name: *const c_char,
+        _signal_name: *const c_char,
+        _parameters: *mut c_void,
+        user_data: *mut c_void,
+    ) {
+        if conn.is_null()
+            || sender_name.is_null()
+            || object_path.is_null()
+            || user_data.is_null()
+        {
             return;
         }
+        let api = &*(user_data as *const GioDbusApi);
+        evaluate_atspi_focus(api, conn, sender_name, object_path, true);
+    }
 
-        let role = query_atspi_role_name(api, conn, sender_name, object_path).unwrap_or_default();
-        let is_pwd = if is_atspi_password_role_or_label(&role, "") {
-            true
-        } else if matches!(
-            role.trim().to_ascii_lowercase().as_str(),
-            "entry" | "text" | "combo box"
-        ) {
-            let name = query_atspi_accessible_name(api, conn, sender_name, object_path)
-                .unwrap_or_default();
-            is_atspi_password_role_or_label(&role, &name)
-        } else {
-            false
-        };
-
-        if let Ok(mut guard) = ATSPI_LAST_PWD_TARGET.lock() {
-            if is_pwd {
-                *guard = Some((sender_str, path_str));
-            } else {
-                *guard = None;
-            }
+    unsafe fn register_atspi_event(
+        api: &GioDbusApi,
+        a11y_conn: *mut c_void,
+        event_nul: &'static [u8],
+    ) {
+        let mut err: *mut c_void = std::ptr::null_mut();
+        let ev_str = (api.variant_new_string)(event_nul.as_ptr() as *const c_char);
+        let params = (api.variant_new_tuple)(&ev_str as *const *mut c_void, 1);
+        let reg_reply = (api.conn_call_sync)(
+            a11y_conn,
+            b"org.a11y.atspi.Registry\0".as_ptr() as *const c_char,
+            b"/org/a11y/atspi/registry\0".as_ptr() as *const c_char,
+            b"org.a11y.atspi.Registry\0".as_ptr() as *const c_char,
+            b"RegisterEvent\0".as_ptr() as *const c_char,
+            params,
+            std::ptr::null(),
+            G_DBUS_CALL_FLAGS_NONE,
+            1500,
+            std::ptr::null_mut(),
+            &mut err,
+        );
+        if !err.is_null() {
+            (api.error_free)(err);
         }
-        ATSPI_PWD_FOCUSED.store(is_pwd, Ordering::Relaxed);
+        if !reg_reply.is_null() {
+            (api.variant_unref)(reg_reply);
+        }
     }
 
     fn ensure_atspi_listener_started() {
@@ -1806,36 +2164,14 @@ mod linux_impl {
                 );
                 if !err.is_null() {
                     (api.error_free)(err);
-                    err = std::ptr::null_mut();
                 }
                 if a11y_conn.is_null() {
                     return;
                 }
 
-                // Register passive interest in focus state changes with AT-SPI2 Registry
-                let ev_str = (api.variant_new_string)(
-                    b"object:state-changed:focused\0".as_ptr() as *const c_char,
-                );
-                let params = (api.variant_new_tuple)(&ev_str as *const *mut c_void, 1);
-                let reg_reply = (api.conn_call_sync)(
-                    a11y_conn,
-                    b"org.a11y.atspi.Registry\0".as_ptr() as *const c_char,
-                    b"/org/a11y/atspi/registry\0".as_ptr() as *const c_char,
-                    b"org.a11y.atspi.Registry\0".as_ptr() as *const c_char,
-                    b"RegisterEvent\0".as_ptr() as *const c_char,
-                    params,
-                    std::ptr::null(),
-                    G_DBUS_CALL_FLAGS_NONE,
-                    1500,
-                    std::ptr::null_mut(),
-                    &mut err,
-                );
-                if !err.is_null() {
-                    (api.error_free)(err);
-                }
-                if !reg_reply.is_null() {
-                    (api.variant_unref)(reg_reply);
-                }
+                // Register passive interest in both modern and legacy focus signals with AT-SPI2 Registry
+                register_atspi_event(&api, a11y_conn, b"object:state-changed:focused\0");
+                register_atspi_event(&api, a11y_conn, b"focus:\0");
 
                 let api_box = Box::into_raw(Box::new(api));
                 ((*api_box).signal_subscribe)(
@@ -1847,6 +2183,18 @@ mod linux_impl {
                     b"focused\0".as_ptr() as *const c_char,
                     G_DBUS_SIGNAL_FLAGS_NONE,
                     on_atspi_state_changed,
+                    api_box as *mut c_void,
+                    std::ptr::null(),
+                );
+                ((*api_box).signal_subscribe)(
+                    a11y_conn,
+                    std::ptr::null(),
+                    b"org.a11y.atspi.Event.Focus\0".as_ptr() as *const c_char,
+                    b"Focus\0".as_ptr() as *const c_char,
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    G_DBUS_SIGNAL_FLAGS_NONE,
+                    on_atspi_focus,
                     api_box as *mut c_void,
                     std::ptr::null(),
                 );
@@ -1947,9 +2295,33 @@ mod tests {
         assert!(super::win_impl::should_skip_uia_for_exe("CNEXT.exe"));
         assert!(super::win_impl::should_skip_uia_for_exe("blender.exe"));
         assert!(super::win_impl::should_skip_uia_for_exe("Photoshop.exe"));
-        // Browsers, chat, and financial clients MUST remain protected by UIA!
+        // Versioned CAD binaries & AutoCAD/CAD companion processes (#152)
+        assert!(super::win_impl::should_skip_uia_for_exe("acad2024.exe"));
+        assert!(super::win_impl::should_skip_uia_for_exe("acadlt2025.exe"));
+        assert!(super::win_impl::should_skip_uia_for_exe("zwcad2025.exe"));
+        assert!(super::win_impl::should_skip_uia_for_exe("gcad2024.exe"));
+        assert!(super::win_impl::should_skip_uia_for_exe("gstarcad2025.exe"));
+        assert!(super::win_impl::should_skip_uia_for_exe("tarch2014.exe"));
+        assert!(super::win_impl::should_skip_uia_for_exe("tarch9.exe"));
+        assert!(super::win_impl::should_skip_uia_for_exe("caxa2024.exe"));
+        assert!(super::win_impl::should_skip_uia_for_exe("bricscad24.exe"));
+        assert!(super::win_impl::should_skip_uia_for_exe("draftsight2024.exe"));
+        assert!(super::win_impl::should_skip_uia_for_exe("nanocad23.exe"));
+        assert!(super::win_impl::should_skip_uia_for_exe("acwebbrowser.exe"));
+        assert!(super::win_impl::should_skip_uia_for_exe("AdCefWebBrowser.exe"));
+        assert!(super::win_impl::should_skip_uia_for_exe("AdSSO.exe"));
+        assert!(super::win_impl::should_skip_uia_for_exe("AcLauncher.exe"));
+        assert!(super::win_impl::should_skip_uia_for_exe("accoreconsole.exe"));
+        assert!(super::win_impl::should_skip_uia_for_exe("cutecad.exe"));
+        assert!(super::win_impl::should_skip_uia_for_exe("cutocad.exe"));
+        assert!(super::win_impl::should_skip_uia_for_exe("caxadraft.exe"));
+        // Browsers, password managers, chat, and financial clients MUST remain protected by UIA!
         assert!(!super::win_impl::should_skip_uia_for_exe("chrome.exe"));
         assert!(!super::win_impl::should_skip_uia_for_exe("msedge.exe"));
+        assert!(!super::win_impl::should_skip_uia_for_exe("firefox.exe"));
+        assert!(!super::win_impl::should_skip_uia_for_exe("1password.exe"));
+        assert!(!super::win_impl::should_skip_uia_for_exe("Bitwarden.exe"));
+        assert!(!super::win_impl::should_skip_uia_for_exe("KeePassXC.exe"));
         assert!(!super::win_impl::should_skip_uia_for_exe("WeChat.exe"));
         assert!(!super::win_impl::should_skip_uia_for_exe("hexin.exe"));
         assert!(!super::win_impl::should_skip_uia_for_exe("WINWORD.EXE"));
@@ -1962,7 +2334,7 @@ mod tests {
         assert!(super::win_impl::is_office_exe("POWERPNT.EXE"));
         assert!(!super::win_impl::is_office_exe("chrome.exe"));
 
-        // Office document surfaces & MFC/AutoCAD viewports skip UIA directly (fixes Word 2010 #118!)
+        // Office document surfaces & MFC/AutoCAD viewports skip UIA directly (fixes Word 2010 #118 & AutoCAD #152!)
         assert!(super::win_impl::is_known_document_canvas_class("_WwG"));
         assert!(super::win_impl::is_known_document_canvas_class("_WwF"));
         assert!(super::win_impl::is_known_document_canvas_class("OpusApp"));
@@ -1972,44 +2344,55 @@ mod tests {
         assert!(super::win_impl::is_known_document_canvas_class("paneClassDC"));
         assert!(super::win_impl::is_known_document_canvas_class("PPTFrameClass"));
         assert!(super::win_impl::is_known_document_canvas_class("AfxFrameOrView140u"));
+        assert!(super::win_impl::is_known_document_canvas_class(
+            "Afx:00007FF6A1230000:8:00010003:00000000:00000000"
+        ));
         assert!(super::win_impl::is_known_document_canvas_class("AcApDocWindow"));
+        assert!(super::win_impl::is_known_document_canvas_class("AcApCmdLine"));
         assert!(!super::win_impl::is_known_document_canvas_class("Edit"));
         assert!(!super::win_impl::is_known_document_canvas_class("Chrome_RenderWidgetHostHWND"));
     }
 
-    #[cfg(windows)]
     #[test]
     fn slow_pid_circuit_breaker_trips_and_escalates_cleanly() {
         use std::time::{Duration, Instant};
-        let mut br = super::win_impl::SlowPidBreaker::new();
+        let mut br = super::SlowPidBreaker::new();
         let t0 = Instant::now();
 
-        // Fast probes never trip
+        // Fast probes (< 14ms) never trip
         assert!(!br.record_sample(42, Duration::from_millis(3), t0));
         assert!(!br.record_sample(42, Duration::from_millis(8), t0));
+        assert!(!br.record_sample(42, Duration::from_millis(13), t0));
         assert!(!br.is_tripped(42, t0));
 
-        // 1 slow probe (25ms) arms strike 1 without tripping; a fast probe resets strikes
-        assert!(!br.record_sample(42, Duration::from_millis(25), t0));
+        // 1 slow probe (15ms) arms strike 1 without tripping; a fast probe resets strikes
+        assert!(!br.record_sample(42, Duration::from_millis(15), t0));
         assert!(!br.is_tripped(42, t0));
         assert!(!br.record_sample(42, Duration::from_millis(4), t0));
-        assert!(!br.record_sample(42, Duration::from_millis(25), t0));
+        assert!(!br.record_sample(42, Duration::from_millis(14), t0));
         assert!(!br.is_tripped(42, t0));
 
-        // 2 consecutive slow probes (>= 22ms) trip for 300s
-        assert!(br.record_sample(42, Duration::from_millis(26), t0));
-        assert!(br.is_tripped(42, t0 + Duration::from_secs(299)));
-        assert!(!br.is_tripped(42, t0 + Duration::from_secs(301)));
+        // 2 consecutive slow probes (>= 14ms) trip for 15 min (900s)
+        assert!(br.record_sample(42, Duration::from_millis(16), t0));
+        assert!(br.is_tripped(42, t0 + Duration::from_secs(899)));
+        assert!(!br.is_tripped(42, t0 + Duration::from_secs(901)));
 
-        // Single hard stall (>= 55ms) on a fresh PID trips immediately
-        assert!(br.record_sample(99, Duration::from_millis(65), t0));
-        assert!(br.is_tripped(99, t0 + Duration::from_secs(10)));
+        // Single hard stall (>= 40ms) on a fresh PID trips immediately for 15 min (900s)
+        assert!(br.record_sample(99, Duration::from_millis(40), t0));
+        assert!(br.is_tripped(99, t0 + Duration::from_secs(899)));
+        assert!(!br.is_tripped(99, t0 + Duration::from_secs(901)));
 
-        // Repeat trip escalates cooldown to 900s
-        let t1 = t0 + Duration::from_secs(310);
-        assert!(br.record_sample(99, Duration::from_millis(60), t1));
-        assert!(br.is_tripped(99, t1 + Duration::from_secs(890)));
-        assert!(!br.is_tripped(99, t1 + Duration::from_secs(905)));
+        // Second trip escalates cooldown to 30 min (1800s)
+        let t1 = t0 + Duration::from_secs(910);
+        assert!(br.record_sample(99, Duration::from_millis(45), t1));
+        assert!(br.is_tripped(99, t1 + Duration::from_secs(1790)));
+        assert!(!br.is_tripped(99, t1 + Duration::from_secs(1805)));
+
+        // Third trip escalates cooldown to 60 min (3600s)
+        let t2 = t1 + Duration::from_secs(1810);
+        assert!(br.record_sample(99, Duration::from_millis(42), t2));
+        assert!(br.is_tripped(99, t2 + Duration::from_secs(3590)));
+        assert!(!br.is_tripped(99, t2 + Duration::from_secs(3605)));
     }
 
     #[test]
@@ -2025,6 +2408,17 @@ mod tests {
         assert!(super::looks_like_password_field_label("Enter passcode"));
         assert!(super::looks_like_password_field_label("PIN"));
 
+        // Multi-language password labels (pt/es/de/fr/ru/ja/ko)
+        assert!(super::looks_like_password_field_label("Senha"));
+        assert!(super::looks_like_password_field_label("Digite sua senha"));
+        assert!(super::looks_like_password_field_label("Contraseña"));
+        assert!(super::looks_like_password_field_label("Passwort"));
+        assert!(super::looks_like_password_field_label("Kennwort"));
+        assert!(super::looks_like_password_field_label("Mot de passe"));
+        assert!(super::looks_like_password_field_label("パスワード"));
+        assert!(super::looks_like_password_field_label("비밀번호"));
+        assert!(super::looks_like_password_field_label("Пароль"));
+
         // Must NEVER false-positive on search bars, omniboxes, accounts, OTP, or normal prose
         assert!(!super::looks_like_password_field_label(""));
         assert!(!super::looks_like_password_field_label("地址和搜索栏"));
@@ -2036,6 +2430,9 @@ mod tests {
         assert!(!super::looks_like_password_field_label("Shipping address"));
         assert!(!super::looks_like_password_field_label("spinner"));
         assert!(!super::looks_like_password_field_label("Search password"));
+        assert!(!super::looks_like_password_field_label("Pesquisar senha"));
+        assert!(!super::looks_like_password_field_label("Buscar contraseña"));
+        assert!(!super::looks_like_password_field_label("パスワードを検索"));
         assert!(!super::looks_like_password_field_label(
             "这是一段超过六十四个字符的非常长的普通文档内容，哪怕里面提到了密码两个字也绝对不能被误判为密码输入框以免正文编辑闭眼"
         ));
@@ -2043,11 +2440,28 @@ mod tests {
 
     #[test]
     fn linux_atspi_role_and_native_auth_prompt_classifiers_work_safely() {
-        use super::{is_atspi_password_role_or_label, is_linux_password_prompt_window};
+        use super::{
+            is_atspi_password_role_id, is_atspi_password_role_or_label, is_atspi_text_entry_role_id,
+            is_linux_password_prompt_window, ATSPI_ROLE_COMBO_BOX, ATSPI_ROLE_ENTRY,
+            ATSPI_ROLE_PASSWORD_TEXT, ATSPI_ROLE_TEXT,
+        };
+
+        assert!(is_atspi_password_role_id(ATSPI_ROLE_PASSWORD_TEXT));
+        assert!(is_atspi_password_role_id(40));
+        assert!(!is_atspi_password_role_id(39)); // ATSPI_ROLE_PANEL must NEVER match!
+        assert!(!is_atspi_password_role_id(ATSPI_ROLE_ENTRY));
+        assert!(is_atspi_text_entry_role_id(ATSPI_ROLE_ENTRY));
+        assert!(is_atspi_text_entry_role_id(ATSPI_ROLE_TEXT));
+        assert!(is_atspi_text_entry_role_id(ATSPI_ROLE_COMBO_BOX));
+        assert!(!is_atspi_text_entry_role_id(ATSPI_ROLE_PASSWORD_TEXT));
 
         assert!(is_atspi_password_role_or_label("password text", ""));
+        assert!(is_atspi_password_role_or_label("password-text", ""));
+        assert!(is_atspi_password_role_or_label("password", ""));
         assert!(is_atspi_password_role_or_label("entry", "请输入密码"));
+        assert!(is_atspi_password_role_or_label("entry", "Digite sua senha"));
         assert!(is_atspi_password_role_or_label("text", "loginPassword"));
+        assert!(is_atspi_password_role_or_label("combo-box", "Senha"));
         assert!(!is_atspi_password_role_or_label("entry", "Search messages"));
         assert!(!is_atspi_password_role_or_label("push button", "Password"));
 
@@ -2055,7 +2469,9 @@ mod tests {
         assert!(is_linux_password_prompt_window("polkit-gnome-authentication-agent-1", "Authenticate"));
         assert!(is_linux_password_prompt_window("pinentry-gtk-2", "PIN Entry"));
         assert!(is_linux_password_prompt_window("dialog", "Authentication Required"));
+        assert!(is_linux_password_prompt_window("dialog", "Autenticação necessária"));
         assert!(!is_linux_password_prompt_window("Navigator firefox", "Authentication Required"));
+        assert!(!is_linux_password_prompt_window("brave-browser Brave-browser", "Autenticação necessária"));
         assert!(!is_linux_password_prompt_window("kitty kitty", "sudo"));
     }
 }

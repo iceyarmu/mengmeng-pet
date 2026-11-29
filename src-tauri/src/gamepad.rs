@@ -227,6 +227,16 @@ pub fn is_xinput_device_path(path: &str) -> bool {
         .any(|w| (w[0] == b'I' || w[0] == b'i') && (w[1] == b'G' || w[1] == b'g') && w[2] == b'_')
 }
 
+/// Returns `true` for 3Dconnexion SpaceMouse / CAD 6-DOF controllers (which enumerate as
+/// HID Joystick / Multi-axis devices and must never wake KuroCat's 60 Hz gamepad loop while
+/// orbiting or panning in AutoCAD / 3D CAD apps):
+/// - Native 3Dconnexion vendor ID `0x256F`
+/// - Legacy Logitech-manufactured 3Dconnexion SpaceNavigator / SpacePilot / SpaceExplorer /
+///   SpaceMouse PIDs `0xC603..=0xC652` under vendor ID `0x046D`
+pub fn is_cad_spacemouse_vid_pid(vid: u16, pid: u16) -> bool {
+    vid == 0x256F || (vid == 0x046D && (0xC603..=0xC652).contains(&pid))
+}
+
 fn decode_sony_buttons(b0: u8, b1: u8) -> (u16, bool, bool) {
     let mut buttons = dpad_from_hat(b0 & 0x0F);
     // Physical diamond positions match Xbox A/B/X/Y:
@@ -430,6 +440,350 @@ pub fn parse_switch_pro_0x30(report: &[u8]) -> Option<GamepadSnapshot> {
     })
 }
 
+/// Valve Corporation USB Vendor ID (Steam Controller 2015, Steam Deck, Steam Controller 2 "Triton").
+pub const VALVE_VID: u32 = 0x28DE;
+
+/// Returns `true` for Valve Steam Controller / Steam Deck PIDs that stream native gamepad state
+/// over a vendor-defined HID collection (`UsagePage >= 0xFF00`) rather than standard HID Gamepad
+/// (`0x01 / 0x05`) or global Windows XInput:
+/// - `0x1102`: Steam Controller (2015, Wired USB)
+/// - `0x1142`: Steam Controller (2015, Wireless Dongle)
+/// - `0x1106`: Steam Controller (2015, Bluetooth LE)
+/// - `0x1205`: Steam Deck built-in controller
+/// - `0x1303`: Steam Controller 2 "Triton" (Bluetooth LE)
+/// - `0x1304`: Steam Controller 2 "Triton" (Wired USB)
+/// - `0x1305`: Steam Controller 2 "Triton" (Wireless Dongle)
+pub fn is_valve_steam_controller_pid(pid: u32) -> bool {
+    matches!(
+        pid,
+        0x1102 | 0x1142 | 0x1106 | 0x1205 | 0x1303 | 0x1304 | 0x1305
+    )
+}
+
+fn normalize_u15_trigger(raw: i16) -> f32 {
+    let norm = (raw.max(0) as f32 / 32767.0).clamp(0.0, 1.0);
+    if norm <= 0.10 {
+        0.0
+    } else {
+        ((norm - 0.10) / 0.90).clamp(0.0, 1.0)
+    }
+}
+
+fn decode_valve_classic_buttons(b8: u8, b9: u8, b10: u8) -> (u16, bool, bool) {
+    let mut buttons: u16 = 0;
+    let r2_dig = (b8 & 0x01) != 0;
+    let l2_dig = (b8 & 0x02) != 0;
+    if (b8 & 0x04) != 0 {
+        buttons |= BTN_RB;
+    }
+    if (b8 & 0x08) != 0 {
+        buttons |= BTN_LB;
+    }
+    if (b8 & 0x10) != 0 {
+        buttons |= BTN_Y;
+    }
+    if (b8 & 0x20) != 0 {
+        buttons |= BTN_B;
+    }
+    if (b8 & 0x40) != 0 {
+        buttons |= BTN_X;
+    }
+    if (b8 & 0x80) != 0 {
+        buttons |= BTN_A;
+    }
+
+    if (b9 & 0x01) != 0 {
+        buttons |= BTN_UP;
+    }
+    if (b9 & 0x02) != 0 {
+        buttons |= BTN_RIGHT;
+    }
+    if (b9 & 0x04) != 0 {
+        buttons |= BTN_LEFT;
+    }
+    if (b9 & 0x08) != 0 {
+        buttons |= BTN_DOWN;
+    }
+    if (b9 & 0x10) != 0 {
+        buttons |= BTN_BACK;
+    }
+    if (b9 & 0x40) != 0 {
+        buttons |= BTN_START;
+    }
+    // Map rear grip paddles (L4/R4) to LB/RB so back-paddle actions animate visibly.
+    if (b9 & 0x80) != 0 {
+        buttons |= BTN_LB;
+    }
+    if (b10 & 0x01) != 0 {
+        buttons |= BTN_RB;
+    }
+    (buttons, l2_dig, r2_dig)
+}
+
+/// Parses a Valve 2015 Steam Controller (`0x1102` / `0x1142`, `ID_CONTROLLER_STATE = 1` or
+/// `ID_CONTROLLER_BLE_STATE = 7`) or Steam Deck (`0x1205`, `ID_CONTROLLER_DECK_STATE = 9`)
+/// 64-byte vendor HID input report (also tolerating Windows Raw Input's leading `0x00` Report ID).
+pub fn parse_valve_steam_classic_report(report: &[u8]) -> Option<GamepadSnapshot> {
+    let p = if report.len() >= 65 && report[0] == 0x00 && report[1] == 0x01 && report[2] == 0x00 {
+        &report[1..]
+    } else {
+        report
+    };
+    if p.len() < 24 || p[0] != 0x01 || p[1] != 0x00 {
+        return None;
+    }
+    match p[2] {
+        // ID_CONTROLLER_STATE (1) & ID_CONTROLLER_BLE_STATE (7)
+        1 | 7 => {
+            let (buttons, l2_dig, r2_dig) = decode_valve_classic_buttons(p[8], p[9], p[10]);
+            let mut lt = normalize_trigger(p[11]);
+            let mut rt = normalize_trigger(p[12]);
+            if lt < 0.01 && l2_dig {
+                lt = 1.0;
+            }
+            if rt < 0.01 && r2_dig {
+                rt = 1.0;
+            }
+            let lx = normalize_stick_axis(i16::from_le_bytes([p[16], p[17]]), 0.18);
+            let ly = normalize_stick_axis(i16::from_le_bytes([p[18], p[19]]), 0.18);
+            // Right trackpad coordinates are only valid while finger is touching (b10 bit 4).
+            let (rx, ry) = if (p[10] & 0x10) != 0 {
+                (
+                    normalize_stick_axis(i16::from_le_bytes([p[20], p[21]]), 0.18),
+                    normalize_stick_axis(i16::from_le_bytes([p[22], p[23]]), 0.18),
+                )
+            } else {
+                (0.0, 0.0)
+            };
+            Some(GamepadSnapshot {
+                active: false,
+                lx,
+                ly,
+                rx,
+                ry,
+                lt,
+                rt,
+                buttons,
+            })
+        }
+        // ID_CONTROLLER_DECK_STATE (9)
+        9 if p.len() >= 56 => {
+            let (mut buttons, l2_dig, r2_dig) = decode_valve_classic_buttons(p[8], p[9], p[10]);
+            if (p[13] & 0x02) != 0 {
+                buttons |= BTN_LB; // L5
+            }
+            if (p[13] & 0x04) != 0 {
+                buttons |= BTN_RB; // R5
+            }
+            let mut lt = normalize_u15_trigger(i16::from_le_bytes([p[44], p[45]]));
+            let mut rt = normalize_u15_trigger(i16::from_le_bytes([p[46], p[47]]));
+            if lt < 0.01 && l2_dig {
+                lt = 1.0;
+            }
+            if rt < 0.01 && r2_dig {
+                rt = 1.0;
+            }
+            let lx = normalize_stick_axis(i16::from_le_bytes([p[48], p[49]]), 0.18);
+            let ly = normalize_stick_axis(i16::from_le_bytes([p[50], p[51]]), 0.18);
+            let rx = normalize_stick_axis(i16::from_le_bytes([p[52], p[53]]), 0.18);
+            let ry = normalize_stick_axis(i16::from_le_bytes([p[54], p[55]]), 0.18);
+            Some(GamepadSnapshot {
+                active: false,
+                lx,
+                ly,
+                rx,
+                ry,
+                lt,
+                rt,
+                buttons,
+            })
+        }
+        // Ignore wireless status (3), battery/heartbeat status (4), debug packets, etc.
+        _ => None,
+    }
+}
+
+/// Incremental state tracker for Valve 2015 Steam Controller Bluetooth LE (`0x1106`) packets,
+/// which transmit only changed button/trigger/axis chunks per BLE notification.
+#[derive(Copy, Clone, Default, Debug)]
+pub struct ValveSteamBleState {
+    b8: u8,
+    b9: u8,
+    b10: u8,
+    lt_raw: u8,
+    rt_raw: u8,
+    lx: f32,
+    ly: f32,
+    rx: f32,
+    ry: f32,
+}
+
+impl ValveSteamBleState {
+    pub fn apply_report(&mut self, report: &[u8]) -> Option<GamepadSnapshot> {
+        // Windows BLE HID prepends Report ID 0x03; raw GATT payload starts directly at flags byte.
+        let p = if report.len() >= 3 && report[0] == 0x03 && (report[1] & 0x0F) == 0x04 {
+            &report[1..]
+        } else {
+            report
+        };
+        if p.len() < 2 || (p[0] & 0x0F) != 0x04 {
+            return None;
+        }
+        let mask: u32 = ((p[0] & 0xF0) as u32) | ((p[1] as u32) << 8);
+        let mut pos = 2usize;
+
+        if (mask & 0x10) != 0 {
+            if pos + 3 > p.len() {
+                return None;
+            }
+            self.b8 = p[pos];
+            self.b9 = p[pos + 1];
+            self.b10 = p[pos + 2];
+            pos += 3;
+            if (self.b10 & 0x10) == 0 {
+                self.rx = 0.0;
+                self.ry = 0.0;
+            }
+        }
+        if (mask & 0x20) != 0 {
+            if pos + 2 > p.len() {
+                return None;
+            }
+            self.lt_raw = p[pos];
+            self.rt_raw = p[pos + 1];
+            pos += 2;
+        }
+        if (mask & 0x40) != 0 {
+            if pos + 3 > p.len() {
+                return None;
+            }
+            pos += 3;
+        }
+        if (mask & 0x80) != 0 {
+            if pos + 4 > p.len() {
+                return None;
+            }
+            self.lx = normalize_stick_axis(i16::from_le_bytes([p[pos], p[pos + 1]]), 0.18);
+            self.ly = normalize_stick_axis(i16::from_le_bytes([p[pos + 2], p[pos + 3]]), 0.18);
+            pos += 4;
+        }
+        if (mask & 0x100) != 0 {
+            if pos + 4 > p.len() {
+                return None;
+            }
+            if (self.b10 & 0x08) != 0 && self.lx.abs() < 0.01 && self.ly.abs() < 0.01 {
+                self.lx = normalize_stick_axis(i16::from_le_bytes([p[pos], p[pos + 1]]), 0.18);
+                self.ly = normalize_stick_axis(i16::from_le_bytes([p[pos + 2], p[pos + 3]]), 0.18);
+            }
+            pos += 4;
+        }
+        if (mask & 0x200) != 0 {
+            if pos + 4 > p.len() {
+                return None;
+            }
+            if (self.b10 & 0x10) != 0 {
+                self.rx = normalize_stick_axis(i16::from_le_bytes([p[pos], p[pos + 1]]), 0.18);
+                self.ry = normalize_stick_axis(i16::from_le_bytes([p[pos + 2], p[pos + 3]]), 0.18);
+            } else {
+                self.rx = 0.0;
+                self.ry = 0.0;
+            }
+        }
+
+        let (buttons, l2_dig, r2_dig) = decode_valve_classic_buttons(self.b8, self.b9, self.b10);
+        let mut lt = normalize_trigger(self.lt_raw);
+        let mut rt = normalize_trigger(self.rt_raw);
+        if lt < 0.01 && l2_dig {
+            lt = 1.0;
+        }
+        if rt < 0.01 && r2_dig {
+            rt = 1.0;
+        }
+        Some(GamepadSnapshot {
+            active: false,
+            lx: self.lx,
+            ly: self.ly,
+            rx: self.rx,
+            ry: self.ry,
+            lt,
+            rt,
+            buttons,
+        })
+    }
+}
+
+/// Parses a Valve 2026 Steam Controller 2 "Triton" (`0x1303` BLE / `0x1304` USB / `0x1305` Dongle)
+/// input report (`ID_TRITON_CONTROLLER_STATE = 0x42`, `BLE = 0x45`, `TIMESTAMP = 0x47`),
+/// matching SDL3 `SDL_hidapi_steam_triton.c` (`TritonMTUNoQuat_t`).
+pub fn parse_valve_steam_triton_report(report: &[u8]) -> Option<GamepadSnapshot> {
+    if report.len() < 18 || !matches!(report[0], 0x42 | 0x45 | 0x47) {
+        return None;
+    }
+    let p = &report[1..];
+    let raw_btns = u32::from_le_bytes([p[1], p[2], p[3], p[4]]);
+    let mut buttons: u16 = 0;
+    if (raw_btns & 0x0000_0001) != 0 {
+        buttons |= BTN_A;
+    }
+    if (raw_btns & 0x0000_0002) != 0 {
+        buttons |= BTN_B;
+    }
+    if (raw_btns & 0x0000_0004) != 0 {
+        buttons |= BTN_X;
+    }
+    if (raw_btns & 0x0000_0008) != 0 {
+        buttons |= BTN_Y;
+    }
+    if (raw_btns & 0x0000_0040) != 0 {
+        buttons |= BTN_START; // TRITON_LBUTTON_VIEW -> SDL START
+    }
+    if (raw_btns & 0x0000_4000) != 0 {
+        buttons |= BTN_BACK; // TRITON_LBUTTON_MENU -> SDL BACK
+    }
+    if (raw_btns & (0x0008_0000 | 0x0002_0000 | 0x0004_0000)) != 0 {
+        buttons |= BTN_LB; // L shoulder + L4/L5 grips
+    }
+    if (raw_btns & (0x0000_0200 | 0x0000_0080 | 0x0000_0100)) != 0 {
+        buttons |= BTN_RB; // R shoulder + R4/R5 grips
+    }
+    if (raw_btns & 0x0000_0400) != 0 {
+        buttons |= BTN_DOWN;
+    }
+    if (raw_btns & 0x0000_0800) != 0 {
+        buttons |= BTN_RIGHT;
+    }
+    if (raw_btns & 0x0000_1000) != 0 {
+        buttons |= BTN_LEFT;
+    }
+    if (raw_btns & 0x0000_2000) != 0 {
+        buttons |= BTN_UP;
+    }
+
+    let mut lt = normalize_u15_trigger(i16::from_le_bytes([p[5], p[6]]));
+    let mut rt = normalize_u15_trigger(i16::from_le_bytes([p[7], p[8]]));
+    if lt < 0.01 && (raw_btns & 0x0800_0000) != 0 {
+        lt = 1.0;
+    }
+    if rt < 0.01 && (raw_btns & 0x0080_0000) != 0 {
+        rt = 1.0;
+    }
+    let lx = normalize_stick_axis(i16::from_le_bytes([p[9], p[10]]), 0.18);
+    let ly = normalize_stick_axis(i16::from_le_bytes([p[11], p[12]]), 0.18);
+    let rx = normalize_stick_axis(i16::from_le_bytes([p[13], p[14]]), 0.18);
+    let ry = normalize_stick_axis(i16::from_le_bytes([p[15], p[16]]), 0.18);
+
+    Some(GamepadSnapshot {
+        active: false,
+        lx,
+        ly,
+        rx,
+        ry,
+        lt,
+        rt,
+        buttons,
+    })
+}
+
 /// Converts raw Windows `XINPUT_GAMEPAD` fields into a clean `GamepadSnapshot`.
 pub fn parse_xinput_gamepad(
     w_buttons: u16,
@@ -496,16 +850,24 @@ pub fn parse_xinput_gamepad(
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) enum HidControllerKind {
     SkipXInput,
+    SkipNonGamepad,
     SonyDualSense,
     SonyDualShock4,
     SonyOther,
     NintendoSwitchPro,
     XboxModernBt,
+    ValveSteamClassic,
+    ValveSteamTriton,
     Generic,
 }
 
 #[cfg_attr(target_os = "linux", allow(dead_code))]
 pub(crate) fn classify_hid_vid_pid(vid: u32, pid: u32) -> HidControllerKind {
+    if let (Ok(v), Ok(p)) = (u16::try_from(vid), u16::try_from(pid)) {
+        if is_cad_spacemouse_vid_pid(v, p) {
+            return HidControllerKind::SkipNonGamepad;
+        }
+    }
     match (vid, pid) {
         (0x054C, 0x0CE6) | (0x054C, 0x0DF2) => HidControllerKind::SonyDualSense,
         (0x054C, 0x05C4) | (0x054C, 0x09CC) | (0x054C, 0x0BA0) => {
@@ -513,6 +875,8 @@ pub(crate) fn classify_hid_vid_pid(vid: u32, pid: u32) -> HidControllerKind {
         }
         (0x054C, _) => HidControllerKind::SonyOther,
         (0x057E, 0x2009) => HidControllerKind::NintendoSwitchPro,
+        (VALVE_VID, 0x1102 | 0x1142 | 0x1106 | 0x1205) => HidControllerKind::ValveSteamClassic,
+        (VALVE_VID, 0x1303 | 0x1304 | 0x1305) => HidControllerKind::ValveSteamTriton,
         // Modern Xbox Wireless/Bluetooth HID descriptors on macOS expose non-contiguous button
         // usages (1=A,2=B,4=X,5=Y,7=LB,8=RB,11=Back,12=Start), Consumer AC Back (0x224), and
         // Simulation Controls Brake/Accelerator triggers (0x02 / 0xC5 & 0xC4).
@@ -832,15 +1196,17 @@ pub fn start_gamepad_watcher(app: AppHandle, paused_guard: Arc<AtomicBool>) {
 #[cfg(windows)]
 mod win_impl {
     use super::{
-        classify_hid_vid_pid, dpad_from_hat, is_xinput_device_path, normalize_hid_stick,
+        classify_hid_vid_pid, dpad_from_hat, is_cad_spacemouse_vid_pid,
+        is_valve_steam_controller_pid, is_xinput_device_path, normalize_hid_stick,
         normalize_hid_trigger, parse_ds4_bt_0x11, parse_dualsense_0x01_fallback,
         parse_dualsense_bt_0x31, parse_sony_classic_payload, parse_switch_pro_0x30,
-        parse_xinput_gamepad, GamepadSnapshot, HidControllerKind, BTN_A, BTN_B, BTN_BACK, BTN_LB,
-        BTN_RB, BTN_START, BTN_X, BTN_Y, GAMEPAD_ACTIVE,
+        parse_valve_steam_classic_report, parse_valve_steam_triton_report, parse_xinput_gamepad,
+        GamepadSnapshot, HidControllerKind, ValveSteamBleState, BTN_A, BTN_B, BTN_BACK, BTN_LB,
+        BTN_RB, BTN_START, BTN_X, BTN_Y, GAMEPAD_ACTIVE, VALVE_VID,
     };
     use std::cell::RefCell;
     use std::ffi::c_void;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
     use std::sync::{Arc, Condvar, Mutex};
     use std::time::{Duration, Instant};
     use tauri::{AppHandle, Emitter};
@@ -849,8 +1215,8 @@ mod win_impl {
         GetModuleHandleW, GetProcAddress, LoadLibraryW,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, RegisterClassExW,
-        TranslateMessage, HWND_MESSAGE, MSG, WNDCLASSEXW,
+        CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, PostMessageW,
+        RegisterClassExW, TranslateMessage, HWND_MESSAGE, MSG, WNDCLASSEXW,
     };
 
     #[repr(C)]
@@ -878,6 +1244,8 @@ mod win_impl {
 
     const WM_INPUT_DEVICE_CHANGE: u32 = 0x00FE;
     const WM_INPUT: u32 = 0x00FF;
+    const WM_APP_SCAN_VALVE: u32 = 0x8001;
+    const GIDC_ARRIVAL: usize = 1;
     const GIDC_REMOVAL: usize = 2;
     const RID_INPUT: u32 = 0x10000003;
     const RIM_TYPEHID: u32 = 2;
@@ -988,12 +1356,21 @@ mod win_impl {
         _rest: [u16; 6],
     }
 
+    #[repr(C)]
+    #[derive(Copy, Clone)]
+    pub(super) struct RawInputDeviceList {
+        h_device: HANDLE,
+        dw_type: u32,
+    }
+
     type RegisterRawInputDevicesFn =
         unsafe extern "system" fn(*const RawInputDevice, u32, u32) -> i32;
     type GetRawInputDataFn =
         unsafe extern "system" fn(isize, u32, *mut c_void, *mut u32, u32) -> u32;
     type GetRawInputDeviceInfoWFn =
         unsafe extern "system" fn(HANDLE, u32, *mut c_void, *mut u32) -> u32;
+    type GetRawInputDeviceListFn =
+        unsafe extern "system" fn(*mut RawInputDeviceList, *mut u32, u32) -> u32;
 
     type HidPGetCapsFn = unsafe extern "system" fn(*const c_void, *mut HidpCaps) -> i32;
     type HidPGetValueCapsFn =
@@ -1023,6 +1400,7 @@ mod win_impl {
         register: RegisterRawInputDevicesFn,
         get_data: GetRawInputDataFn,
         get_info: GetRawInputDeviceInfoWFn,
+        get_device_list: Option<GetRawInputDeviceListFn>,
     }
 
     struct HidApi {
@@ -1045,10 +1423,13 @@ mod win_impl {
             let r = GetProcAddress(hmod, b"RegisterRawInputDevices\0".as_ptr())?;
             let d = GetProcAddress(hmod, b"GetRawInputData\0".as_ptr())?;
             let i = GetProcAddress(hmod, b"GetRawInputDeviceInfoW\0".as_ptr())?;
+            let gl = GetProcAddress(hmod, b"GetRawInputDeviceList\0".as_ptr())
+                .map(|p| std::mem::transmute::<*const c_void, GetRawInputDeviceListFn>(p as *const c_void));
             Some(User32RawApi {
                 register: std::mem::transmute(r as *const c_void),
                 get_data: std::mem::transmute(d as *const c_void),
                 get_info: std::mem::transmute(i as *const c_void),
+                get_device_list: gl,
             })
         }
     }
@@ -1090,6 +1471,7 @@ mod win_impl {
         kind: HidControllerKind,
         preparsed: Vec<u8>,
         axes: Vec<AxisCapInfo>,
+        ble_state: ValveSteamBleState,
         last_snap: GamepadSnapshot,
         last_had_input: bool,
         last_seen_push: Instant,
@@ -1101,6 +1483,8 @@ mod win_impl {
         last_input_at: Option<Instant>,
         last_packet_at: Option<Instant>,
         active_device: usize,
+        active_is_valve_steam: bool,
+        device_arrived: bool,
     }
 
     struct RawThreadState {
@@ -1109,6 +1493,7 @@ mod win_impl {
         shared: Arc<(Mutex<HidSharedState>, Condvar)>,
         paused: Arc<AtomicBool>,
         devices: Vec<CachedHidDevice>,
+        registered_valve_pages: Vec<(u16, u16)>,
         raw_buf: Vec<u8>,
         report_scratch: Vec<u8>,
     }
@@ -1117,11 +1502,132 @@ mod win_impl {
         static RAW_STATE: RefCell<Option<RawThreadState>> = const { RefCell::new(None) };
     }
 
-    fn classify_hid_device(path: &str, vid: u32, pid: u32) -> HidControllerKind {
+    pub(super) fn classify_hid_device(
+        path: &str,
+        vid: u32,
+        pid: u32,
+        usage_page: u16,
+    ) -> HidControllerKind {
         if is_xinput_device_path(path) {
             return HidControllerKind::SkipXInput;
         }
+        if usage_page >= 0xFF00 {
+            if vid == VALVE_VID && is_valve_steam_controller_pid(pid) {
+                return classify_hid_vid_pid(vid, pid);
+            }
+            return HidControllerKind::SkipNonGamepad;
+        }
         classify_hid_vid_pid(vid, pid)
+    }
+
+    fn query_hid_device_info(
+        user32: &User32RawApi,
+        h_device: HANDLE,
+    ) -> Option<(u32, u32, u16, u16)> {
+        if h_device.is_null() {
+            return None;
+        }
+        let mut info = RidDeviceInfo {
+            cb_size: std::mem::size_of::<RidDeviceInfo>() as u32,
+            ..Default::default()
+        };
+        let mut info_size = std::mem::size_of::<RidDeviceInfo>() as u32;
+        unsafe {
+            let got = (user32.get_info)(
+                h_device,
+                RIDI_DEVICEINFO,
+                (&mut info as *mut RidDeviceInfo) as *mut c_void,
+                &mut info_size,
+            );
+            if got != u32::MAX && info.dw_type == RIM_TYPEHID {
+                Some((
+                    info.hid.dw_vendor_id,
+                    info.hid.dw_product_id,
+                    info.hid.us_usage_page,
+                    info.hid.us_usage,
+                ))
+            } else {
+                None
+            }
+        }
+    }
+
+    /// On-demand registration for Valve Steam Controllers (`VID 0x28DE`), which stream native
+    /// gamepad reports over a vendor-defined HID page (`>= 0xFF00`) rather than standard HID
+    /// Gamepad (`0x01/0x05`) or global Windows XInput. Zero `WM_INPUT` overhead on PCs without
+    /// a Valve Steam Controller connected.
+    fn scan_and_register_valve_raw_inputs(
+        user32: &User32RawApi,
+        hwnd: HWND,
+        registered: &mut Vec<(u16, u16)>,
+    ) {
+        let Some(get_list) = user32.get_device_list else {
+            return;
+        };
+        let elem_size = std::mem::size_of::<RawInputDeviceList>() as u32;
+        let mut count: u32 = 0;
+        unsafe {
+            if get_list(std::ptr::null_mut(), &mut count, elem_size) == u32::MAX || count == 0 {
+                return;
+            }
+            let cap = (count as usize).min(256);
+            let mut list = vec![
+                RawInputDeviceList {
+                    h_device: std::ptr::null_mut(),
+                    dw_type: 0,
+                };
+                cap
+            ];
+            let mut actual = cap as u32;
+            let got = get_list(list.as_mut_ptr(), &mut actual, elem_size);
+            if got == u32::MAX {
+                return;
+            }
+            for dev in list.iter().take(got as usize) {
+                if dev.dw_type != RIM_TYPEHID || dev.h_device.is_null() {
+                    continue;
+                }
+                let Some((vid, pid, usage_page, usage)) =
+                    query_hid_device_info(user32, dev.h_device)
+                else {
+                    continue;
+                };
+                if vid != VALVE_VID || !is_valve_steam_controller_pid(pid) || usage_page < 0xFF00 {
+                    continue;
+                }
+                let key = (usage_page, usage);
+                if registered.contains(&key) {
+                    continue;
+                }
+                let raw_dev = RawInputDevice {
+                    us_usage_page: usage_page,
+                    us_usage: usage,
+                    dw_flags: RIDEV_INPUTSINK | RIDEV_DEVNOTIFY,
+                    hwnd_target: hwnd,
+                };
+                let ok = (user32.register)(
+                    &raw_dev,
+                    1,
+                    std::mem::size_of::<RawInputDevice>() as u32,
+                );
+                if ok != 0 {
+                    registered.push(key);
+                } else {
+                    let fallback = RawInputDevice {
+                        dw_flags: RIDEV_INPUTSINK,
+                        ..raw_dev
+                    };
+                    if (user32.register)(
+                        &fallback,
+                        1,
+                        std::mem::size_of::<RawInputDevice>() as u32,
+                    ) != 0
+                    {
+                        registered.push(key);
+                    }
+                }
+            }
+        }
     }
 
     fn inspect_hid_device(
@@ -1156,30 +1662,21 @@ mod win_impl {
             }
         };
 
-        let mut info = RidDeviceInfo {
-            cb_size: std::mem::size_of::<RidDeviceInfo>() as u32,
-            ..Default::default()
-        };
-        let mut info_size = std::mem::size_of::<RidDeviceInfo>() as u32;
-        let (vid, pid) = unsafe {
-            let got = (user32.get_info)(
-                h_device,
-                RIDI_DEVICEINFO,
-                (&mut info as *mut RidDeviceInfo) as *mut c_void,
-                &mut info_size,
-            );
-            if got != u32::MAX && info.dw_type == RIM_TYPEHID {
-                (info.hid.dw_vendor_id, info.hid.dw_product_id)
-            } else {
-                (0, 0)
-            }
-        };
+        let (vid, pid, usage_page) = query_hid_device_info(user32, h_device)
+            .map(|(v, p, up, _)| (v, p, up))
+            .unwrap_or((0, 0, 0));
 
-        let kind = classify_hid_device(&path_str, vid, pid);
+        let kind = classify_hid_device(&path_str, vid, pid, usage_page);
         let mut preparsed = Vec::new();
         let mut axes = Vec::new();
 
-        if kind != HidControllerKind::SkipXInput {
+        if !matches!(
+            kind,
+            HidControllerKind::SkipXInput
+                | HidControllerKind::SkipNonGamepad
+                | HidControllerKind::ValveSteamClassic
+                | HidControllerKind::ValveSteamTriton
+        ) {
             if let Some(hid_api) = hid {
                 let mut pp_size: u32 = 0;
                 unsafe {
@@ -1253,6 +1750,7 @@ mod win_impl {
             kind,
             preparsed,
             axes,
+            ble_state: ValveSteamBleState::default(),
             last_snap: GamepadSnapshot::default(),
             last_had_input: false,
             last_seen_push: Instant::now() - Duration::from_secs(10),
@@ -1450,7 +1948,7 @@ mod win_impl {
 
     fn parse_hid_report(
         hid: Option<&HidApi>,
-        dev: &CachedHidDevice,
+        dev: &mut CachedHidDevice,
         report: &[u8],
         scratch: &mut Vec<u8>,
     ) -> Option<GamepadSnapshot> {
@@ -1458,7 +1956,10 @@ mod win_impl {
             return None;
         }
         match dev.kind {
-            HidControllerKind::SkipXInput => None,
+            HidControllerKind::SkipXInput | HidControllerKind::SkipNonGamepad => None,
+            HidControllerKind::ValveSteamClassic => parse_valve_steam_classic_report(report)
+                .or_else(|| dev.ble_state.apply_report(report)),
+            HidControllerKind::ValveSteamTriton => parse_valve_steam_triton_report(report),
             HidControllerKind::SonyDualSense => {
                 if report[0] == 0x31 {
                     parse_dualsense_bt_0x31(report)
@@ -1502,6 +2003,19 @@ mod win_impl {
         wparam: WPARAM,
         lparam: LPARAM,
     ) -> LRESULT {
+        if msg == WM_APP_SCAN_VALVE {
+            RAW_STATE.with(|cell| {
+                if let Some(st) = cell.borrow_mut().as_mut() {
+                    scan_and_register_valve_raw_inputs(
+                        &st.user32,
+                        hwnd,
+                        &mut st.registered_valve_pages,
+                    );
+                }
+            });
+            return 0;
+        }
+
         if msg == WM_INPUT_DEVICE_CHANGE {
             let h_dev = lparam as usize;
             RAW_STATE.with(|cell| {
@@ -1513,11 +2027,33 @@ mod win_impl {
                             if shared.active_device == h_dev {
                                 shared.snap = GamepadSnapshot::default();
                                 shared.active_device = 0;
+                                shared.active_is_valve_steam = false;
                                 cvar.notify_one();
                             }
                         }
                     } else {
                         st.devices.retain(|d| d.handle != h_dev);
+                        if wparam == GIDC_ARRIVAL {
+                            scan_and_register_valve_raw_inputs(
+                                &st.user32,
+                                hwnd,
+                                &mut st.registered_valve_pages,
+                            );
+                            let (vid, pid) = query_hid_device_info(&st.user32, lparam as HANDLE)
+                                .map(|(v, p, _, _)| (v, p))
+                                .unwrap_or((0, 0));
+                            let is_spacemouse = u16::try_from(vid)
+                                .ok()
+                                .zip(u16::try_from(pid).ok())
+                                .is_some_and(|(v, p)| is_cad_spacemouse_vid_pid(v, p));
+                            if !is_spacemouse {
+                                let (lock, cvar) = &*st.shared;
+                                if let Ok(mut shared) = lock.lock() {
+                                    shared.device_arrived = true;
+                                    cvar.notify_one();
+                                }
+                            }
+                        }
                     }
                 }
             });
@@ -1586,7 +2122,10 @@ mod win_impl {
                         st.devices.len() - 1
                     }
                 };
-                if st.devices[dev_idx].kind == HidControllerKind::SkipXInput {
+                if matches!(
+                    st.devices[dev_idx].kind,
+                    HidControllerKind::SkipXInput | HidControllerKind::SkipNonGamepad
+                ) {
                     return;
                 }
 
@@ -1596,9 +2135,13 @@ mod win_impl {
                     .saturating_sub(1);
                 let start = data_offset + last_idx * pkt_size;
                 let report = &st.raw_buf[start..start + pkt_size];
+                let is_valve_steam = matches!(
+                    st.devices[dev_idx].kind,
+                    HidControllerKind::ValveSteamClassic | HidControllerKind::ValveSteamTriton
+                );
                 let parsed = parse_hid_report(
                     st.hid.as_ref(),
-                    &st.devices[dev_idx],
+                    &mut st.devices[dev_idx],
                     report,
                     &mut st.report_scratch,
                 );
@@ -1624,6 +2167,7 @@ mod win_impl {
                             if has_in || shared.active_device == h_key || shared.active_device == 0 {
                                 shared.snap = snap;
                                 shared.active_device = h_key;
+                                shared.active_is_valve_steam = is_valve_steam;
                                 if has_in {
                                     shared.last_input_at = Some(now);
                                 }
@@ -1642,6 +2186,7 @@ mod win_impl {
     fn spawn_raw_hid_thread(
         shared: Arc<(Mutex<HidSharedState>, Condvar)>,
         paused: Arc<AtomicBool>,
+        raw_hwnd: Arc<AtomicIsize>,
     ) {
         std::thread::spawn(move || {
             let Some(user32) = load_user32_raw_api() else {
@@ -1684,6 +2229,7 @@ mod win_impl {
                 if hwnd.is_null() {
                     return;
                 }
+                raw_hwnd.store(hwnd as isize, Ordering::Release);
 
                 let make_devs = |flags: u32| -> [RawInputDevice; 2] {
                     [
@@ -1720,6 +2266,9 @@ mod win_impl {
                     }
                 }
 
+                let mut registered_valve_pages = Vec::with_capacity(2);
+                scan_and_register_valve_raw_inputs(&user32, hwnd, &mut registered_valve_pages);
+
                 RAW_STATE.with(|cell| {
                     *cell.borrow_mut() = Some(RawThreadState {
                         user32,
@@ -1727,6 +2276,7 @@ mod win_impl {
                         shared,
                         paused,
                         devices: Vec::with_capacity(4),
+                        registered_valve_pages,
                         raw_buf: Vec::with_capacity(256),
                         report_scratch: Vec::with_capacity(128),
                     });
@@ -1781,13 +2331,19 @@ mod win_impl {
     pub fn run_loop(app: AppHandle, paused_guard: Arc<AtomicBool>) {
         let xinput_get_state = load_xinput_get_state();
         let hid_shared = Arc::new((Mutex::new(HidSharedState::default()), Condvar::new()));
-        spawn_raw_hid_thread(Arc::clone(&hid_shared), Arc::clone(&paused_guard));
+        let raw_hwnd = Arc::new(AtomicIsize::new(0));
+        spawn_raw_hid_thread(
+            Arc::clone(&hid_shared),
+            Arc::clone(&paused_guard),
+            Arc::clone(&raw_hwnd),
+        );
 
         let mut last_emitted = GamepadSnapshot::default();
         let mut last_input_at: Option<Instant> = None;
         let mut last_xinput_input_at: Option<Instant> = None;
         let mut active_slot: Option<u32> = None;
         let mut last_scan = Instant::now() - Duration::from_secs(10);
+        let mut last_valve_scan = Instant::now() - Duration::from_secs(10);
 
         loop {
             if paused_guard.load(Ordering::Relaxed) {
@@ -1800,13 +2356,32 @@ mod win_impl {
                 continue;
             }
 
+            let device_arrived = {
+                let (lock, _) = &*hid_shared;
+                if let Ok(mut guard) = lock.lock() {
+                    std::mem::take(&mut guard.device_arrived)
+                } else {
+                    false
+                }
+            };
+
+            let disconnected_scan_interval = if crate::game_detect::is_heavy_gpu_app_active() {
+                Duration::from_millis(6000)
+            } else {
+                Duration::from_millis(4500)
+            };
+
             let mut xinput_connected = false;
             let mut xinput_snap = GamepadSnapshot::default();
 
             if let Some(xinput_fn) = xinput_get_state {
-                // When no XInput controller was found recently, only probe all 4 slots every 2s (~0% CPU).
-                let should_scan_all =
-                    active_slot.is_none() || last_scan.elapsed() >= Duration::from_millis(2000);
+                // When no XInput controller is attached, only probe all 4 slots every 4.5s
+                // (6s when a heavy CAD/3D/game app is in the foreground), or immediately on
+                // HID device arrival — avoiding periodic XInput USB/driver polling spikes.
+                let should_scan_all = match active_slot {
+                    None => device_arrived || last_scan.elapsed() >= disconnected_scan_interval,
+                    Some(_) => device_arrived || last_scan.elapsed() >= Duration::from_millis(2000),
+                };
                 if should_scan_all {
                     last_scan = Instant::now();
                     for slot in 0..4u32 {
@@ -1831,6 +2406,9 @@ mod win_impl {
                                 }
                             }
                         }
+                    }
+                    if !xinput_connected {
+                        active_slot = None;
                     }
                 } else if let Some(slot) = active_slot {
                     let mut st = XInputState::default();
@@ -1857,17 +2435,32 @@ mod win_impl {
                 last_xinput_input_at = Some(now);
             }
 
-            // Read latest Raw Input HID state (PS5 DualSense, PS4 DualShock 4, Switch Pro, DirectInput)
-            let (hid_snap, hid_last_input_at, hid_connected) = {
+            if device_arrived || last_valve_scan.elapsed() >= disconnected_scan_interval {
+                last_valve_scan = Instant::now();
+                let hwnd_val = raw_hwnd.load(Ordering::Acquire);
+                if hwnd_val != 0 {
+                    unsafe {
+                        let _ = PostMessageW(hwnd_val as HWND, WM_APP_SCAN_VALVE, 0, 0);
+                    }
+                }
+            }
+
+            // Read latest Raw Input HID state (PS5 DualSense, PS4 DualShock 4, Switch Pro, Valve Steam, DirectInput)
+            let (hid_snap, hid_last_input_at, hid_connected, hid_is_valve_steam) = {
                 let (lock, _) = &*hid_shared;
                 if let Ok(guard) = lock.lock() {
                     let recent_pkt = guard
                         .last_packet_at
                         .map(|t| now.saturating_duration_since(t) < Duration::from_secs(12))
                         .unwrap_or(false);
-                    (guard.snap, guard.last_input_at, recent_pkt)
+                    (
+                        guard.snap,
+                        guard.last_input_at,
+                        recent_pkt,
+                        guard.active_is_valve_steam,
+                    )
                 } else {
-                    (GamepadSnapshot::default(), None, false)
+                    (GamepadSnapshot::default(), None, false, false)
                 }
             };
 
@@ -1878,36 +2471,65 @@ mod win_impl {
                     GAMEPAD_ACTIVE.store(false, Ordering::Relaxed);
                     let _ = app.emit("kuro-gamepad", last_emitted);
                 }
-                // Wait up to 1.5s, waking IMMEDIATELY if a PS5/PS4/HID controller sends input!
+                // Wait until the next scheduled disconnected XInput scan (4.5s, or 6s in CAD/heavy GPU),
+                // waking IMMEDIATELY if a PS5/PS4/HID controller sends input or a gamepad is plugged in!
+                let wait_dur = if xinput_get_state.is_some() {
+                    disconnected_scan_interval
+                        .saturating_sub(last_scan.elapsed())
+                        .saturating_add(Duration::from_millis(20))
+                        .max(Duration::from_millis(250))
+                } else {
+                    disconnected_scan_interval
+                };
                 let (lock, cvar) = &*hid_shared;
                 if let Ok(guard) = lock.lock() {
-                    let _ = cvar.wait_timeout(guard, Duration::from_millis(1500));
+                    let hid_fresh = guard
+                        .last_packet_at
+                        .map(|t| Instant::now().saturating_duration_since(t) < Duration::from_secs(12))
+                        .unwrap_or(false);
+                    if !guard.device_arrived && !hid_fresh {
+                        let _ = cvar.wait_timeout(guard, wait_dur);
+                    }
                 }
                 continue;
             }
 
             // Arbitration: if both XInput and HID are active (e.g. Steam Input virtual Xbox + physical DualSense),
             // prefer whichever had the most recent input without flickering.
+            // For Valve Steam Controllers running Steam Desktop Config outside a game (actively
+            // synthesizing keyboard/mouse clicks), defer to keyboard/mouse mode so desktop lizard
+            // behavior stays natural, while switching immediately to gamepad mode inside games.
             let xinput_very_recent = last_xinput_input_at
                 .map(|t| now.saturating_duration_since(t) < Duration::from_millis(350))
                 .unwrap_or(false);
+            let steam_desktop_emulating_km = hid_is_valve_steam
+                && !xinput_very_recent
+                && crate::input_hook::has_recent_key_or_click(600)
+                && !crate::game_detect::is_game_active();
+            let effective_hid_snap = if steam_desktop_emulating_km {
+                GamepadSnapshot::default()
+            } else {
+                hid_snap
+            };
             let mut best_snap = if xinput_snap.has_input() {
                 xinput_snap
-            } else if hid_snap.has_input() && !xinput_very_recent {
-                hid_snap
+            } else if effective_hid_snap.has_input() && !xinput_very_recent {
+                effective_hid_snap
             } else if xinput_connected && xinput_very_recent {
                 xinput_snap
             } else if hid_connected {
-                hid_snap
+                effective_hid_snap
             } else {
                 xinput_snap
             };
 
             if best_snap.has_input() {
                 last_input_at = Some(now);
-            } else if let Some(hid_t) = hid_last_input_at {
-                if last_input_at.map(|t| hid_t > t).unwrap_or(true) {
-                    last_input_at = Some(hid_t);
+            } else if !steam_desktop_emulating_km {
+                if let Some(hid_t) = hid_last_input_at {
+                    if last_input_at.map(|t| hid_t > t).unwrap_or(true) {
+                        last_input_at = Some(hid_t);
+                    }
                 }
             }
 
@@ -2096,7 +2718,8 @@ mod linux_impl {
 #[cfg(target_os = "macos")]
 mod mac_impl {
     use super::{
-        classify_hid_vid_pid, GamepadSnapshot, HidElementDeviceState, GAMEPAD_ACTIVE,
+        classify_hid_vid_pid, GamepadSnapshot, HidControllerKind, HidElementDeviceState,
+        GAMEPAD_ACTIVE,
     };
     use std::collections::HashMap;
     use std::ffi::c_void;
@@ -2311,6 +2934,9 @@ mod mac_impl {
             let vid = device_u32_prop(device, "VendorID");
             let pid = device_u32_prop(device, "ProductID");
             let kind = classify_hid_vid_pid(vid, pid);
+            if kind == HidControllerKind::SkipNonGamepad {
+                return;
+            }
             let (lock, cvar) = &*ctx.shared;
             if let Ok(mut guard) = lock.lock() {
                 guard
@@ -2391,6 +3017,9 @@ mod mac_impl {
                     let pid = device_u32_prop(device, "ProductID");
                     HidElementDeviceState::new(classify_hid_vid_pid(vid, pid))
                 });
+                if state.kind == HidControllerKind::SkipNonGamepad {
+                    return;
+                }
                 if !state.apply_element(page, usage, raw_val, lmin, lmax) {
                     return;
                 }
@@ -2773,11 +3402,186 @@ mod tests {
         assert_eq!(sn.rt, 1.0);
     }
 
+    #[test]
+    fn filters_cad_spacemouse_vid_pid_without_affecting_gamepads() {
+        use super::{classify_hid_vid_pid, is_cad_spacemouse_vid_pid, HidControllerKind};
+
+        // Native 3Dconnexion SpaceMouse family (VID 0x256F)
+        assert!(is_cad_spacemouse_vid_pid(0x256F, 0xC635)); // SpaceMouse Compact
+        assert!(is_cad_spacemouse_vid_pid(0x256F, 0xC62E)); // SpaceMouse Wireless
+        assert!(is_cad_spacemouse_vid_pid(0x256F, 0xC633)); // SpaceMouse Enterprise
+        assert_eq!(
+            classify_hid_vid_pid(0x256F, 0xC635),
+            HidControllerKind::SkipNonGamepad
+        );
+
+        // Legacy Logitech-manufactured 3Dconnexion devices (VID 0x046D, PID 0xC603..=0xC652)
+        assert!(is_cad_spacemouse_vid_pid(0x046D, 0xC603)); // SpaceMouse Plus XT
+        assert!(is_cad_spacemouse_vid_pid(0x046D, 0xC626)); // SpaceNavigator
+        assert!(is_cad_spacemouse_vid_pid(0x046D, 0xC627)); // SpaceExplorer
+        assert!(is_cad_spacemouse_vid_pid(0x046D, 0xC629)); // SpacePilot Pro
+        assert!(is_cad_spacemouse_vid_pid(0x046D, 0xC652)); // 3Dconnexion Universal Receiver
+        assert_eq!(
+            classify_hid_vid_pid(0x046D, 0xC626),
+            HidControllerKind::SkipNonGamepad
+        );
+
+        // Regular Logitech gamepads/wheels & Sony/Microsoft/Nintendo controllers must NOT match
+        assert!(!is_cad_spacemouse_vid_pid(0x046D, 0xC216)); // Logitech F310 DirectInput
+        assert!(!is_cad_spacemouse_vid_pid(0x046D, 0xC21D)); // Logitech F310 XInput
+        assert!(!is_cad_spacemouse_vid_pid(0x046D, 0xC602)); // Just below range
+        assert!(!is_cad_spacemouse_vid_pid(0x046D, 0xC653)); // Just above range
+        assert!(!is_cad_spacemouse_vid_pid(0x054C, 0x0CE6)); // Sony DualSense
+        assert!(!is_cad_spacemouse_vid_pid(0x045E, 0x0B13)); // Xbox Series BT
+        assert!(!is_cad_spacemouse_vid_pid(0x057E, 0x2009)); // Switch Pro
+        assert_eq!(
+            classify_hid_vid_pid(0x046D, 0xC216),
+            HidControllerKind::Generic
+        );
+    }
+
+    #[test]
+    fn parses_valve_steam_classic_ble_deck_and_triton_reports() {
+        use super::{
+            classify_hid_vid_pid, is_valve_steam_controller_pid, parse_valve_steam_classic_report,
+            parse_valve_steam_triton_report, HidControllerKind, ValveSteamBleState, VALVE_VID,
+        };
+
+        assert!(is_valve_steam_controller_pid(0x1102));
+        assert!(is_valve_steam_controller_pid(0x1142));
+        assert!(is_valve_steam_controller_pid(0x1106));
+        assert!(is_valve_steam_controller_pid(0x1205));
+        assert!(is_valve_steam_controller_pid(0x1303));
+        assert!(is_valve_steam_controller_pid(0x1304));
+        assert!(is_valve_steam_controller_pid(0x1305));
+        assert!(!is_valve_steam_controller_pid(0x2101)); // Valve Index VR HMD
+
+        assert_eq!(
+            classify_hid_vid_pid(VALVE_VID, 0x1142),
+            HidControllerKind::ValveSteamClassic
+        );
+        assert_eq!(
+            classify_hid_vid_pid(VALVE_VID, 0x1305),
+            HidControllerKind::ValveSteamTriton
+        );
+
+        // 2015 Steam Controller (Windows Raw Input 65-byte buffer with leading 0x00 Report ID)
+        let mut sc = [0u8; 65];
+        sc[0] = 0x00; // Windows Report ID prefix
+        sc[1] = 0x01;
+        sc[2] = 0x00;
+        sc[3] = 0x01; // ID_CONTROLLER_STATE
+        sc[1 + 8] = 0x80 | 0x04; // A + RB
+        sc[1 + 9] = 0x01 | 0x40; // D-Pad Up + Start
+        sc[1 + 10] = 0x10; // Right trackpad touched
+        sc[1 + 11] = 200; // LT analog
+        sc[1 + 12] = 0; // RT released
+        sc[1 + 16..1 + 18].copy_from_slice(&(-32768i16).to_le_bytes()); // LX left
+        sc[1 + 18..1 + 20].copy_from_slice(&(32767i16).to_le_bytes()); // LY up -> +1.0
+        sc[1 + 20..1 + 22].copy_from_slice(&(25000i16).to_le_bytes()); // RX right
+        sc[1 + 22..1 + 24].copy_from_slice(&(-25000i16).to_le_bytes()); // RY down
+        let snap = parse_valve_steam_classic_report(&sc).expect("steam controller 65B report");
+        assert_eq!(snap.buttons, BTN_A | BTN_RB | BTN_UP | BTN_START);
+        assert!(snap.lt > 0.70);
+        assert_eq!(snap.rt, 0.0);
+        assert!(snap.lx < -0.99);
+        assert!(snap.ly > 0.99);
+        assert!(snap.rx > 0.65);
+        assert!(snap.ry < -0.65);
+
+        // Untouched right trackpad must report 0 even if stale coordinates remain in bytes 20..24
+        sc[1 + 10] = 0x00;
+        let snap_untouched = parse_valve_steam_classic_report(&sc).expect("untouched right pad");
+        assert_eq!(snap_untouched.rx, 0.0);
+        assert_eq!(snap_untouched.ry, 0.0);
+
+        // Battery/status heartbeat packet (ID_CONTROLLER_STATUS = 4) must be ignored
+        let mut status_pkt = [0u8; 64];
+        status_pkt[0] = 0x01;
+        status_pkt[1] = 0x00;
+        status_pkt[2] = 0x04;
+        status_pkt[8] = 0xFF;
+        assert!(parse_valve_steam_classic_report(&status_pkt).is_none());
+
+        // Steam Deck (ID_CONTROLLER_DECK_STATE = 9)
+        let mut deck = [0u8; 64];
+        deck[0] = 0x01;
+        deck[1] = 0x00;
+        deck[2] = 0x09;
+        deck[8] = 0x40; // X
+        deck[13] = 0x02; // L5 grip -> LB
+        deck[44..46].copy_from_slice(&(28000i16).to_le_bytes()); // LT
+        deck[48..50].copy_from_slice(&(32767i16).to_le_bytes()); // LX right
+        deck[54..56].copy_from_slice(&(-32768i16).to_le_bytes()); // RY down
+        let sdeck = parse_valve_steam_classic_report(&deck).expect("steam deck state");
+        assert_eq!(sdeck.buttons, BTN_X | BTN_LB);
+        assert!(sdeck.lt > 0.80);
+        assert!(sdeck.lx > 0.99);
+        assert!(sdeck.ry < -0.99);
+
+        // 2015 Steam Controller BLE incremental chunks (Report ID 0x03 + k_EBLEReportState = 4)
+        let mut ble = ValveSteamBleState::default();
+        let mut ble_pkt = [0u8; 16];
+        ble_pkt[0] = 0x03; // Windows BLE Report ID
+        ble_pkt[1] = 0x04 | 0x10 | 0x20 | 0x80; // state + ButtonChunk1 + Triggers + LeftJoystick
+        ble_pkt[2] = 0x00;
+        ble_pkt[3] = 0x20; // B
+        ble_pkt[4] = 0x08; // D-Pad Down
+        ble_pkt[5] = 0x00;
+        ble_pkt[6] = 0; // LT
+        ble_pkt[7] = 255; // RT
+        ble_pkt[8..10].copy_from_slice(&(32767i16).to_le_bytes()); // LX right
+        ble_pkt[10..12].copy_from_slice(&(0i16).to_le_bytes()); // LY center
+        let sble = ble.apply_report(&ble_pkt).expect("steam ble state");
+        assert_eq!(sble.buttons, BTN_B | BTN_DOWN);
+        assert!(sble.rt > 0.99);
+        assert!(sble.lx > 0.99);
+
+        // 2026 Steam Controller 2 "Triton" (Report ID 0x42 / 0x45 / 0x47)
+        let mut tri = [0u8; 24];
+        tri[0] = 0x47; // ID_TRITON_CONTROLLER_STATE_TIMESTAMP
+        tri[1] = 1; // seq
+        let tri_btns: u32 = 0x0000_0001 | 0x0000_0200 | 0x0000_2000 | 0x0000_4000; // A | RB | Up | Back
+        tri[2..6].copy_from_slice(&tri_btns.to_le_bytes());
+        tri[6..8].copy_from_slice(&(30000i16).to_le_bytes()); // LT
+        tri[8..10].copy_from_slice(&(0i16).to_le_bytes()); // RT
+        tri[10..12].copy_from_slice(&(-32768i16).to_le_bytes()); // LX left
+        tri[12..14].copy_from_slice(&(32767i16).to_le_bytes()); // LY up
+        tri[14..16].copy_from_slice(&(32767i16).to_le_bytes()); // RX right
+        tri[16..18].copy_from_slice(&(-32768i16).to_le_bytes()); // RY down
+        let stri = parse_valve_steam_triton_report(&tri).expect("triton 0x47 report");
+        assert_eq!(stri.buttons, BTN_A | BTN_RB | BTN_UP | BTN_BACK);
+        assert!(stri.lt > 0.90);
+        assert_eq!(stri.rt, 0.0);
+        assert!(stri.lx < -0.99);
+        assert!(stri.ly > 0.99);
+        assert!(stri.rx > 0.99);
+        assert!(stri.ry < -0.99);
+    }
+
     #[cfg(windows)]
     #[test]
     fn verifies_win32_raw_input_and_hidp_abi_sizes() {
+        use super::HidControllerKind;
         assert_eq!(std::mem::size_of::<super::win_impl::RidDeviceInfo>(), 32);
         assert_eq!(std::mem::size_of::<super::win_impl::HidpCaps>(), 64);
         assert_eq!(std::mem::size_of::<super::win_impl::HidpValueCaps>(), 72);
+        assert_eq!(
+            std::mem::size_of::<super::win_impl::RawInputDeviceList>(),
+            std::mem::size_of::<usize>() * 2
+        );
+        // Vendor 0xFF00 page accepts Valve Steam Controllers and rejects non-Valve RGB/tablet devices
+        assert_eq!(
+            super::win_impl::classify_hid_device(r"\\?\HID#VID_28DE&PID_1142#1", 0x28DE, 0x1142, 0xFF00),
+            HidControllerKind::ValveSteamClassic
+        );
+        assert_eq!(
+            super::win_impl::classify_hid_device(r"\\?\HID#VID_28DE&PID_1305#1", 0x28DE, 0x1305, 0xFF00),
+            HidControllerKind::ValveSteamTriton
+        );
+        assert_eq!(
+            super::win_impl::classify_hid_device(r"\\?\HID#VID_1532&PID_0084#1", 0x1532, 0x0084, 0xFF00),
+            HidControllerKind::SkipNonGamepad
+        );
     }
 }

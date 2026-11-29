@@ -1,6 +1,6 @@
 [package]
 name = "kuro-cat-pet"
-version = "5.1.6"
+version = "5.1.7"
 description = "Cross-platform desktop cat typing & mouse companion for Windows and macOS"
 authors = ["Kevin Hao"]
 edition = "2021"
@@ -17,6 +17,7 @@ path = "src/main.rs"
 default = []
 layout-108 = []
 win7 = ["tauri/custom-protocol"]
+kylin-v10 = []
 
 [build-dependencies]
 cc = "1"

@@ -234,83 +234,85 @@ fn build_breed_submenu(
 }
 
 pub fn sync_checkmarks(s: &AppSettings) {
-    if let Ok(guard) = active_handles().lock() {
-        if let Some(h) = guard.as_ref() {
-            let _ = h.feed_treat.set_enabled(s.cat_breed != "dafeiyu");
-            let _ = h.click_through.set_checked(s.click_through_locked);
-            let _ = h.key_bubbles.set_checked(s.show_key_bubbles);
-            let _ = h
-                .status_bubbles
-                .set_text(status_bubble_label(&s.language, s.status_bubbles_collapsed));
-            let _ = h.privacy_guard.set_checked(s.privacy_password_guard);
-            let _ = h.sound_toggle.set_checked(s.sound_enabled);
-            let _ = h.idle_purr_toggle.set_checked(s.idle_purr_enabled);
-            let _ = h.typing_sound_toggle.set_checked(s.typing_sound_enabled);
-            let effectively_muted = s.sound_muted || s.sound_volume <= 0.001;
-            let _ = h.sound_muted.set_checked(effectively_muted);
-            let _ = h
-                .vol_100
-                .set_checked(!effectively_muted && (s.sound_volume - 1.00).abs() < 0.02);
-            let _ = h
-                .vol_75
-                .set_checked(!effectively_muted && (s.sound_volume - 0.75).abs() < 0.02);
-            let _ = h
-                .vol_50
-                .set_checked(!effectively_muted && (s.sound_volume - 0.50).abs() < 0.02);
-            let _ = h
-                .vol_25
-                .set_checked(!effectively_muted && (s.sound_volume - 0.25).abs() < 0.02);
-            let _ = h.always_on_top.set_checked(s.always_on_top);
-            let _ = h.yield_on_fullscreen.set_checked(s.yield_on_fullscreen);
-            let _ = h.autostart.set_checked(s.autostart);
-            #[cfg(windows)]
-            let _ = h.autostart_admin.set_checked(s.autostart && s.autostart_admin);
-            let _ = h.obs_toggle.set_checked(s.obs_enabled);
-            let _ = h.obs_hide_pet.set_checked(s.obs_enabled && s.obs_hide_pet);
-            let _ = h.live_capture_toggle.set_checked(s.live_capture_enabled);
-            let _ = h
-                .live_hide_pet
-                .set_checked(s.live_capture_enabled && s.live_hide_pet);
-            let _ = h.mcp_toggle.set_checked(s.mcp_enabled);
-            for (id, item) in &h.breed_items {
-                let _ = item.set_checked(id == &s.cat_breed);
-            }
-            let _ = h.scale_25.set_checked((s.scale - 0.25).abs() < 0.015);
-            let _ = h.scale_50.set_checked((s.scale - 0.50).abs() < 0.015);
-            let _ = h.scale_75.set_checked((s.scale - 0.75).abs() < 0.015);
-            let _ = h.scale_100.set_checked((s.scale - 1.00).abs() < 0.015);
-            let _ = h.scale_125.set_checked((s.scale - 1.25).abs() < 0.015);
-            let _ = h.scale_150.set_checked((s.scale - 1.50).abs() < 0.015);
-            let _ = h.kb_65.set_checked(s.keyboard_layout == "65");
-            let _ = h.kb_98.set_checked(s.keyboard_layout == "98");
-            let _ = h.kb_108.set_checked(s.keyboard_layout == "108");
-            let _ = h.kb_macbook.set_checked(s.keyboard_layout == "macbook");
-            let _ = h.finish_black.set_checked(!s.white_keyboard);
-            let _ = h.finish_white.set_checked(s.white_keyboard);
-            #[cfg(target_os = "macos")]
-            {
-                let _ = h.device_mouse.set_checked(!s.trackpad_enabled);
-                let _ = h.device_pad.set_checked(s.trackpad_enabled);
-            }
-            let _ = h.kb_cat.set_checked(s.keyboard_orientation != "viewer");
-            let _ = h.kb_viewer.set_checked(s.keyboard_orientation == "viewer");
-            let _ = h.tail_smart.set_checked(s.tail_key_mode == "smart");
-            let _ = h.tail_custom.set_checked(s.tail_key_mode == "custom");
-            let _ = h.tail_edge.set_checked(s.tail_key_mode == "edge");
-            let _ = h.tail_off.set_checked(s.tail_key_mode == "off");
-            let _ = h.fps_30.set_checked(s.fps_cap == 30);
-            let _ = h.fps_60.set_checked(s.fps_cap != 30);
-            let _ = h.lang_auto.set_checked(s.language == "auto");
-            let _ = h.lang_zh_cn.set_checked(s.language == "zh-CN");
-            let _ = h.lang_zh_tw.set_checked(s.language == "zh-TW");
-            let _ = h.lang_en_us.set_checked(s.language == "en-US");
-            let _ = h.lang_ja_jp.set_checked(s.language == "ja-JP");
-            let _ = h.lang_ko_kr.set_checked(s.language == "ko-KR");
-            let _ = h.lang_es_es.set_checked(s.language == "es-ES");
-            let _ = h.lang_pt_br.set_checked(s.language == "pt-BR");
-            let _ = h.lang_ru_ru.set_checked(s.language == "ru-RU");
-            let _ = h.lang_de_de.set_checked(s.language == "de-DE");
+    let handles = active_handles()
+        .lock()
+        .ok()
+        .and_then(|guard| guard.clone());
+    if let Some(h) = handles {
+        let _ = h.feed_treat.set_enabled(s.cat_breed != "dafeiyu");
+        let _ = h.click_through.set_checked(s.click_through_locked);
+        let _ = h.key_bubbles.set_checked(s.show_key_bubbles);
+        let _ = h
+            .status_bubbles
+            .set_text(status_bubble_label(&s.language, s.status_bubbles_collapsed));
+        let _ = h.privacy_guard.set_checked(s.privacy_password_guard);
+        let _ = h.sound_toggle.set_checked(s.sound_enabled);
+        let _ = h.idle_purr_toggle.set_checked(s.idle_purr_enabled);
+        let _ = h.typing_sound_toggle.set_checked(s.typing_sound_enabled);
+        let effectively_muted = s.sound_muted || s.sound_volume <= 0.001;
+        let _ = h.sound_muted.set_checked(effectively_muted);
+        let _ = h
+            .vol_100
+            .set_checked(!effectively_muted && (s.sound_volume - 1.00).abs() < 0.02);
+        let _ = h
+            .vol_75
+            .set_checked(!effectively_muted && (s.sound_volume - 0.75).abs() < 0.02);
+        let _ = h
+            .vol_50
+            .set_checked(!effectively_muted && (s.sound_volume - 0.50).abs() < 0.02);
+        let _ = h
+            .vol_25
+            .set_checked(!effectively_muted && (s.sound_volume - 0.25).abs() < 0.02);
+        let _ = h.always_on_top.set_checked(s.always_on_top);
+        let _ = h.yield_on_fullscreen.set_checked(s.yield_on_fullscreen);
+        let _ = h.autostart.set_checked(s.autostart);
+        #[cfg(windows)]
+        let _ = h.autostart_admin.set_checked(s.autostart && s.autostart_admin);
+        let _ = h.obs_toggle.set_checked(s.obs_enabled);
+        let _ = h.obs_hide_pet.set_checked(s.obs_enabled && s.obs_hide_pet);
+        let _ = h.live_capture_toggle.set_checked(s.live_capture_enabled);
+        let _ = h
+            .live_hide_pet
+            .set_checked(s.live_capture_enabled && s.live_hide_pet);
+        let _ = h.mcp_toggle.set_checked(s.mcp_enabled);
+        for (id, item) in &h.breed_items {
+            let _ = item.set_checked(id == &s.cat_breed);
         }
+        let _ = h.scale_25.set_checked((s.scale - 0.25).abs() < 0.015);
+        let _ = h.scale_50.set_checked((s.scale - 0.50).abs() < 0.015);
+        let _ = h.scale_75.set_checked((s.scale - 0.75).abs() < 0.015);
+        let _ = h.scale_100.set_checked((s.scale - 1.00).abs() < 0.015);
+        let _ = h.scale_125.set_checked((s.scale - 1.25).abs() < 0.015);
+        let _ = h.scale_150.set_checked((s.scale - 1.50).abs() < 0.015);
+        let _ = h.kb_65.set_checked(s.keyboard_layout == "65");
+        let _ = h.kb_98.set_checked(s.keyboard_layout == "98");
+        let _ = h.kb_108.set_checked(s.keyboard_layout == "108");
+        let _ = h.kb_macbook.set_checked(s.keyboard_layout == "macbook");
+        let _ = h.finish_black.set_checked(!s.white_keyboard);
+        let _ = h.finish_white.set_checked(s.white_keyboard);
+        #[cfg(target_os = "macos")]
+        {
+            let _ = h.device_mouse.set_checked(!s.trackpad_enabled);
+            let _ = h.device_pad.set_checked(s.trackpad_enabled);
+        }
+        let _ = h.kb_cat.set_checked(s.keyboard_orientation != "viewer");
+        let _ = h.kb_viewer.set_checked(s.keyboard_orientation == "viewer");
+        let _ = h.tail_smart.set_checked(s.tail_key_mode == "smart");
+        let _ = h.tail_custom.set_checked(s.tail_key_mode == "custom");
+        let _ = h.tail_edge.set_checked(s.tail_key_mode == "edge");
+        let _ = h.tail_off.set_checked(s.tail_key_mode == "off");
+        let _ = h.fps_30.set_checked(s.fps_cap == 30);
+        let _ = h.fps_60.set_checked(s.fps_cap != 30);
+        let _ = h.lang_auto.set_checked(s.language == "auto");
+        let _ = h.lang_zh_cn.set_checked(s.language == "zh-CN");
+        let _ = h.lang_zh_tw.set_checked(s.language == "zh-TW");
+        let _ = h.lang_en_us.set_checked(s.language == "en-US");
+        let _ = h.lang_ja_jp.set_checked(s.language == "ja-JP");
+        let _ = h.lang_ko_kr.set_checked(s.language == "ko-KR");
+        let _ = h.lang_es_es.set_checked(s.language == "es-ES");
+        let _ = h.lang_pt_br.set_checked(s.language == "pt-BR");
+        let _ = h.lang_ru_ru.set_checked(s.language == "ru-RU");
+        let _ = h.lang_de_de.set_checked(s.language == "de-DE");
     }
 }
 
@@ -920,24 +922,126 @@ fn build_tray_menu(
     Ok((menu, handles))
 }
 
+fn use_custom_webview_tray_menu() -> bool {
+    #[cfg(windows)]
+    {
+        !crate::win_needs_win7_ulw()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        true
+    }
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    {
+        false
+    }
+}
+
+fn extract_tray_click_anchor(
+    #[cfg_attr(target_os = "macos", allow(unused_variables))]
+    position: tauri::PhysicalPosition<f64>,
+    rect: &tauri::Rect,
+) -> Option<(i32, i32)> {
+    #[cfg(target_os = "macos")]
+    {
+        crate::macos_window::extract_tray_click_anchor_points(rect)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let cursor_pt = if position.x.is_finite()
+            && position.y.is_finite()
+            && (position.x.abs() > 0.5 || position.y.abs() > 0.5)
+        {
+            Some((position.x.round() as i32, position.y.round() as i32))
+        } else {
+            None
+        };
+
+        if let (tauri::Position::Physical(pos), tauri::Size::Physical(sz)) = (rect.position, rect.size) {
+            if sz.width > 0 && sz.height > 0 {
+                let rcx = pos.x + (sz.width as i32) / 2;
+                let rcy = pos.y + (sz.height as i32) / 2;
+                // On Win11 hidden-icons overflow drawer, `Shell_NotifyIconGetRect` can occasionally
+                // report an outdated rect far from the actual cursor; prefer cursor when they diverge.
+                if let Some((cx, cy)) = cursor_pt {
+                    if (rcx - cx).abs() <= 96 && (rcy - cy).abs() <= 96 {
+                        return Some((rcx, rcy));
+                    }
+                    return Some((cx, cy));
+                }
+                return Some((rcx, rcy));
+            }
+        }
+
+        if let Some(pt) = cursor_pt {
+            return Some(pt);
+        }
+
+        #[cfg(windows)]
+        {
+            let mut pt = windows_sys::Win32::Foundation::POINT { x: 0, y: 0 };
+            if unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut pt) } != 0 {
+                return Some((pt.x, pt.y));
+            }
+        }
+        None
+    }
+}
+
 pub fn refresh_tray_menu(app: &AppHandle) {
     let state = app.state::<AppState>();
     let settings = state.settings.lock().unwrap().clone();
     let paused = state.paused_guard.load(std::sync::atomic::Ordering::SeqCst);
+    let tip = if paused {
+        format!("KuroCat ({})", t(&settings.language, "tray.pause_guard"))
+    } else {
+        default_tray_tooltip(&settings.language)
+    };
+    if use_custom_webview_tray_menu() {
+        if let Some(tray) = app.tray_by_id("kuro-tray") {
+            let _ = tray.set_tooltip(Some(tip));
+        }
+        return;
+    }
     if let Ok((new_menu, new_handles)) = build_tray_menu(app, &settings, paused) {
         if let Ok(mut guard) = active_handles().lock() {
             *guard = Some(new_handles);
         }
         if let Some(tray) = app.tray_by_id("kuro-tray") {
             let _ = tray.set_menu(Some(new_menu));
-            let tip = if paused {
-                format!("KuroCat ({})", t(&settings.language, "tray.pause_guard"))
-            } else {
-                default_tray_tooltip(&settings.language)
-            };
             let _ = tray.set_tooltip(Some(tip));
         }
     }
+}
+
+pub fn set_pause_guard(app: &AppHandle, paused: bool) -> bool {
+    let state = app.state::<AppState>();
+    state
+        .paused_guard
+        .store(paused, std::sync::atomic::Ordering::SeqCst);
+    crate::input_hook::set_hooks_paused(paused);
+    let pause_item = active_handles()
+        .lock()
+        .ok()
+        .and_then(|guard| guard.as_ref().map(|h| h.pause_guard.clone()));
+    if let Some(item) = pause_item {
+        let _ = item.set_checked(paused);
+    }
+    let (lang, should_hide) = {
+        let s = state.settings.lock().unwrap();
+        (s.language.clone(), crate::should_hide_desktop_pet(&s))
+    };
+    if let Some(tray) = app.tray_by_id("kuro-tray") {
+        let tip = if paused {
+            format!("KuroCat ({})", t(&lang, "tray.pause_guard"))
+        } else {
+            default_tray_tooltip(&lang)
+        };
+        let _ = tray.set_tooltip(Some(tip));
+    }
+    set_pet_visible(app, !paused && !should_hide);
+    let _ = app.emit("kuro-pause-guard", paused);
+    paused
 }
 
 pub fn toggle_pause_guard(app: &AppHandle) -> bool {
@@ -945,30 +1049,7 @@ pub fn toggle_pause_guard(app: &AppHandle) -> bool {
     let next = !state
         .paused_guard
         .load(std::sync::atomic::Ordering::SeqCst);
-    state
-        .paused_guard
-        .store(next, std::sync::atomic::Ordering::SeqCst);
-    crate::input_hook::set_hooks_paused(next);
-    if let Ok(guard) = active_handles().lock() {
-        if let Some(h) = guard.as_ref() {
-            let _ = h.pause_guard.set_checked(next);
-        }
-    }
-    let (lang, should_hide) = {
-        let s = state.settings.lock().unwrap();
-        (s.language.clone(), crate::should_hide_desktop_pet(&s))
-    };
-    if let Some(tray) = app.tray_by_id("kuro-tray") {
-        let tip = if next {
-            format!("KuroCat ({})", t(&lang, "tray.pause_guard"))
-        } else {
-            default_tray_tooltip(&lang)
-        };
-        let _ = tray.set_tooltip(Some(tip));
-    }
-    set_pet_visible(app, !next && !should_hide);
-    let _ = app.emit("kuro-pause-guard", next);
-    next
+    set_pause_guard(app, next)
 }
 
 pub fn refresh_tray_language(app: &AppHandle) {
@@ -1000,10 +1081,20 @@ fn apply_fps_cap_and_save(app: &AppHandle, cap: u16) {
 }
 
 pub fn setup_tray(app: &AppHandle, initial: &AppSettings) -> tauri::Result<()> {
-    let (menu, handles) = build_tray_menu(app, initial, false)?;
-    if let Ok(mut guard) = active_handles().lock() {
-        *guard = Some(handles);
-    }
+    let custom_tray_menu = use_custom_webview_tray_menu();
+    let native_menu = if custom_tray_menu {
+        #[cfg(windows)]
+        crate::windows_display::ensure_topology_watcher(app);
+        #[cfg(target_os = "macos")]
+        crate::macos_window::ensure_display_watcher(app);
+        None
+    } else {
+        let (menu, handles) = build_tray_menu(app, initial, false)?;
+        if let Ok(mut guard) = active_handles().lock() {
+            *guard = Some(handles);
+        }
+        Some(menu)
+    };
 
     let icon = Image::from_bytes(include_bytes!("../icons/tray-icon.png"))?;
 
@@ -1020,47 +1111,85 @@ pub fn setup_tray(app: &AppHandle, initial: &AppSettings) -> tauri::Result<()> {
         refresh_tray_menu(&app_for_cats);
     });
 
-    TrayIconBuilder::with_id("kuro-tray")
+    let mut builder = TrayIconBuilder::with_id("kuro-tray")
         .icon(icon)
         .tooltip(default_tray_tooltip(&initial.language))
-        .menu(&menu)
-        .show_menu_on_left_click(cfg!(target_os = "macos"))
+        .show_menu_on_left_click(!custom_tray_menu && cfg!(target_os = "macos"));
+
+    if let Some(ref menu) = native_menu {
+        builder = builder.menu(menu);
+    }
+
+    builder
         .on_tray_icon_event(move |tray, event| {
-            if let TrayIconEvent::Click {
-                button: MouseButton::Left,
-                button_state: MouseButtonState::Up,
-                ..
-            } = event
-            {
-                let app = tray.app_handle();
-                let state = app.state::<AppState>();
-                if state.paused_guard.load(std::sync::atomic::Ordering::SeqCst) {
-                    state
-                        .paused_guard
-                        .store(false, std::sync::atomic::Ordering::SeqCst);
-                    crate::input_hook::set_hooks_paused(false);
-                    if let Ok(guard) = active_handles().lock() {
-                        if let Some(h) = guard.as_ref() {
-                            let _ = h.pause_guard.set_checked(false);
-                        }
+            #[cfg(target_os = "macos")]
+            match event {
+                TrayIconEvent::Click {
+                    button: button @ (MouseButton::Left | MouseButton::Right),
+                    button_state: MouseButtonState::Up,
+                    position,
+                    rect,
+                    ..
+                } if custom_tray_menu => {
+                    if button == MouseButton::Right {
+                        crate::macos_window::clear_status_item_highlight();
                     }
-                    let lang = state.settings.lock().unwrap().language.clone();
-                    let _ = tray.set_tooltip(Some(default_tray_tooltip(&lang)));
-                    set_pet_visible(app, true);
-                } else {
-                    let next_vis = !is_pet_visible(app);
-                    if next_vis {
-                        let mut s = state.settings.lock().unwrap();
-                        if s.obs_hide_pet || s.live_hide_pet {
-                            s.obs_hide_pet = false;
-                            s.live_hide_pet = false;
-                            crate::config::save_settings(&s);
-                            sync_checkmarks(&s);
-                            let _ = app.emit("kuro-settings", s.clone());
-                        }
-                    }
-                    set_pet_visible(app, next_vis);
+                    let anchor = extract_tray_click_anchor(position, &rect);
+                    let handle = tray.app_handle().clone();
+                    tauri::async_runtime::spawn(async move {
+                        let _ = crate::toggle_context_menu_from_tray(handle, anchor).await;
+                    });
                 }
+                _ => {}
+            }
+            #[cfg(not(target_os = "macos"))]
+            match event {
+                TrayIconEvent::Click {
+                    button: MouseButton::Left,
+                    button_state: MouseButtonState::Up,
+                    ..
+                } => {
+                    let app = tray.app_handle();
+                    let state = app.state::<AppState>();
+                    if state.paused_guard.load(std::sync::atomic::Ordering::SeqCst) {
+                        set_pause_guard(app, false);
+                        set_pet_visible(app, true);
+                    } else {
+                        let next_vis = !is_pet_visible(app);
+                        if next_vis {
+                            let updated = {
+                                let mut s = state.settings.lock().unwrap();
+                                if s.obs_hide_pet || s.live_hide_pet {
+                                    s.obs_hide_pet = false;
+                                    s.live_hide_pet = false;
+                                    Some(s.clone())
+                                } else {
+                                    None
+                                }
+                            };
+                            if let Some(updated) = updated {
+                                crate::config::save_settings(&updated);
+                                sync_checkmarks(&updated);
+                                let _ = app.emit("kuro-settings", updated);
+                            }
+                        }
+                        set_pet_visible(app, next_vis);
+                    }
+                }
+                TrayIconEvent::Click {
+                    button: MouseButton::Right,
+                    button_state: MouseButtonState::Up,
+                    position,
+                    rect,
+                    ..
+                } if custom_tray_menu => {
+                    let anchor = extract_tray_click_anchor(position, &rect);
+                    let handle = tray.app_handle().clone();
+                    tauri::async_runtime::spawn(async move {
+                        let _ = crate::toggle_context_menu_from_tray(handle, anchor).await;
+                    });
+                }
+                _ => {}
             }
         })
         .on_menu_event(move |app, event| {
@@ -1072,9 +1201,6 @@ pub fn setup_tray(app: &AppHandle, initial: &AppSettings) -> tauri::Result<()> {
             }
             match id {
                 "open_menu" => {
-                    if !state.paused_guard.load(std::sync::atomic::Ordering::SeqCst) {
-                        set_pet_visible(app, true);
-                    }
                     let handle = app.clone();
                     tauri::async_runtime::spawn(async move {
                         let _ = crate::open_context_menu_from_tray(handle).await;
@@ -1085,30 +1211,25 @@ pub fn setup_tray(app: &AppHandle, initial: &AppSettings) -> tauri::Result<()> {
                 }
                 "toggle_show" => {
                     if state.paused_guard.load(std::sync::atomic::Ordering::SeqCst) {
-                        state
-                            .paused_guard
-                            .store(false, std::sync::atomic::Ordering::SeqCst);
-                        crate::input_hook::set_hooks_paused(false);
-                        if let Ok(guard) = active_handles().lock() {
-                            if let Some(h) = guard.as_ref() {
-                                let _ = h.pause_guard.set_checked(false);
-                            }
-                        }
-                        let lang = state.settings.lock().unwrap().language.clone();
-                        if let Some(tray) = app.tray_by_id("kuro-tray") {
-                            let _ = tray.set_tooltip(Some(default_tray_tooltip(&lang)));
-                        }
+                        set_pause_guard(app, false);
                         set_pet_visible(app, true);
                     } else {
                         let next_vis = !is_pet_visible(app);
                         if next_vis {
-                            let mut s = state.settings.lock().unwrap();
-                            if s.obs_hide_pet || s.live_hide_pet {
-                                s.obs_hide_pet = false;
-                                s.live_hide_pet = false;
-                                crate::config::save_settings(&s);
-                                sync_checkmarks(&s);
-                                let _ = app.emit("kuro-settings", s.clone());
+                            let updated = {
+                                let mut s = state.settings.lock().unwrap();
+                                if s.obs_hide_pet || s.live_hide_pet {
+                                    s.obs_hide_pet = false;
+                                    s.live_hide_pet = false;
+                                    Some(s.clone())
+                                } else {
+                                    None
+                                }
+                            };
+                            if let Some(updated) = updated {
+                                crate::config::save_settings(&updated);
+                                sync_checkmarks(&updated);
+                                let _ = app.emit("kuro-settings", updated);
                             }
                         }
                         set_pet_visible(app, next_vis);

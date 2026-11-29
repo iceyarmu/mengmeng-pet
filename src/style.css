@@ -19,6 +19,7 @@ body {
    #context-menu and #update-toast pop in via rounded Win32 overlay regions with crisp dark surfaces. */
 html.win7-ulw-mode .context-menu {
   background: #18191e;
+  -webkit-backdrop-filter: none;
   backdrop-filter: none;
   box-shadow: none;
 }
@@ -27,15 +28,31 @@ html.win7-ulw-mode .update-toast,
 html.win7-ulw-mode .tail-picker-bar,
 html.win7-ulw-mode .treat-hud-pill {
   background: #14161c;
+  -webkit-backdrop-filter: none;
   backdrop-filter: none;
   box-shadow: none;
+}
+
+.pet-stage {
+  position: fixed;
+  left: var(--bubble-pad-left, 0px);
+  bottom: 0;
+  width: min(
+    var(
+      --bubble-stage-w,
+      calc(100vw - var(--bubble-pad-left, 0px) - var(--bubble-pad-right, 0px))
+    ),
+    100vw
+  );
+  height: min(var(--pet-stage-h, calc(100vh - var(--bubble-headroom, 0px))), 100vh);
+  background: transparent;
 }
 
 #pet-canvas,
 #pet-canvas-3d {
   display: block;
-  width: 100vw;
-  height: 100vh;
+  width: 100%;
+  height: 100%;
   background: transparent;
 }
 
@@ -71,8 +88,14 @@ html.win7-ulw-mode .treat-hud-pill {
 /* Top Floating Treat Feeding HUD Pill */
 .treat-hud-pill {
   position: fixed;
-  top: 8px;
-  left: 50%;
+  top: calc(var(--bubble-headroom, 0px) + 8px);
+  left: calc(
+    var(--bubble-pad-left, 0px) +
+      var(
+        --bubble-stage-w,
+        calc(100vw - var(--bubble-pad-left, 0px) - var(--bubble-pad-right, 0px))
+      ) * 0.5
+  );
   transform: translateX(-50%);
   z-index: 9500;
   display: inline-flex;
@@ -84,6 +107,7 @@ html.win7-ulw-mode .treat-hud-pill {
   background: rgba(20, 22, 28, 0.88);
   border: 1px solid rgba(255, 255, 255, 0.14);
   box-shadow: 0 8px 22px rgba(0, 0, 0, 0.36);
+  -webkit-backdrop-filter: blur(12px);
   backdrop-filter: blur(12px);
   color: #f3f4f6;
   font-size: 11px;
@@ -170,8 +194,7 @@ html.win7-ulw-mode .treat-hud-pill {
   margin-top: 5px;
 }
 
-html.win7-ulw-mode #render-mode-row,
-html.win7-ulw-mode #collar-row {
+html.win7-ulw-mode #render-mode-row {
   display: none !important;
 }
 
@@ -189,6 +212,7 @@ html.win7-ulw-mode #collar-row {
   background: rgba(24, 25, 30, 0.92);
   border: 1px solid rgba(255, 255, 255, 0.12);
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+  -webkit-backdrop-filter: blur(14px);
   backdrop-filter: blur(14px);
   color: #f3f4f6;
   font-size: 12.5px;
@@ -229,6 +253,7 @@ html.win7-ulw-mode #collar-row {
   border-radius: 7px;
   background: transparent;
   color: #eceef2;
+  font-family: inherit;
   font-size: 12.5px;
   cursor: pointer;
   text-align: left;
@@ -313,6 +338,7 @@ html.win7-ulw-mode #collar-row {
   color: #e5e7eb;
   border-radius: 7px;
   padding: 5px 4px;
+  font-family: inherit;
   font-size: 11.5px;
   line-height: 1.2;
   cursor: pointer;
@@ -344,6 +370,7 @@ html.win7-ulw-mode #collar-row {
   border-radius: 5px;
   background: rgba(200, 245, 56, 0.16);
   color: #c8f538;
+  font-family: inherit;
   font-size: 11px;
   font-weight: 700;
   padding: 1.5px 6px;
@@ -505,8 +532,14 @@ html.win7-ulw-mode #collar-row {
   --tail-picker-action-width: 46px;
   --tail-picker-button-height: 23px;
   position: fixed;
-  top: 22px;
-  left: 50%;
+  top: calc(var(--bubble-headroom, 0px) + 22px);
+  left: calc(
+    var(--bubble-pad-left, 0px) +
+      var(
+        --bubble-stage-w,
+        calc(100vw - var(--bubble-pad-left, 0px) - var(--bubble-pad-right, 0px))
+      ) * 0.5
+  );
   transform: translateX(-50%);
   width: max-content;
   max-width: calc(100vw - 40px);
@@ -515,6 +548,7 @@ html.win7-ulw-mode #collar-row {
   background: rgba(20, 22, 28, 0.94);
   border: 1px solid rgba(200, 245, 56, 0.58);
   box-shadow: 0 10px 28px rgba(0, 0, 0, 0.5);
+  -webkit-backdrop-filter: blur(14px);
   backdrop-filter: blur(14px);
   color: #f4f6f8;
   display: flex;
@@ -738,7 +772,7 @@ html.win7-ulw-mode #collar-row {
 
 .update-toast {
   position: fixed;
-  top: 10px;
+  top: calc(var(--bubble-headroom, 0px) + 10px);
   left: 50%;
   transform: translateX(-50%);
   display: inline-flex;
@@ -750,6 +784,7 @@ html.win7-ulw-mode #collar-row {
   background: rgba(20, 22, 28, 0.92);
   border: 1px solid rgba(200, 245, 56, 0.5);
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.42);
+  -webkit-backdrop-filter: blur(12px);
   backdrop-filter: blur(12px);
   color: #f4f6f8;
   font-size: 11.5px;
@@ -825,15 +860,21 @@ html.win7-ulw-mode #collar-row {
 
 @media (max-width: 260px) {
   .update-toast {
-    top: 6px;
+    top: calc(var(--bubble-headroom, 0px) + 6px);
     gap: 4px;
-    max-width: calc(100vw - 10px);
-    padding: 3.5px 5px 3.5px 7px;
+    max-width: calc(100vw - 8px);
+    padding: 4px 6px 4px 8px;
+    border-radius: 14px;
+    flex-wrap: wrap;
+    justify-content: center;
     font-size: 10px;
   }
 
   .update-toast-text {
-    max-width: 112px;
+    white-space: normal;
+    text-align: center;
+    max-width: 100%;
+    overflow-wrap: anywhere;
   }
 
   .update-toast-btn {
@@ -868,6 +909,10 @@ body.menu-window-body {
   background: transparent !important;
 }
 
+html.menu-window-mode {
+  color-scheme: dark;
+}
+
 .floating-side-menu {
   position: relative;
   left: 0 !important;
@@ -897,6 +942,7 @@ html.win7-ulw-mode .floating-side-menu {
   border-bottom: 1px solid rgba(255, 255, 255, 0.08);
   margin-bottom: 4px;
   padding: 4px 6px 6px 8px;
+  flex-shrink: 0;
 }
 
 .menu-header-row .menu-header {
@@ -953,6 +999,7 @@ html.win7-ulw-mode .floating-side-menu {
   border: none;
   border-radius: 6.5px;
   padding: 5.5px 4px;
+  font-family: inherit;
   font-size: 11.2px;
   font-weight: 600;
   color: #9ca3af;
@@ -996,6 +1043,7 @@ html.win7-ulw-mode .floating-side-menu {
 .tab-panel {
   display: flex;
   flex-direction: column;
+  flex-shrink: 0;
 }
 
 .tab-panel.hidden {
@@ -1049,6 +1097,7 @@ html.win7-ulw-mode .floating-side-menu {
   border: 1px solid rgba(255, 255, 255, 0.1);
   background: rgba(255, 255, 255, 0.05);
   color: #eceef2;
+  font-family: inherit;
   font-size: 11.5px;
   font-weight: 600;
   cursor: pointer;
@@ -1089,7 +1138,7 @@ html.win7-ulw-mode .floating-side-menu {
   transform: translateX(-50%);
   z-index: 45;
   display: flex;
-  flex-direction: column;
+  flex-direction: column-reverse;
   align-items: center;
   gap: 6px;
   box-sizing: border-box;
@@ -1116,6 +1165,22 @@ html.win7-ulw-mode .floating-side-menu {
   width: min(280px, calc(100vw - 20px));
   min-width: min(240px, calc(100vw - 20px));
   max-width: min(312px, calc(100vw - 20px));
+}
+
+.agent-bubble-stack[data-peek='left'] {
+  left: 6px;
+  right: auto;
+  transform: none;
+  align-items: flex-start;
+  max-width: calc(100vw - 12px);
+}
+
+.agent-bubble-stack[data-peek='right'] {
+  left: auto;
+  right: 6px;
+  transform: none;
+  align-items: flex-end;
+  max-width: calc(100vw - 12px);
 }
 
 .agent-bubble-stack.hidden {
@@ -1368,9 +1433,53 @@ html.agent-bubble-room #obs-canvas-3d {
 }
 
 .agent-bubble-text {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* Issue #150 (Plan A): desktop windows narrower than 280px auto-expand a temporary transparent
+   horizontal + vertical bubble apron so AI task pills keep full crisp 11.5px typography and wrap
+   cleanly to 2-3 lines without shrinking to unreadable tiny text or shifting the cat. */
+@media (max-width: 340px) {
+  .agent-bubble-stack {
+    max-width: calc(var(--pet-stage-w, 100vw) - 12px);
+    gap: 4px;
+  }
+
+  .agent-bubble {
+    padding: 4.5px 10px;
+    border-radius: 14px;
+    font-size: 11.5px;
+    line-height: 1.32;
+    white-space: normal;
+    text-align: center;
+  }
+
+  .agent-bubble-text {
+    white-space: normal;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 3;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+  }
+}
+
+/* Fallback only if viewport cannot expand (e.g. ultra-tiny OBS source or clamped edge) */
+@media (max-width: 220px) {
+  .agent-bubble-stack {
+    max-width: calc(var(--pet-stage-w, 100vw) - 6px);
+    gap: 3px;
+  }
+
+  .agent-bubble {
+    padding: 3.5px 8px;
+    border-radius: 12px;
+    font-size: 10.5px;
+    line-height: 1.26;
+  }
 }
 
 .agent-bubble.leaving {
@@ -1391,7 +1500,7 @@ html.agent-bubble-room #obs-canvas-3d {
 @keyframes agentBubbleIn {
   from {
     opacity: 0;
-    transform: translateY(-4px) scale(0.96);
+    transform: translateY(4px) scale(0.96);
   }
   to {
     opacity: 1;
@@ -1415,6 +1524,7 @@ html.agent-bubble-room #obs-canvas-3d {
   border: 1px solid rgba(255, 255, 255, 0.1);
   background: rgba(255, 255, 255, 0.05);
   color: #dce1ea;
+  font-family: inherit;
   font-size: 11px;
   font-weight: 500;
   cursor: pointer;
@@ -1658,6 +1768,76 @@ html.win7-ulw-mode .floating-side-menu.scheme-a-menu {
   opacity: 1;
 }
 
+/* Conditional Pet Status Banner (hidden/paused quick-restore bar) */
+.pet-status-banner {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px;
+  margin: 0 0 6px;
+  border-radius: 8px;
+  background: rgba(148, 163, 184, 0.12);
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  font-size: 11px;
+  color: #e2e8f0;
+  flex-shrink: 0;
+}
+
+.pet-status-banner.hidden {
+  display: none !important;
+}
+
+.pet-status-banner.is-paused {
+  background: rgba(245, 158, 11, 0.14);
+  border-color: rgba(245, 158, 11, 0.36);
+  color: #fde68a;
+}
+
+.pet-status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #94a3b8;
+  flex-shrink: 0;
+}
+
+.pet-status-banner.is-paused .pet-status-dot {
+  background: #f59e0b;
+  box-shadow: 0 0 6px rgba(245, 158, 11, 0.65);
+}
+
+.pet-status-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}
+
+.pet-status-action-btn {
+  flex-shrink: 0;
+  padding: 3px 9px;
+  border: none;
+  border-radius: 6px;
+  background: #c8f538;
+  color: #111214;
+  font-family: inherit;
+  font-size: 10.8px;
+  font-weight: 700;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: transform 0.12s ease, filter 0.12s ease;
+}
+
+.pet-status-action-btn:hover {
+  filter: brightness(1.06);
+}
+
+.pet-status-action-btn:active {
+  transform: scale(0.96);
+}
+
 .scheme-a-menu .tab-body {
   padding-right: 1px;
 }
@@ -1675,6 +1855,7 @@ html.win7-ulw-mode .floating-side-menu.scheme-a-menu {
   border-radius: 10px;
   background: rgba(255, 255, 255, 0.036);
   border: 1px solid rgba(255, 255, 255, 0.07);
+  flex-shrink: 0;
 }
 
 .menu-card-sliders {
@@ -2016,6 +2197,7 @@ html.win7-ulw-mode .floating-side-menu.scheme-a-menu {
   border-radius: 5px;
   background: transparent;
   color: #b7bfcc;
+  font-family: inherit;
   font-size: 10.8px;
   font-weight: 500;
   padding: 4px 4px;
@@ -2099,6 +2281,141 @@ html.win7-ulw-mode .floating-side-menu.scheme-a-menu {
   background: radial-gradient(circle at 35% 30%, #86efac, #16a34a);
 }
 
+/* Fish Name Tag Inline Input & Finish Swatches */
+.nametag-input-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  width: 146px;
+  flex: 0 1 146px;
+  min-width: 108px;
+}
+
+.nametag-input-wrap-full {
+  width: 100%;
+  flex: 1 1 auto;
+}
+
+.nametag-input {
+  width: 100%;
+  height: 25px;
+  padding: 0 22px 0 9px;
+  border-radius: 7px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.06);
+  color: #f3f5f8;
+  font-size: 11.5px;
+  font-weight: 600;
+  font-family: inherit;
+  outline: none;
+  appearance: none;
+  -webkit-appearance: none;
+  user-select: text;
+  -webkit-user-select: text;
+  transition: border-color 0.15s ease, background 0.15s ease, box-shadow 0.15s ease;
+}
+
+.nametag-input::placeholder {
+  color: rgba(206, 212, 224, 0.44);
+  font-weight: 500;
+}
+
+.nametag-input:hover {
+  border-color: rgba(255, 255, 255, 0.24);
+  background: rgba(255, 255, 255, 0.085);
+}
+
+.nametag-input:focus {
+  border-color: rgba(200, 245, 56, 0.85);
+  background: rgba(255, 255, 255, 0.10);
+  box-shadow: 0 0 0 2px rgba(200, 245, 56, 0.16);
+}
+
+.nametag-clear-btn {
+  position: absolute;
+  right: 4px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 16px;
+  height: 16px;
+  border: none;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.14);
+  color: rgba(243, 245, 248, 0.88);
+  font-size: 11px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  padding: 0;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+
+.nametag-clear-btn:hover {
+  background: rgba(255, 255, 255, 0.26);
+  color: #ffffff;
+}
+
+.nametag-clear-btn.hidden {
+  display: none !important;
+}
+
+.nametag-mat-swatches {
+  display: inline-flex;
+  align-items: center;
+  gap: 5.5px;
+  flex-shrink: 0;
+}
+
+.tag-mat-swatch {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  border: 1.5px solid rgba(255, 255, 255, 0.22);
+  cursor: pointer;
+  padding: 0;
+  transition: transform 0.14s ease, box-shadow 0.14s ease, border-color 0.14s ease;
+}
+
+.tag-mat-swatch:hover {
+  transform: scale(1.14);
+}
+
+.tag-mat-swatch.active {
+  border-color: #ffffff;
+  box-shadow: 0 0 0 1.8px rgba(200, 245, 56, 0.88);
+  transform: scale(1.12);
+}
+
+.tag-mat-swatch.mat-gold {
+  background: linear-gradient(135deg, #fae8b2, #b38e36);
+}
+
+.tag-mat-swatch.mat-silver {
+  background: linear-gradient(135deg, #f8fbff, #919db0);
+}
+
+.tag-mat-swatch.mat-rose {
+  background: linear-gradient(135deg, #f4d8d2, #a8776d);
+}
+
+.tag-mat-swatch.mat-cobalt {
+  background: linear-gradient(135deg, #3e6ee8, #15318a);
+}
+
+.tag-mat-swatch.mat-obsidian {
+  background: linear-gradient(135deg, #363c48, #101319);
+}
+
+.tag-mat-swatch.mat-cream {
+  background: linear-gradient(135deg, #ffffff, #ece0c8);
+}
+
+.tag-mat-swatch.mat-crimson {
+  background: linear-gradient(135deg, #df473b, #881611);
+}
+
 /* Tail Section inside Keyboard Card */
 .tail-section {
   display: flex;
@@ -2129,6 +2446,7 @@ html.win7-ulw-mode .floating-side-menu.scheme-a-menu {
   border-radius: 7px;
   background: transparent;
   color: #e8ebf1;
+  font-family: inherit;
   font-size: 11.8px;
   cursor: pointer;
   text-align: left;
@@ -2341,8 +2659,10 @@ html.win7-ulw-mode .floating-side-menu.scheme-a-menu {
 
 .lang-select {
   width: 100%;
+  min-width: 0;
   appearance: none;
   -webkit-appearance: none;
+  color-scheme: dark;
   padding: 4.5px 24px 4.5px 9px;
   border-radius: 7px;
   border: 1px solid rgba(255, 255, 255, 0.11);
@@ -2351,6 +2671,9 @@ html.win7-ulw-mode .floating-side-menu.scheme-a-menu {
   font-family: inherit;
   font-size: 11.2px;
   font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   cursor: pointer;
   outline: none;
   transition: border-color 0.14s ease, background 0.14s ease;
@@ -2370,6 +2693,8 @@ html.win7-ulw-mode .floating-side-menu.scheme-a-menu {
 .select-chevron {
   position: absolute;
   right: 8px;
+  top: 50%;
+  transform: translateY(-50%);
   pointer-events: none;
   color: #9ca3af;
 }
@@ -2396,6 +2721,7 @@ html.win7-ulw-mode .floating-side-menu.scheme-a-menu {
   border: 1px solid rgba(255, 255, 255, 0.1);
   background: rgba(255, 255, 255, 0.05);
   color: #dce1ea;
+  font-family: inherit;
   font-size: 11.2px;
   font-weight: 500;
   cursor: pointer;
@@ -2793,7 +3119,6 @@ html.win7-ulw-mode .floating-side-menu.scheme-a-menu {
   border-top: 1px solid rgba(255, 255, 255, 0.08);
 }
 
-html.win7-ulw-mode .scheme-a-menu #render-mode-row,
-html.win7-ulw-mode .scheme-a-menu #collar-row {
+html.win7-ulw-mode .scheme-a-menu #render-mode-row {
   display: none !important;
 }

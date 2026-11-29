@@ -146,8 +146,10 @@ fn build_state_snapshot_json(app: &AppHandle) -> String {
     let game_active = OBS_GAME_ACTIVE.load(Ordering::Relaxed);
     let tablet_active = OBS_TABLET_ACTIVE.load(Ordering::Relaxed);
     let gamepad_active = OBS_GAMEPAD_ACTIVE.load(Ordering::Relaxed);
+    let resolved_locale = crate::i18n::effective_locale(&settings.language);
     serde_json::to_string(&json!({
         "settings": settings,
+        "resolvedLocale": resolved_locale,
         "cats": cats,
         "privacy": privacy,
         "gameActive": game_active,

@@ -108,6 +108,13 @@
         </button>
       </div>
 
+      <!-- Conditional Runtime Banner (shown only when pet is hidden or paused) -->
+      <div class="pet-status-banner hidden" id="pet-status-banner" role="status">
+        <span class="pet-status-dot" aria-hidden="true"></span>
+        <span class="pet-status-text" id="pet-status-text" data-i18n="menu.pet_hidden_banner">小猫已隐藏</span>
+        <button class="pet-status-action-btn" id="btn-pet-status-restore" data-action="restore-pet-status" type="button" data-i18n="menu.show_pet_btn">显示小猫</button>
+      </div>
+
       <div class="tab-body" id="menu-tab-body">
         <!-- Tab 1: Appearance (Looks, Scale, Style) -->
         <div class="tab-panel" data-tab-panel="appearance">
@@ -238,6 +245,44 @@
                 <button class="collar-swatch swatch-blue" data-collar="blue" data-i18n-title="menu.collar_blue" title="蓝" aria-label="Blue" type="button"></button>
                 <button class="collar-swatch swatch-pink" data-collar="pink" data-i18n-title="menu.collar_pink" title="粉" aria-label="Pink" type="button"></button>
                 <button class="collar-swatch swatch-green" data-collar="green" data-i18n-title="menu.collar_green" title="绿" aria-label="Green" type="button"></button>
+              </div>
+            </div>
+
+            <div class="setting-row" id="nametag-row">
+              <span class="setting-label" data-i18n="menu.nametag_short">小鱼猫牌</span>
+              <div class="nametag-input-wrap">
+                <input
+                  id="nametag-input"
+                  class="nametag-input"
+                  type="text"
+                  maxlength="8"
+                  autocomplete="off"
+                  spellcheck="false"
+                  data-i18n-placeholder="menu.nametag_placeholder"
+                  placeholder="输入猫咪名字…"
+                  aria-label="Fish name tag"
+                />
+                <button
+                  id="nametag-clear-btn"
+                  class="nametag-clear-btn hidden"
+                  type="button"
+                  data-i18n-title="menu.nametag_clear_title"
+                  title="清除猫牌名字"
+                  aria-label="Clear"
+                >×</button>
+              </div>
+            </div>
+
+            <div class="setting-row hidden" id="nametag-mat-row">
+              <span class="setting-label" data-i18n="menu.nametag_material_short">鱼牌质感</span>
+              <div class="nametag-mat-swatches" role="radiogroup" aria-label="Fish tag finish">
+                <button class="tag-mat-swatch mat-silver active" data-tagmat="silver" title="拉丝钛银" aria-label="Silver" type="button"></button>
+                <button class="tag-mat-swatch mat-gold" data-tagmat="gold" title="香槟雾金" aria-label="Gold" type="button"></button>
+                <button class="tag-mat-swatch mat-rose" data-tagmat="rose" title="玫瑰金" aria-label="Rose gold" type="button"></button>
+                <button class="tag-mat-swatch mat-cobalt" data-tagmat="cobalt" title="宝石蓝" aria-label="Cobalt blue" type="button"></button>
+                <button class="tag-mat-swatch mat-obsidian" data-tagmat="obsidian" title="黑钛" aria-label="Obsidian" type="button"></button>
+                <button class="tag-mat-swatch mat-cream" data-tagmat="cream" title="奶油滴胶" aria-label="Cream enamel" type="button"></button>
+                <button class="tag-mat-swatch mat-crimson" data-tagmat="crimson" title="朱砂烤漆" aria-label="Crimson enamel" type="button"></button>
               </div>
             </div>
 
@@ -656,6 +701,11 @@
               <span class="card-title" data-i18n="menu.section_general">常规设置</span>
             </div>
 
+            <button class="toggle-row" data-action="toggle-pet-visible" type="button" role="switch" aria-checked="true" id="sw-pet-visible">
+              <span class="toggle-label" data-i18n="menu.toggle_pet_visible">显示桌面小猫</span>
+              <span class="toggle-track" aria-hidden="true"><span class="toggle-thumb"></span></span>
+            </button>
+
             <button class="toggle-row" data-action="toggle-top" type="button" role="switch" aria-checked="true" id="sw-top">
               <span class="toggle-label" data-i18n="menu.toggle_top">始终置顶显示</span>
               <span class="toggle-track" aria-hidden="true"><span class="toggle-thumb"></span></span>
@@ -692,6 +742,11 @@
               </button>
             </div>
 
+            <button class="toggle-row" data-action="toggle-pause-guard" type="button" role="switch" aria-checked="false" id="sw-pause-guard">
+              <span class="toggle-label" data-i18n="menu.toggle_pause_guard">暂停监听并隐藏（防反作弊）</span>
+              <span class="toggle-track" aria-hidden="true"><span class="toggle-thumb"></span></span>
+            </button>
+
             <div class="setting-row hotkey-row">
               <span class="setting-label" data-i18n="menu.pause_hotkey_label">暂停/恢复快捷键</span>
               <div class="hotkey-controls">
@@ -713,6 +768,16 @@
               </div>
             </div>
             <div class="hotkey-status-hint hidden" id="pause-hotkey-hint"></div>
+
+            <div class="setting-row hidden" id="display-select-row">
+              <label class="setting-label" for="display-select" data-i18n="menu.display_short">显示屏幕</label>
+              <div class="select-wrap">
+                <select class="lang-select" id="display-select"></select>
+                <svg class="select-chevron" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M6 9l6 6 6-6"></path>
+                </svg>
+              </div>
+            </div>
 
             <div class="setting-row">
               <span class="setting-label" data-i18n="menu.fps_short">帧率上限</span>
@@ -879,7 +944,7 @@
       <!-- Fixed Bottom Footer -->
       <div class="tab-footer">
         <button class="footer-btn" data-action="check-update" id="btn-check-update" type="button">
-          <span id="update-hint">检查更新 v5.1.3</span>
+          <span id="update-hint">检查更新 v5.1.7</span>
         </button>
         <button class="footer-btn danger" data-action="quit" data-i18n="menu.quit" type="button">退出</button>
       </div>

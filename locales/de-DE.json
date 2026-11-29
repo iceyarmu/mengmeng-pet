@@ -172,7 +172,21 @@
     "treat_flavor_tuna": "Thunfisch",
     "treat_flavor_chicken": "Huhn",
     "treat_flavor_salmon": "Lachs",
-    "treat_flavor_bonito": "Bonito"
+    "treat_flavor_bonito": "Bonito",
+    "nametag_short": "Fisch-Marke",
+    "nametag_placeholder": "Katzenname…",
+    "nametag_clear_title": "Namen löschen",
+    "nametag_material_short": "Material",
+    "pet_hidden_banner": "Katze ausgeblendet",
+    "pet_paused_banner": "Pausiert & verborgen",
+    "show_pet_btn": "Einblenden",
+    "resume_pet_btn": "Fortsetzen",
+    "toggle_pet_visible": "Desktop-Katze anzeigen",
+    "toggle_pause_guard": "Hooks pausieren & ausblenden",
+    "display_short": "Bildschirm",
+    "display_free": "Freie Position",
+    "display_primary": "Hauptbildschirm",
+    "display_nth": "Bildschirm {n}"
   },
   "breeds": {
     "black": "Schwarze Katze",

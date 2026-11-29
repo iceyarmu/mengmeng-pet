@@ -1,10 +1,26 @@
-use std::{mem::size_of, thread, time::Duration};
+use std::{
+    ffi::c_void,
+    mem::size_of,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        OnceLock,
+    },
+    thread,
+    time::Duration,
+};
 
 use tauri::menu::{CheckMenuItem, Submenu};
 use tauri::window::Monitor;
 use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, WebviewWindow};
-use windows_sys::Win32::Graphics::Gdi::{EnumDisplayDevicesW, DISPLAY_DEVICEW};
-use windows_sys::Win32::UI::WindowsAndMessaging::EDD_GET_DEVICE_INTERFACE_NAME;
+use windows_sys::Win32::Foundation::{BOOL, LPARAM, RECT};
+use windows_sys::Win32::Graphics::Gdi::{
+    EnumDisplayDevicesW, EnumDisplayMonitors, GetMonitorInfoW, DISPLAY_DEVICEW, HDC, HMONITOR,
+    MONITORINFO,
+};
+use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    EDD_GET_DEVICE_INTERFACE_NAME, MONITORINFOF_PRIMARY,
+};
 
 use crate::config::{save_settings, AppSettings};
 use crate::{win7_layered, win_needs_win7_ulw, window_dimensions, AppState};
@@ -144,17 +160,21 @@ pub fn initial_placement(window: &WebviewWindow, settings: &AppSettings) -> Opti
 
 fn apply(window: &WebviewWindow, target: Placement) -> tauri::Result<()> {
     crate::handover_stage::cancel(window.app_handle());
-    if win_needs_win7_ulw() {
+    crate::bubble_headroom::collapse_for_resize(window.app_handle());
+    let res = if win_needs_win7_ulw() {
         window.set_size(target.size)?;
         win7_layered::set_position(target.position.x, target.position.y);
         if win7_layered::is_overlay_active() {
             window.set_position(target.position)?;
         }
+        Ok(())
     } else {
         window.set_position(target.position)?;
         window.set_size(target.size)?;
-    }
-    Ok(())
+        Ok(())
+    };
+    crate::bubble_headroom::notify_resize_settled(window.app_handle());
+    res
 }
 
 pub fn resize_pinned(
@@ -224,7 +244,9 @@ pub fn remember_dragged_position(app: &AppHandle, position: PhysicalPosition<i32
 }
 
 fn refresh_menu(app: &AppHandle, displays: &[Display]) -> tauri::Result<()> {
-    let menu = app.state::<DisplayMenu>();
+    let Some(menu) = app.try_state::<DisplayMenu>() else {
+        return Ok(());
+    };
     let preferred = app
         .state::<AppState>()
         .settings
@@ -268,20 +290,137 @@ fn refresh_menu(app: &AppHandle, displays: &[Display]) -> tauri::Result<()> {
     )?)
 }
 
+static TOPOLOGY_WATCHER_STARTED: AtomicBool = AtomicBool::new(false);
+
+pub fn ensure_topology_watcher(app: &AppHandle) {
+    if TOPOLOGY_WATCHER_STARTED.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    if let Some(window) = app.get_webview_window("main") {
+        let displays = connected_displays(&window);
+        watch_topology(app.clone(), displays);
+    } else {
+        TOPOLOGY_WATCHER_STARTED.store(false, Ordering::Release);
+    }
+}
+
 pub fn create_menu(app: &AppHandle) -> tauri::Result<Submenu<tauri::Wry>> {
     let menu = Submenu::with_id(app, "win_display_menu", "选择显示器", true)?;
     app.manage(DisplayMenu(menu.clone()));
     if let Some(window) = app.get_webview_window("main") {
         let displays = connected_displays(&window);
         refresh_menu(app, &displays)?;
-        watch_topology(app.clone(), displays);
+        ensure_topology_watcher(app);
     }
     Ok(menu)
 }
 
+type GetDpiForMonitorFn = unsafe extern "system" fn(HMONITOR, i32, *mut u32, *mut u32) -> i32;
+
+/// Dynamically resolves `shcore.dll!GetDpiForMonitor` (Win8.1+/Win10+) once so Windows 7
+/// continues to work without a hard import while Win10/11 DPI scaling changes are still detected
+/// even when the taskbar is auto-hidden.
+fn get_dpi_for_monitor_fn() -> Option<GetDpiForMonitorFn> {
+    static FN: OnceLock<Option<GetDpiForMonitorFn>> = OnceLock::new();
+    *FN.get_or_init(|| unsafe {
+        let dll: [u16; 11] = [
+            b's' as u16, b'h' as u16, b'c' as u16, b'o' as u16, b'r' as u16, b'e' as u16,
+            b'.' as u16, b'd' as u16, b'l' as u16, b'l' as u16, 0,
+        ];
+        let hmod = LoadLibraryW(dll.as_ptr());
+        if hmod.is_null() {
+            return None;
+        }
+        let sym = GetProcAddress(hmod, b"GetDpiForMonitor\0".as_ptr())?;
+        Some(std::mem::transmute::<*const c_void, GetDpiForMonitorFn>(
+            sym as *const c_void,
+        ))
+    })
+}
+
+fn monitor_dpi_x(hmonitor: HMONITOR) -> u32 {
+    if let Some(f) = get_dpi_for_monitor_fn() {
+        let mut dpi_x: u32 = 0;
+        let mut dpi_y: u32 = 0;
+        // MDT_EFFECTIVE_DPI = 0
+        if unsafe { f(hmonitor, 0, &mut dpi_x, &mut dpi_y) } == 0 {
+            return dpi_x;
+        }
+    }
+    0
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct MonitorTopologyEntry {
+    non_primary: bool,
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
+    work_left: i32,
+    work_top: i32,
+    work_right: i32,
+    work_bottom: i32,
+    dpi_x: u32,
+    hmonitor: usize,
+}
+
+unsafe extern "system" fn collect_monitor_topology(
+    hmonitor: HMONITOR,
+    _hdc: HDC,
+    _rect: *mut RECT,
+    data: LPARAM,
+) -> BOOL {
+    if data == 0 {
+        return 1;
+    }
+    let out = &mut *(data as *mut Vec<MonitorTopologyEntry>);
+    let mut info: MONITORINFO = std::mem::zeroed();
+    info.cbSize = size_of::<MONITORINFO>() as u32;
+    if GetMonitorInfoW(hmonitor, &mut info) != 0 {
+        out.push(MonitorTopologyEntry {
+            non_primary: (info.dwFlags & MONITORINFOF_PRIMARY) == 0,
+            left: info.rcMonitor.left,
+            top: info.rcMonitor.top,
+            right: info.rcMonitor.right,
+            bottom: info.rcMonitor.bottom,
+            work_left: info.rcWork.left,
+            work_top: info.rcWork.top,
+            work_right: info.rcWork.right,
+            work_bottom: info.rcWork.bottom,
+            dpi_x: monitor_dpi_x(hmonitor),
+            hmonitor: hmonitor as usize,
+        });
+    }
+    1
+}
+
+/// Pure Win32 display geometry & DPI signature via `EnumDisplayMonitors` + `GetMonitorInfoW`.
+/// Runs directly on the watcher thread with ZERO Tauri main-thread dispatch and ZERO
+/// `EnumDisplayDevicesW` GPU/Optimus driver queries.
+fn monitor_topology_signature() -> Vec<MonitorTopologyEntry> {
+    let mut entries = Vec::with_capacity(4);
+    unsafe {
+        let _ = EnumDisplayMonitors(
+            std::ptr::null_mut(),
+            std::ptr::null(),
+            Some(collect_monitor_topology),
+            (&mut entries as *mut Vec<MonitorTopologyEntry>) as LPARAM,
+        );
+    }
+    entries.sort();
+    entries
+}
+
 fn watch_topology(app: AppHandle, mut previous: Vec<Display>) {
+    let mut previous_sig = monitor_topology_signature();
     thread::spawn(move || loop {
-        thread::sleep(Duration::from_secs(1));
+        let interval_secs = if crate::game_detect::is_heavy_gpu_app_active() {
+            5
+        } else {
+            3
+        };
+        thread::sleep(Duration::from_secs(interval_secs));
         let Some(window) = app.get_webview_window("main") else {
             break;
         };
@@ -292,6 +431,11 @@ fn watch_topology(app: AppHandle, mut previous: Vec<Display>) {
         {
             continue;
         }
+        let sig = monitor_topology_signature();
+        if sig.is_empty() || sig == previous_sig {
+            continue;
+        }
+        previous_sig = sig;
         let displays = connected_displays(&window);
         if displays.is_empty() || displays == previous {
             continue;
@@ -326,12 +470,57 @@ pub fn refresh_placement(app: &AppHandle) {
     });
 }
 
+pub fn selector_state(app: &AppHandle) -> crate::DisplaySelectorState {
+    let preferred = app
+        .state::<AppState>()
+        .settings
+        .lock()
+        .unwrap()
+        .windows_display_id
+        .clone();
+    let Some(window) = app.get_webview_window("main") else {
+        return crate::DisplaySelectorState {
+            supported: true,
+            selected_id: preferred,
+            displays: Vec::new(),
+        };
+    };
+    let displays = connected_displays(&window);
+    let selected_id = preferred
+        .as_deref()
+        .and_then(|id| target_display(&displays, Some(id)).map(|d| d.id.clone()));
+    let options = displays
+        .into_iter()
+        .enumerate()
+        .map(|(idx, d)| crate::DisplayOption {
+            id: d.id,
+            name: d.name,
+            index: idx + 1,
+            primary: d.primary,
+        })
+        .collect();
+    crate::DisplaySelectorState {
+        supported: true,
+        selected_id,
+        displays: options,
+    }
+}
+
+pub fn select_display(app: &AppHandle, preferred: Option<String>) -> crate::DisplaySelectorState {
+    apply_display_selection(app, preferred);
+    selector_state(app)
+}
+
 pub fn handle_menu(app: &AppHandle, item_id: &str) {
     let preferred = match item_id.strip_prefix(DISPLAY_ITEM_PREFIX) {
         Some(id) => Some(id.to_owned()),
         None if item_id == FREE_PLACEMENT_ITEM => None,
         None => return,
     };
+    apply_display_selection(app, preferred);
+}
+
+fn apply_display_selection(app: &AppHandle, preferred: Option<String>) {
     let Some(window) = app.get_webview_window("main") else {
         return;
     };
@@ -401,5 +590,42 @@ mod tests {
             target_display(&connected, Some("unplugged")).unwrap().id,
             "main"
         );
+    }
+
+    #[test]
+    fn topology_signature_entries_sort_deterministically_primary_first() {
+        let primary = MonitorTopologyEntry {
+            non_primary: false,
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1080,
+            work_left: 0,
+            work_top: 0,
+            work_right: 1920,
+            work_bottom: 1040,
+            dpi_x: 96,
+            hmonitor: 1,
+        };
+        let secondary_left = MonitorTopologyEntry {
+            non_primary: true,
+            left: -1920,
+            top: 0,
+            right: 0,
+            bottom: 1080,
+            work_left: -1920,
+            work_top: 0,
+            work_right: 0,
+            work_bottom: 1040,
+            dpi_x: 144,
+            hmonitor: 2,
+        };
+        let mut a = vec![secondary_left, primary];
+        let mut b = vec![primary, secondary_left];
+        a.sort();
+        b.sort();
+        assert_eq!(a, b);
+        assert_eq!(a[0], primary);
+        assert_eq!(a[1], secondary_left);
     }
 }

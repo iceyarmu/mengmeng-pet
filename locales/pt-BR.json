@@ -172,7 +172,21 @@
     "treat_flavor_tuna": "Atum",
     "treat_flavor_chicken": "Frango",
     "treat_flavor_salmon": "Salmão",
-    "treat_flavor_bonito": "Bonito"
+    "treat_flavor_bonito": "Bonito",
+    "nametag_short": "Placa Peixe",
+    "nametag_placeholder": "Nome do gato…",
+    "nametag_clear_title": "Limpar nome",
+    "nametag_material_short": "Acabamento",
+    "pet_hidden_banner": "Gato oculto",
+    "pet_paused_banner": "Captura pausada e oculta",
+    "show_pet_btn": "Mostrar",
+    "resume_pet_btn": "Retomar",
+    "toggle_pet_visible": "Mostrar gato na área de trabalho",
+    "toggle_pause_guard": "Pausar captura e ocultar",
+    "display_short": "Monitor",
+    "display_free": "Posição livre",
+    "display_primary": "Principal",
+    "display_nth": "Monitor {n}"
   },
   "breeds": {
     "black": "Gato Preto",

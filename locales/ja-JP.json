@@ -180,7 +180,21 @@
     "treat_flavor_tuna": "まぐろ",
     "treat_flavor_chicken": "ささみ",
     "treat_flavor_salmon": "サーモン",
-    "treat_flavor_bonito": "かつお"
+    "treat_flavor_bonito": "かつお",
+    "nametag_short": "お魚名札",
+    "nametag_placeholder": "猫の名前を入力…",
+    "nametag_clear_title": "名前をクリア",
+    "nametag_material_short": "名札の質感",
+    "pet_hidden_banner": "猫を非表示中",
+    "pet_paused_banner": "入力監視を一時停止中",
+    "show_pet_btn": "表示する",
+    "resume_pet_btn": "再開",
+    "toggle_pet_visible": "デスクトップ猫を表示",
+    "toggle_pause_guard": "監視を一時停止して非表示",
+    "display_short": "ディスプレイ",
+    "display_free": "自由配置",
+    "display_primary": "メイン",
+    "display_nth": "ディスプレイ {n}"
   },
   "breeds": {
     "black": "黒猫",

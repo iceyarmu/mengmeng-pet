@@ -172,7 +172,21 @@
     "treat_flavor_tuna": "Тунец",
     "treat_flavor_chicken": "Курица",
     "treat_flavor_salmon": "Лосось",
-    "treat_flavor_bonito": "Бонито"
+    "treat_flavor_bonito": "Бонито",
+    "nametag_short": "Жетон",
+    "nametag_placeholder": "Имя котика…",
+    "nametag_clear_title": "Очистить имя",
+    "nametag_material_short": "Отделка",
+    "pet_hidden_banner": "Кот скрыт",
+    "pet_paused_banner": "Пауза и скрыт",
+    "show_pet_btn": "Показать",
+    "resume_pet_btn": "Возобновить",
+    "toggle_pet_visible": "Показывать кота на экране",
+    "toggle_pause_guard": "Пауза перехвата и скрыть",
+    "display_short": "Монитор",
+    "display_free": "Свободно",
+    "display_primary": "Основной",
+    "display_nth": "Монитор {n}"
   },
   "breeds": {
     "black": "Чёрный кот",

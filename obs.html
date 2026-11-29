@@ -137,15 +137,15 @@
         background: rgba(255, 86, 86, 0.28);
         color: #ff9c9c;
       }
-      /* 多会话气泡栈：容器负责定位，子气泡按会话顺序竖向排列 */
+      /* 多会话气泡栈：以猫头/贴边猫头上方为底锚，新增任务向上堆叠，避免遮挡猫咪 */
       .agent-bubble-stack {
         position: fixed;
-        top: 8px;
+        bottom: var(--agent-bubble-bottom, calc(100vh - 56px));
         left: 50%;
         transform: translateX(-50%);
         z-index: 50;
         display: flex;
-        flex-direction: column;
+        flex-direction: column-reverse;
         align-items: center;
         gap: 6px;
         box-sizing: border-box;

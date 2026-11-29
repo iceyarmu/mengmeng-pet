@@ -689,7 +689,10 @@ function initPlayground(): void {
     }
   };
 
+  if (currentSkinId === 'xiong-xiong') headphonesOn = true;
   engine.setCatAppearance(currentSkinId, getActiveSkin());
+  engine.setHeadphones(headphonesOn && currentSkinId !== 'dafeiyu');
+  btnWebHeadphones?.classList.toggle('active', headphonesOn);
   engine.setKeyboardConfig(currentLayout, currentOrient);
   engine.start();
   syncTailUI();

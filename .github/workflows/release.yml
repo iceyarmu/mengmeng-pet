@@ -270,3 +270,105 @@ jobs:
           files: |
             KuroCat-*-linux-${{ matrix.arch }}.deb
             KuroCat-*-linux-${{ matrix.arch }}.AppImage
+
+  build-linux-kylin-v10:
+    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.macos_only) }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-22.04
+            arch: amd64
+          - runner: ubuntu-22.04-arm
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    container:
+      image: ubuntu:20.04
+    steps:
+      - name: Install Ubuntu 20.04 / Kylin V10 SP1 baseline build dependencies
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates \
+            curl \
+            git \
+            pkg-config \
+            build-essential \
+            libgtk-3-dev \
+            libwebkit2gtk-4.0-dev \
+            libappindicator3-1 \
+            xvfb \
+            xauth \
+            xz-utils
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Node.js 20 (Ubuntu 20.04 glibc 2.31 compatible)
+        run: |
+          NODE_ARCH="${{ matrix.arch }}"
+          case "$NODE_ARCH" in
+            amd64) NODE_DIST="x64" ;;
+            arm64) NODE_DIST="arm64" ;;
+          esac
+          curl -fsSL "https://nodejs.org/dist/v20.19.0/node-v20.19.0-linux-${NODE_DIST}.tar.xz" -o /tmp/node.tar.xz
+          tar -xJf /tmp/node.tar.xz -C /usr/local --strip-components=1
+          rm -f /tmp/node.tar.xz
+          node -v
+          npm -v
+
+      - name: Install Rust stable toolchain
+        run: |
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          "$HOME/.cargo/bin/rustc" --version
+          "$HOME/.cargo/bin/cargo" --version
+
+      - name: Build frontend dist/
+        run: |
+          npm ci
+          npm run build
+
+      - name: Run Kylin V10 Rust unit tests
+        run: cargo test --manifest-path src-kylin/Cargo.toml
+
+      - name: Build Kylin V10 native GTK3 + WebKitGTK-4.0 release binary
+        run: cargo build --release --manifest-path src-kylin/Cargo.toml
+
+      - name: Verify ABI (GLIBC <= 2.31, WebKitGTK-4.0) and build .deb
+        run: |
+          TAG="${{ inputs.release_tag }}"
+          if [[ -z "$TAG" ]]; then
+            if [[ "${GITHUB_REF_NAME}" =~ ^v ]]; then
+              TAG="${GITHUB_REF_NAME}"
+            else
+              TAG="v$(node -p "require('./package.json').version")"
+            fi
+          fi
+          chmod +x scripts/build-kylin-v10-deb.sh
+          bash scripts/build-kylin-v10-deb.sh "$TAG" "${{ matrix.arch }}"
+
+      - name: Headless Xvfb runtime smoke test
+        run: |
+          timeout 8 xvfb-run -a -s "-screen 0 1280x720x24" \
+            env KUROCAT_SOFTWARE_RENDER=1 ./src-kylin/target/release/KuroCat > /tmp/kylin-smoke.log 2>&1 || true
+          cat /tmp/kylin-smoke.log
+          grep -q 'GTK3 + WebKitGTK-4.0 initialized' /tmp/kylin-smoke.log
+          grep -q 'local bridge listening' /tmp/kylin-smoke.log
+
+      - name: Upload Kylin V10 artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: kurocat-kylin-v10-${{ matrix.arch }}
+          path: |
+            KuroCat-*-kylin-v10-${{ matrix.arch }}.deb
+
+      - name: Publish Kylin V10 assets to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          draft: true
+          files: |
+            KuroCat-*-kylin-v10-${{ matrix.arch }}.deb

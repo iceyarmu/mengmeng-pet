@@ -4,11 +4,20 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { DEFAULT_TAIL_KEY_IDS, type KeyboardOrientation, type TailKeyMode } from './tailKeyTypes';
 import { DEFAULT_BUILTIN_CATS, type CatSkinConfig } from './catSkins';
+import {
+  isNameTagMaterial,
+  resolveCatNameTagEntry,
+  sanitizeTagName,
+  type CatNameTagEntry,
+  type CatNameTagMap,
+  type NameTagMaterial,
+} from './catNameTag';
 import type { TreatFlavor } from './treatTypes';
 import { isKeyboardLayoutId, normalizeKeyboardLayout, type KeyboardLayoutId } from './keyboardLayout';
 import {
   applyDomTranslations,
   isMacPlatform,
+  isWindowsPlatform,
   localizeBreedName,
   normalizeLanguageSetting,
   setActiveLocale,
@@ -18,6 +27,8 @@ import {
 interface AppSettings {
   x: number | null;
   y: number | null;
+  displayId?: string | null;
+  windowsDisplayId?: string | null;
   scale: number;
   opacity?: number;
   alwaysOnTop: boolean;
@@ -52,7 +63,9 @@ interface AppSettings {
   liveHidePet?: boolean;
   renderMode?: '2d' | '3d';
   collarColor?: 'none' | 'red' | 'blue' | 'pink' | 'green';
+  catNameTags?: CatNameTagMap;
   headphoneMode?: 'auto' | 'on' | 'off';
+  bearHeadsetChosen?: boolean;
   tabletMode?: 'auto' | 'mouse' | 'tablet';
   gamepadMode?: 'auto' | 'off' | 'on';
   eyeGazeMode?: 'screen' | 'window';
@@ -86,6 +99,24 @@ interface AdminStatus {
   supported: boolean;
   elevated: boolean;
   macInputDiag?: boolean;
+}
+
+interface PetRuntimeStatus {
+  visible: boolean;
+  pausedGuard: boolean;
+}
+
+interface DisplayOption {
+  id: string;
+  name: string;
+  index: number;
+  primary: boolean;
+}
+
+interface DisplaySelectorState {
+  supported: boolean;
+  selectedId: string | null;
+  displays: DisplayOption[];
 }
 
 type MenuTabId = 'appearance' | 'interact' | 'system';
@@ -179,6 +210,7 @@ let settings: AppSettings = {
   liveHidePet: false,
   renderMode: '3d',
   collarColor: 'none',
+  catNameTags: {},
   headphoneMode: 'off',
   tabletMode: 'auto',
   gamepadMode: 'auto',
@@ -194,7 +226,7 @@ let resolvedBackendLocale: string | null = null;
 let sliderDragging = false;
 let opacitySliderDragging = false;
 let volumeSliderDragging = false;
-let currentAppVersion = '5.1.5';
+let currentAppVersion = '5.1.7';
 let cachedUpdateInfo: UpdateInfo | null = null;
 let updateBusy = false;
 let activeTab: MenuTabId = 'appearance';
@@ -204,8 +236,17 @@ let shouldScrollActiveBreed = true;
 let settingsPatchSeq = 0;
 let padUnavailable = false;
 let adminStatus: AdminStatus = { supported: false, elevated: false, macInputDiag: false };
+let petRuntimeStatus: PetRuntimeStatus = { visible: true, pausedGuard: false };
+let displaySelectorState: DisplaySelectorState = {
+  supported: false,
+  selectedId: null,
+  displays: [],
+};
 let pauseHotkeyStatus: 'active' | 'conflict' | 'disabled' = 'active';
 let recordingPauseHotkey = false;
+let nameTagComposing = false;
+let nameTagDebounceTimer: number | null = null;
+let lastSyncedTagBreed = '';
 
 const menuEl = document.getElementById('context-menu') as HTMLDivElement;
 const tabBodyEl = document.getElementById('menu-tab-body') as HTMLDivElement | null;
@@ -230,6 +271,11 @@ const emotionsSummaryPillEl = document.getElementById('emotions-summary-pill') a
 const treatFedBadgeEl = document.getElementById('treat-fed-badge') as HTMLSpanElement | null;
 const btnOpenTailPickerEl = document.getElementById('btn-open-tail-picker') as HTMLButtonElement | null;
 const langSelectEl = document.getElementById('lang-select') as HTMLSelectElement | null;
+const petStatusBannerEl = document.getElementById('pet-status-banner') as HTMLDivElement | null;
+const petStatusTextEl = document.getElementById('pet-status-text') as HTMLSpanElement | null;
+const btnPetStatusRestoreEl = document.getElementById('btn-pet-status-restore') as HTMLButtonElement | null;
+const displaySelectRowEl = document.getElementById('display-select-row') as HTMLDivElement | null;
+const displaySelectEl = document.getElementById('display-select') as HTMLSelectElement | null;
 const btnHeaderAdminEl = document.getElementById('btn-header-admin') as HTMLButtonElement | null;
 const btnRestartAdminEl = document.getElementById('btn-restart-admin') as HTMLButtonElement | null;
 const adminRestartLabelEl = document.getElementById('admin-restart-label') as HTMLSpanElement | null;
@@ -249,6 +295,10 @@ const emotionHotkeysKbdEl = document.getElementById('emotion-hotkeys-kbd') as HT
 const btnPauseHotkeyEl = document.getElementById('btn-pause-hotkey') as HTMLButtonElement | null;
 const btnPauseHotkeyClearEl = document.getElementById('btn-pause-hotkey-clear') as HTMLButtonElement | null;
 const pauseHotkeyHintEl = document.getElementById('pause-hotkey-hint') as HTMLDivElement | null;
+const nameTagRowEl = document.getElementById('nametag-row') as HTMLDivElement | null;
+const nameTagInputEl = document.getElementById('nametag-input') as HTMLInputElement | null;
+const nameTagClearBtnEl = document.getElementById('nametag-clear-btn') as HTMLButtonElement | null;
+const nameTagMatRowEl = document.getElementById('nametag-mat-row') as HTMLDivElement | null;
 
 const STANDALONE_HOTKEY_CODES = new Set([
   'F1', 'F2', 'F3', 'F4', 'F5', 'F6', 'F7', 'F8', 'F9', 'F10', 'F11', 'F12', 'Pause', 'ScrollLock',
@@ -578,6 +628,66 @@ function setToggleSwitch(id: string, on: boolean): void {
   el.setAttribute('aria-checked', on ? 'true' : 'false');
 }
 
+function syncPetRuntimeUI(): void {
+  setToggleSwitch('sw-pet-visible', petRuntimeStatus.visible && !petRuntimeStatus.pausedGuard);
+  setToggleSwitch('sw-pause-guard', petRuntimeStatus.pausedGuard);
+
+  if (petStatusBannerEl) {
+    const showBanner = petRuntimeStatus.pausedGuard || !petRuntimeStatus.visible;
+    petStatusBannerEl.classList.toggle('hidden', !showBanner);
+    petStatusBannerEl.classList.toggle('is-paused', petRuntimeStatus.pausedGuard);
+    if (petStatusTextEl) {
+      const statusText = t(
+        petRuntimeStatus.pausedGuard ? 'menu.pet_paused_banner' : 'menu.pet_hidden_banner',
+      );
+      petStatusTextEl.textContent = statusText;
+      petStatusTextEl.title = statusText;
+    }
+    if (btnPetStatusRestoreEl) {
+      btnPetStatusRestoreEl.textContent = t(
+        petRuntimeStatus.pausedGuard ? 'menu.resume_pet_btn' : 'menu.show_pet_btn',
+      );
+    }
+  }
+}
+
+function syncDisplaySelectTooltip(): void {
+  if (!displaySelectEl) return;
+  const selectedOpt = displaySelectEl.options[displaySelectEl.selectedIndex];
+  displaySelectEl.title = selectedOpt?.textContent ?? '';
+}
+
+function syncDisplaySelectorUI(): void {
+  if (!displaySelectRowEl || !displaySelectEl) return;
+  const shouldShow =
+    displaySelectorState.supported &&
+    (displaySelectorState.displays.length > 1 || Boolean(displaySelectorState.selectedId));
+  displaySelectRowEl.classList.toggle('hidden', !shouldShow);
+  if (!shouldShow) {
+    displaySelectEl.title = '';
+    return;
+  }
+
+  const currentVal = displaySelectorState.selectedId ?? '';
+  displaySelectEl.innerHTML = '';
+
+  const freeOpt = document.createElement('option');
+  freeOpt.value = '';
+  freeOpt.textContent = t('menu.display_free');
+  displaySelectEl.appendChild(freeOpt);
+
+  for (const d of displaySelectorState.displays) {
+    const opt = document.createElement('option');
+    opt.value = d.id;
+    const role = d.primary ? t('menu.display_primary') : t('menu.display_nth', { n: d.index });
+    opt.textContent = d.name ? `${d.name} (${role})` : role;
+    displaySelectEl.appendChild(opt);
+  }
+
+  displaySelectEl.value = currentVal;
+  syncDisplaySelectTooltip();
+}
+
 function syncUI(): void {
   setActiveLocale(settings.language, resolvedBackendLocale);
   applyDomTranslations();
@@ -620,6 +730,8 @@ function syncUI(): void {
   if (autostartAdminWrapEl) {
     autostartAdminWrapEl.classList.toggle('hidden', !adminStatus.supported);
   }
+  syncPetRuntimeUI();
+  syncDisplaySelectorUI();
   setToggleSwitch('sw-mcp', settings.mcpEnabled);
   setToggleSwitch('sw-obs', Boolean(settings.obsEnabled));
   setToggleSwitch('sw-obs-hide', Boolean(settings.obsEnabled && settings.obsHidePet));
@@ -786,13 +898,47 @@ function syncUI(): void {
   });
 
   const isDafeiyu = settings.catBreed === 'dafeiyu';
+  const curBreedId = (settings.catBreed || 'black').trim();
+  const activeTagEntry: CatNameTagEntry = resolveCatNameTagEntry(
+    curBreedId,
+    settings.catNameTags,
+    activeCat?.name,
+    activeCat?.builtin !== false,
+  );
+  const breedSwitched = lastSyncedTagBreed !== curBreedId;
+  lastSyncedTagBreed = curBreedId;
+
   document.getElementById('style-card')?.classList.toggle('hidden', isDafeiyu);
   document.getElementById('render-mode-row')?.classList.toggle('hidden', isDafeiyu);
   document.getElementById('treat-card')?.classList.toggle('hidden', isDafeiyu);
   const collarRowEl = document.getElementById('collar-row');
   if (collarRowEl) {
-    collarRowEl.classList.toggle('hidden', renderMode === '2d' || isDafeiyu);
+    collarRowEl.classList.toggle('hidden', isDafeiyu);
   }
+  if (nameTagRowEl) {
+    nameTagRowEl.classList.toggle('hidden', isDafeiyu);
+  }
+  if (
+    nameTagInputEl &&
+    (breedSwitched || (!nameTagComposing && document.activeElement !== nameTagInputEl))
+  ) {
+    nameTagInputEl.value = activeTagEntry.name;
+  }
+  if (nameTagClearBtnEl) {
+    const displayedVal = nameTagInputEl ? nameTagInputEl.value.trim() : activeTagEntry.name;
+    nameTagClearBtnEl.classList.toggle('hidden', displayedVal.length === 0);
+  }
+  if (nameTagMatRowEl) {
+    nameTagMatRowEl.classList.toggle(
+      'hidden',
+      isDafeiyu || activeTagEntry.name.length === 0 || collarColor === 'none',
+    );
+  }
+  document.querySelectorAll<HTMLButtonElement>('[data-tagmat]').forEach((btn) => {
+    const isActive = btn.dataset.tagmat === activeTagEntry.material;
+    btn.classList.toggle('active', isActive);
+    btn.setAttribute('aria-checked', isActive ? 'true' : 'false');
+  });
 
   const headphoneMode =
     settings.headphoneMode === 'auto' || settings.headphoneMode === 'on'
@@ -1029,7 +1175,7 @@ async function triggerManualUpdateCheck(): Promise<void> {
 }
 
 async function bootstrap(): Promise<void> {
-  if (isMacPlatform()) {
+  if (!isWindowsPlatform()) {
     const shortcutBtn = document.getElementById('btn-desktop-shortcut');
     if (shortcutBtn) shortcutBtn.classList.add('hidden');
     const actionRow = document.getElementById('sys-action-row');
@@ -1065,7 +1211,7 @@ async function bootstrap(): Promise<void> {
     }
 
     const target = (e.target as HTMLElement).closest<HTMLElement>(
-      '[data-action], [data-emotion], [data-treatflavor], [data-breed], [data-rendermode], [data-collar], [data-headphonemode], [data-tabletmode], [data-gamepadmode], [data-eyegazemode], [data-kblayout], [data-kborient], [data-pointer], [data-finish], [data-tailmode], [data-fpscap], [data-livechroma]',
+      '[data-action], [data-emotion], [data-treatflavor], [data-breed], [data-rendermode], [data-collar], [data-tagmat], [data-headphonemode], [data-tabletmode], [data-gamepadmode], [data-eyegazemode], [data-kblayout], [data-kborient], [data-pointer], [data-finish], [data-tailmode], [data-fpscap], [data-livechroma]',
     );
     if (!target) return;
 
@@ -1103,7 +1249,7 @@ async function bootstrap(): Promise<void> {
 
       const headphoneAttr = target.dataset.headphonemode;
       if (headphoneAttr === 'auto' || headphoneAttr === 'on' || headphoneAttr === 'off') {
-        void applySettingsPatch({ headphoneMode: headphoneAttr });
+        void applySettingsPatch({ headphoneMode: headphoneAttr, bearHeadsetChosen: true });
         return;
       }
 
@@ -1140,6 +1286,27 @@ async function bootstrap(): Promise<void> {
         collarAttr === 'green'
       ) {
         void applySettingsPatch({ collarColor: collarAttr });
+        return;
+      }
+
+      const tagMatAttr = target.dataset.tagmat;
+      if (isNameTagMaterial(tagMatAttr)) {
+        const curId = (settings.catBreed || 'black').trim();
+        if (curId !== 'dafeiyu') {
+          const activeCat = catList.find((c) => c.id === curId) ?? catList[0];
+          const curEntry = resolveCatNameTagEntry(
+            curId,
+            settings.catNameTags,
+            activeCat?.name,
+            activeCat?.builtin !== false,
+          );
+          void applySettingsPatch({
+            catNameTags: {
+              ...(settings.catNameTags ?? {}),
+              [curId]: { name: curEntry.name, material: tagMatAttr },
+            },
+          });
+        }
         return;
       }
 
@@ -1180,6 +1347,11 @@ async function bootstrap(): Promise<void> {
 
       const breedAttr = target.dataset.breed;
       if (breedAttr) {
+        if (nameTagDebounceTimer !== null) {
+          window.clearTimeout(nameTagDebounceTimer);
+          nameTagDebounceTimer = null;
+        }
+        nameTagComposing = false;
         void applySettingsPatch({ catBreed: breedAttr });
         return;
       }
@@ -1225,6 +1397,34 @@ async function bootstrap(): Promise<void> {
           break;
         case 'toggle-top':
           void applySettingsPatch({ alwaysOnTop: !settings.alwaysOnTop });
+          break;
+        case 'restore-pet-status':
+          void invoke<PetRuntimeStatus>('set_pet_visible_from_menu', { visible: true })
+            .then((next) => {
+              petRuntimeStatus = next;
+              syncPetRuntimeUI();
+            })
+            .catch(() => {});
+          break;
+        case 'toggle-pet-visible': {
+          const currentlyVisible = petRuntimeStatus.visible && !petRuntimeStatus.pausedGuard;
+          void invoke<PetRuntimeStatus>('set_pet_visible_from_menu', {
+            visible: !currentlyVisible,
+          })
+            .then((next) => {
+              petRuntimeStatus = next;
+              syncPetRuntimeUI();
+            })
+            .catch(() => {});
+          break;
+        }
+        case 'toggle-pause-guard':
+          void invoke<PetRuntimeStatus>('toggle_pause_guard_from_menu')
+            .then((next) => {
+              petRuntimeStatus = next;
+              syncPetRuntimeUI();
+            })
+            .catch(() => {});
           break;
         case 'toggle-yield-fullscreen':
           void applySettingsPatch({ yieldOnFullscreen: !settings.yieldOnFullscreen });
@@ -1329,18 +1529,179 @@ async function bootstrap(): Promise<void> {
     });
   }
 
+  if (displaySelectEl) {
+    displaySelectEl.addEventListener('change', () => {
+      syncDisplaySelectTooltip();
+      const nextId = displaySelectEl.value || null;
+      void initReadyPromise.then(() =>
+        invoke<DisplaySelectorState>('select_display_from_menu', { displayId: nextId })
+          .then((next) => {
+            displaySelectorState = next;
+            syncDisplaySelectorUI();
+          })
+          .catch(() => {}),
+      );
+    });
+  }
+
+  const commitNameTagInput = (immediate: boolean) => {
+    if (!nameTagInputEl) return;
+    if (nameTagClearBtnEl) {
+      nameTagClearBtnEl.classList.toggle('hidden', nameTagInputEl.value.trim().length === 0);
+    }
+    if (nameTagDebounceTimer !== null) {
+      window.clearTimeout(nameTagDebounceTimer);
+      nameTagDebounceTimer = null;
+    }
+    const flush = () => {
+      nameTagDebounceTimer = null;
+      const curId = (settings.catBreed || 'black').trim();
+      if (curId === 'dafeiyu') return;
+      const activeCat = catList.find((c) => c.id === curId) ?? catList[0];
+      const curEntry = resolveCatNameTagEntry(
+        curId,
+        settings.catNameTags,
+        activeCat?.name,
+        activeCat?.builtin !== false,
+      );
+      const clean = sanitizeTagName(nameTagInputEl.value);
+      if (clean === curEntry.name) {
+        return;
+      }
+      const curCollar =
+        settings.collarColor === 'red' ||
+        settings.collarColor === 'blue' ||
+        settings.collarColor === 'pink' ||
+        settings.collarColor === 'green'
+          ? settings.collarColor
+          : 'none';
+      const nextTags: CatNameTagMap = {
+        ...(settings.catNameTags ?? {}),
+        [curId]: { name: clean, material: curEntry.material },
+      };
+      const patch: Partial<AppSettings> = { catNameTags: nextTags };
+      if (clean.length > 0 && curCollar === 'none') {
+        patch.collarColor = 'red';
+      }
+      void initReadyPromise.then(() => applySettingsPatch(patch));
+    };
+    if (immediate) {
+      flush();
+    } else {
+      nameTagDebounceTimer = window.setTimeout(flush, 150);
+    }
+  };
+
+  if (nameTagInputEl) {
+    nameTagInputEl.addEventListener('compositionstart', () => {
+      nameTagComposing = true;
+    });
+    nameTagInputEl.addEventListener('compositionend', () => {
+      nameTagComposing = false;
+      commitNameTagInput(true);
+    });
+    nameTagInputEl.addEventListener('input', () => {
+      if (nameTagComposing) {
+        if (nameTagClearBtnEl) {
+          nameTagClearBtnEl.classList.toggle('hidden', nameTagInputEl.value.trim().length === 0);
+        }
+        return;
+      }
+      commitNameTagInput(false);
+    });
+    nameTagInputEl.addEventListener('blur', () => {
+      if (nameTagComposing) return;
+      const clean = sanitizeTagName(nameTagInputEl.value);
+      nameTagInputEl.value = clean;
+      commitNameTagInput(true);
+    });
+    nameTagInputEl.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && !e.isComposing && !nameTagComposing) {
+        e.preventDefault();
+        const clean = sanitizeTagName(nameTagInputEl.value);
+        nameTagInputEl.value = clean;
+        commitNameTagInput(true);
+        nameTagInputEl.blur();
+      } else if (e.key === 'Escape') {
+        e.stopPropagation();
+        if (!e.isComposing && !nameTagComposing) {
+          nameTagInputEl.blur();
+        }
+      }
+    });
+  }
+
+  if (nameTagClearBtnEl) {
+    nameTagClearBtnEl.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (nameTagDebounceTimer !== null) {
+        window.clearTimeout(nameTagDebounceTimer);
+        nameTagDebounceTimer = null;
+      }
+      nameTagComposing = false;
+      if (nameTagInputEl) {
+        nameTagInputEl.value = '';
+      }
+      const curId = (settings.catBreed || 'black').trim();
+      if (curId === 'dafeiyu') return;
+      const activeCat = catList.find((c) => c.id === curId) ?? catList[0];
+      const curEntry = resolveCatNameTagEntry(
+        curId,
+        settings.catNameTags,
+        activeCat?.name,
+        activeCat?.builtin !== false,
+      );
+      void initReadyPromise.then(() =>
+        applySettingsPatch({
+          catNameTags: {
+            ...(settings.catNameTags ?? {}),
+            [curId]: { name: '', material: curEntry.material },
+          },
+        }),
+      );
+    });
+  }
+
   let inTauri = true;
   try {
-    const [loadedSettings, loadedCats, ver, cachedUpd, resolvedLoc, loadedAdmin] = await Promise.all([
+    const [
+      loadedSettings,
+      loadedCats,
+      ver,
+      cachedUpd,
+      resolvedLoc,
+      loadedAdmin,
+      loadedRuntime,
+      loadedDisplays,
+    ] = await Promise.all([
       invoke<AppSettings>('get_settings'),
       invoke<CatSkinConfig[]>('get_cats'),
       invoke<string>('get_app_version'),
       invoke<UpdateInfo | null>('get_cached_update_info').catch(() => null),
       invoke<string>('get_resolved_locale').catch(() => ''),
       invoke<AdminStatus>('get_admin_status').catch(() => ({ supported: false, elevated: false })),
+      invoke<PetRuntimeStatus>('get_pet_runtime_status').catch(() => ({
+        visible: true,
+        pausedGuard: false,
+      })),
+      invoke<DisplaySelectorState>('get_display_selector_state').catch(() => ({
+        supported: false,
+        selectedId: null,
+        displays: [],
+      })),
     ]);
     settings = loadedSettings;
+    if (
+      settings.catBreed === 'xiong-xiong' &&
+      !settings.bearHeadsetChosen &&
+      settings.headphoneMode !== 'on' &&
+      settings.headphoneMode !== 'auto'
+    ) {
+      void applySettingsPatch({ headphoneMode: 'on', bearHeadsetChosen: true });
+    }
     adminStatus = loadedAdmin;
+    petRuntimeStatus = loadedRuntime;
+    displaySelectorState = loadedDisplays;
     if (Array.isArray(loadedCats) && loadedCats.length > 0) {
       catList = loadedCats;
     }
@@ -1359,7 +1720,10 @@ async function bootstrap(): Promise<void> {
     // Allow static browser layout verification via ?lang=en-US&tab=system&obs=1&tail=custom
     const params = new URLSearchParams(window.location.search);
     const qLang = params.get('lang');
-    if (qLang) settings.language = qLang;
+    if (qLang) {
+      settings.language = qLang;
+      setActiveLocale(settings.language, resolvedBackendLocale);
+    }
     if (params.get('obs') === '1') settings.obsEnabled = true;
     if (params.get('live') === '1') settings.liveCaptureEnabled = true;
     if (params.get('mcp') === '0') settings.mcpEnabled = false;
@@ -1369,6 +1733,33 @@ async function bootstrap(): Promise<void> {
     }
     const qBreed = params.get('breed');
     if (qBreed) settings.catBreed = qBreed;
+    const qMode = params.get('mode');
+    if (qMode === '2d' || qMode === '3d') settings.renderMode = qMode;
+    const qCollar = params.get('collar');
+    if (
+      qCollar === 'none' ||
+      qCollar === 'red' ||
+      qCollar === 'blue' ||
+      qCollar === 'pink' ||
+      qCollar === 'green'
+    ) {
+      settings.collarColor = qCollar;
+    }
+    const qNameTag = params.get('nametag');
+    const qTagMat = params.get('tagmat');
+    if (qNameTag !== null || isNameTagMaterial(qTagMat)) {
+      const targetId = (settings.catBreed || 'black').trim();
+      const baseEntry = resolveCatNameTagEntry(targetId, settings.catNameTags);
+      const nextName = qNameTag !== null ? sanitizeTagName(qNameTag) : baseEntry.name;
+      const nextMat = isNameTagMaterial(qTagMat) ? qTagMat : baseEntry.material;
+      settings.catNameTags = {
+        ...(settings.catNameTags ?? {}),
+        [targetId]: { name: nextName, material: nextMat },
+      };
+      if (nextName && settings.collarColor === 'none') {
+        settings.collarColor = 'red';
+      }
+    }
     const qTab = params.get('tab');
     if (qTab === 'appearance' || qTab === 'interact' || qTab === 'system') activeTab = qTab;
     if (params.get('muted') === '1') settings.soundMuted = true;
@@ -1507,7 +1898,14 @@ async function bootstrap(): Promise<void> {
       }
       return;
     }
-    if (e.key === 'Escape') closeMenu();
+    if (
+      e.key === 'Escape' &&
+      !e.isComposing &&
+      !nameTagComposing &&
+      document.activeElement !== nameTagInputEl
+    ) {
+      closeMenu();
+    }
   });
 
   if (scaleSliderEl) {
@@ -1610,8 +2008,38 @@ async function bootstrap(): Promise<void> {
   if (!inTauri) return;
 
   await listen<AppSettings>('kuro-settings', (ev) => {
+    const prevWinDisplayId = settings.windowsDisplayId ?? null;
+    const prevMacDisplayId = settings.displayId ?? null;
     settings = ev.payload;
+    const nextWinDisplayId = settings.windowsDisplayId ?? null;
+    const nextMacDisplayId = settings.displayId ?? null;
     syncUI();
+    if (
+      prevWinDisplayId !== nextWinDisplayId ||
+      prevMacDisplayId !== nextMacDisplayId
+    ) {
+      void invoke<DisplaySelectorState>('get_display_selector_state')
+        .then((next) => {
+          displaySelectorState = next;
+          syncDisplaySelectorUI();
+        })
+        .catch(() => {});
+    }
+  });
+
+  await listen<boolean>('kuro-pet-visibility', (ev) => {
+    petRuntimeStatus = { ...petRuntimeStatus, visible: Boolean(ev.payload) };
+    syncPetRuntimeUI();
+  });
+
+  await listen<boolean>('kuro-pause-guard', (ev) => {
+    const paused = Boolean(ev.payload);
+    petRuntimeStatus = {
+      ...petRuntimeStatus,
+      pausedGuard: paused,
+      visible: paused ? false : petRuntimeStatus.visible,
+    };
+    syncPetRuntimeUI();
   });
 
   await listen<string>('kuro-pause-hotkey-status', (ev) => {
@@ -1651,15 +2079,42 @@ async function bootstrap(): Promise<void> {
 
   await listen('kuro-menu-opened', async () => {
     try {
-      const [latestSettings, latestCats, cachedUpd, resolvedLoc, hkStatus] = await Promise.all([
+      const [
+        latestSettings,
+        latestCats,
+        cachedUpd,
+        resolvedLoc,
+        hkStatus,
+        latestRuntime,
+        latestDisplays,
+      ] = await Promise.all([
         invoke<AppSettings>('get_settings'),
         invoke<CatSkinConfig[]>('get_cats'),
         invoke<UpdateInfo | null>('get_cached_update_info').catch(() => null),
         invoke<string>('get_resolved_locale').catch(() => ''),
         invoke<string>('get_pause_hotkey_status').catch(() => 'active'),
+        invoke<PetRuntimeStatus>('get_pet_runtime_status').catch(() => petRuntimeStatus),
+        invoke<DisplaySelectorState>('get_display_selector_state').catch(
+          () => displaySelectorState,
+        ),
       ]);
       settings = latestSettings;
+      if (
+        settings.catBreed === 'xiong-xiong' &&
+        !settings.bearHeadsetChosen &&
+        settings.headphoneMode !== 'on' &&
+        settings.headphoneMode !== 'auto'
+      ) {
+        void applySettingsPatch({ headphoneMode: 'on', bearHeadsetChosen: true });
+      }
+      petRuntimeStatus = latestRuntime;
+      displaySelectorState = latestDisplays;
       recordingPauseHotkey = false;
+      nameTagComposing = false;
+      if (nameTagDebounceTimer !== null) {
+        window.clearTimeout(nameTagDebounceTimer);
+        nameTagDebounceTimer = null;
+      }
       if (hkStatus === 'active' || hkStatus === 'conflict' || hkStatus === 'disabled') {
         pauseHotkeyStatus = hkStatus;
       }

@@ -472,6 +472,41 @@ export class BearCostume3D {
       this.headParts.push(patch);
     }
 
+    // Small gold crown between the ears. The bell collar never drew, so this replaces it.
+    const crown = new THREE.Group();
+    crown.name = 'bear-crown';
+    // Above the skull, in the gap between the round ears, under the headset band.
+    crown.position.set(0, 0.76, 0.10);
+    const goldMat = { color: '#f3c14e', polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 };
+    const gold = new THREE.MeshBasicMaterial(goldMat);
+    const goldDeep = new THREE.MeshBasicMaterial({
+      color: '#c8922a',
+      polygonOffset: true,
+      polygonOffsetFactor: -4,
+      polygonOffsetUnits: -4,
+    });
+    const jewel = new THREE.MeshBasicMaterial({ color: '#fff4c8' });
+    const circlet = new THREE.Mesh(new THREE.TorusGeometry(0.11, 0.018, 8, 18), goldDeep);
+    circlet.rotation.x = Math.PI / 2;
+    crown.add(circlet);
+    const tips: Array<[number, number, number]> = [
+      [0, 0.125, 0.05],
+      [-0.078, 0.088, 0.042],
+      [0.078, 0.088, 0.042],
+      [-0.132, 0.055, 0.034],
+      [0.132, 0.055, 0.034],
+    ];
+    for (const [x, h, r] of tips) {
+      const cone = new THREE.Mesh(new THREE.ConeGeometry(r, h, 5), gold);
+      cone.position.set(x, h * 0.42, 0.012);
+      crown.add(cone);
+      const gem = new THREE.Mesh(new THREE.SphereGeometry(0.016, 8, 6), jewel);
+      gem.position.set(x, h * 0.86, 0.02);
+      crown.add(gem);
+    }
+    headMount.add(crown);
+    this.headParts.push(crown);
+
     this.stringPivot = new THREE.Group();
     catRoot.add(this.stringPivot);
     this.rootParts.push(this.stringPivot);

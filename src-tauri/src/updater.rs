@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+#[cfg(not(target_os = "linux"))]
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 use tauri::{AppHandle, Emitter};
@@ -121,6 +122,12 @@ fn detect_install_kind() -> &'static str {
     }
     #[cfg(target_os = "linux")]
     {
+        if cfg!(feature = "kylin-v10") {
+            if cfg!(target_arch = "aarch64") {
+                return "linux-kylin-v10-deb-arm64";
+            }
+            return "linux-kylin-v10-deb-amd64";
+        }
         if cfg!(target_arch = "aarch64") {
             return "linux-deb-arm64";
         }
@@ -192,11 +199,25 @@ fn select_asset<'a>(assets: &'a [GhAsset], install_kind: &str) -> Option<&'a GhA
                     .iter()
                     .find(|a| a.name.to_ascii_lowercase().ends_with("-macos-universal.dmg"))
             }),
+        "linux-kylin-v10-deb-arm64" => assets.iter().find(|a| {
+            let n = a.name.to_ascii_lowercase();
+            n.ends_with(".deb")
+                && n.contains("kylin-v10")
+                && (n.contains("arm64") || n.contains("aarch64"))
+        }),
+        "linux-kylin-v10-deb-amd64" => assets.iter().find(|a| {
+            let n = a.name.to_ascii_lowercase();
+            n.ends_with(".deb")
+                && n.contains("kylin-v10")
+                && (n.contains("amd64") || n.contains("x86_64"))
+        }),
         "linux-deb-arm64" => assets
             .iter()
             .find(|a| {
                 let n = a.name.to_ascii_lowercase();
-                n.ends_with(".deb") && (n.contains("arm64") || n.contains("aarch64"))
+                n.ends_with(".deb")
+                    && !n.contains("kylin-v10")
+                    && (n.contains("arm64") || n.contains("aarch64"))
             })
             .or_else(|| {
                 assets.iter().find(|a| {
@@ -208,7 +229,9 @@ fn select_asset<'a>(assets: &'a [GhAsset], install_kind: &str) -> Option<&'a GhA
             .iter()
             .find(|a| {
                 let n = a.name.to_ascii_lowercase();
-                n.ends_with(".deb") && (n.contains("amd64") || n.contains("x86_64"))
+                n.ends_with(".deb")
+                    && !n.contains("kylin-v10")
+                    && (n.contains("amd64") || n.contains("x86_64"))
             })
             .or_else(|| {
                 assets.iter().find(|a| {
@@ -1284,6 +1307,52 @@ mod tests {
         );
         let mac_asset = select_asset(&rel.assets, "macos-app").expect("select mac tar.gz");
         assert!(mac_asset.name.ends_with(".app.tar.gz"));
+    }
+
+    #[test]
+    fn select_asset_distinguishes_linux_standard_and_kylin_v10() {
+        let assets = vec![
+            GhAsset {
+                name: "KuroCat-v5.1.7-kylin-v10-arm64.deb".to_string(),
+                browser_download_url: "https://kurocat.org/releases/v5.1.7/KuroCat-v5.1.7-kylin-v10-arm64.deb".to_string(),
+                size: Some(3200000),
+                digest: None,
+            },
+            GhAsset {
+                name: "KuroCat-v5.1.7-kylin-v10-amd64.deb".to_string(),
+                browser_download_url: "https://kurocat.org/releases/v5.1.7/KuroCat-v5.1.7-kylin-v10-amd64.deb".to_string(),
+                size: Some(3200000),
+                digest: None,
+            },
+            GhAsset {
+                name: "KuroCat-v5.1.7-linux-arm64.deb".to_string(),
+                browser_download_url: "https://kurocat.org/releases/v5.1.7/KuroCat-v5.1.7-linux-arm64.deb".to_string(),
+                size: Some(3500000),
+                digest: None,
+            },
+            GhAsset {
+                name: "KuroCat-v5.1.7-linux-amd64.deb".to_string(),
+                browser_download_url: "https://kurocat.org/releases/v5.1.7/KuroCat-v5.1.7-linux-amd64.deb".to_string(),
+                size: Some(3500000),
+                digest: None,
+            },
+        ];
+        assert_eq!(
+            select_asset(&assets, "linux-kylin-v10-deb-arm64").map(|a| a.name.as_str()),
+            Some("KuroCat-v5.1.7-kylin-v10-arm64.deb")
+        );
+        assert_eq!(
+            select_asset(&assets, "linux-kylin-v10-deb-amd64").map(|a| a.name.as_str()),
+            Some("KuroCat-v5.1.7-kylin-v10-amd64.deb")
+        );
+        assert_eq!(
+            select_asset(&assets, "linux-deb-arm64").map(|a| a.name.as_str()),
+            Some("KuroCat-v5.1.7-linux-arm64.deb")
+        );
+        assert_eq!(
+            select_asset(&assets, "linux-deb-amd64").map(|a| a.name.as_str()),
+            Some("KuroCat-v5.1.7-linux-amd64.deb")
+        );
     }
 
     #[test]

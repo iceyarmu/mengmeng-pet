@@ -180,7 +180,21 @@
     "treat_flavor_tuna": "Tuna",
     "treat_flavor_chicken": "Chicken",
     "treat_flavor_salmon": "Salmon",
-    "treat_flavor_bonito": "Bonito"
+    "treat_flavor_bonito": "Bonito",
+    "nametag_short": "Fish Tag",
+    "nametag_placeholder": "Name your cat…",
+    "nametag_clear_title": "Clear tag name",
+    "nametag_material_short": "Tag Finish",
+    "pet_hidden_banner": "Pet is hidden",
+    "pet_paused_banner": "Hooks paused & hidden",
+    "show_pet_btn": "Show Pet",
+    "resume_pet_btn": "Resume",
+    "toggle_pet_visible": "Show Desktop Pet",
+    "toggle_pause_guard": "Pause Hooks & Hide (Anti-Cheat)",
+    "display_short": "Display",
+    "display_free": "Free Placement",
+    "display_primary": "Primary",
+    "display_nth": "Display {n}"
   },
   "breeds": {
     "black": "Black Cat",

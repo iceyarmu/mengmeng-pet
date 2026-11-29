@@ -172,7 +172,21 @@
     "treat_flavor_tuna": "Atún",
     "treat_flavor_chicken": "Pollo",
     "treat_flavor_salmon": "Salmón",
-    "treat_flavor_bonito": "Bonito"
+    "treat_flavor_bonito": "Bonito",
+    "nametag_short": "Placa Pez",
+    "nametag_placeholder": "Nombre del gato…",
+    "nametag_clear_title": "Borrar nombre",
+    "nametag_material_short": "Acabado",
+    "pet_hidden_banner": "Gato oculto",
+    "pet_paused_banner": "Escucha pausada y oculta",
+    "show_pet_btn": "Mostrar",
+    "resume_pet_btn": "Reanudar",
+    "toggle_pet_visible": "Mostrar gato en escritorio",
+    "toggle_pause_guard": "Pausar ganchos y ocultar",
+    "display_short": "Pantalla",
+    "display_free": "Posición libre",
+    "display_primary": "Principal",
+    "display_nth": "Pantalla {n}"
   },
   "breeds": {
     "black": "Gato Negro",

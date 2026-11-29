@@ -180,7 +180,21 @@
     "treat_flavor_tuna": "참치",
     "treat_flavor_chicken": "닭가슴살",
     "treat_flavor_salmon": "연어",
-    "treat_flavor_bonito": "가다랑어"
+    "treat_flavor_bonito": "가다랑어",
+    "nametag_short": "생선 이름표",
+    "nametag_placeholder": "고양이 이름…",
+    "nametag_clear_title": "이름 지우기",
+    "nametag_material_short": "이름표 재질",
+    "pet_hidden_banner": "고양이가 숨겨짐",
+    "pet_paused_banner": "감지 일시 정지 및 숨김",
+    "show_pet_btn": "표시",
+    "resume_pet_btn": "재개",
+    "toggle_pet_visible": "데스크톱 고양이 표시",
+    "toggle_pause_guard": "감지 일시 정지 및 숨김",
+    "display_short": "디스플레이",
+    "display_free": "자유 배치",
+    "display_primary": "주 모니터",
+    "display_nth": "모니터 {n}"
   },
   "breeds": {
     "black": "검은 고양이",
