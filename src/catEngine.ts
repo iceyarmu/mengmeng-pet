@@ -8751,16 +8751,73 @@ export class KuroCatEngine {
       ctx.fill();
       ctx.restore();
     }
-    ctx.strokeStyle = '#5c6980';
-    ctx.lineWidth = 4.2;
-    ctx.beginPath();
-    ctx.moveTo(-46 + turn, -40);
-    ctx.quadraticCurveTo(-36, -18, -18 + this.faceTurnX * 0.2, -22);
+    // Boom leaves the lower rim of the left cup, rides the cheek outside the
+    // eye patch, and ends in a small capsule just left of the smile.
+    const mux = this.faceTurnX * 0.16;
+    const muy = this.eyeLookY * 1.15;
+    const jx = -44 + turn * 0.55;
+    const jy = -40;
+    const tipX = -18 + mux;
+    const tipY = 32 + muy;
+    const c1x = -70 + turn * 0.25;
+    const c1y = -36;
+    const c2x = -64 + mux * 0.25;
+    const c2y = 20 + muy * 0.25;
+    const traceBoom = () => {
+      ctx.beginPath();
+      ctx.moveTo(jx, jy);
+      ctx.bezierCurveTo(c1x, c1y, c2x, c2y, tipX, tipY);
+    };
+    traceBoom();
+    ctx.strokeStyle = '#6f7e99';
+    ctx.lineWidth = 5.4;
     ctx.stroke();
-    ctx.fillStyle = '#384050';
+    traceBoom();
+    ctx.strokeStyle = '#242a36';
+    ctx.lineWidth = 3.3;
+    ctx.stroke();
+    traceBoom();
+    ctx.strokeStyle = 'rgba(216, 228, 248, 0.42)';
+    ctx.lineWidth = 1.15;
+    ctx.stroke();
+
+    ctx.fillStyle = '#a2afc4';
     ctx.beginPath();
-    ctx.arc(-16 + this.faceTurnX * 0.2, -22, 5.5, 0, Math.PI * 2);
+    ctx.arc(jx, jy, 3.6, 0, Math.PI * 2);
     ctx.fill();
+    ctx.fillStyle = '#242a36';
+    ctx.beginPath();
+    ctx.arc(jx, jy, 1.55, 0, Math.PI * 2);
+    ctx.fill();
+
+    const ang = Math.atan2(tipY - c2y, tipX - c2x);
+    ctx.save();
+    ctx.translate(tipX, tipY);
+    ctx.rotate(ang);
+    const cap = ctx.createLinearGradient(-7, -4, 7, 4);
+    cap.addColorStop(0, '#363e4f');
+    cap.addColorStop(0.55, '#242934');
+    cap.addColorStop(1, '#191d26');
+    ctx.fillStyle = cap;
+    ctx.strokeStyle = '#8fa0bd';
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.ellipse(0.4, 0, 5.6, 3.15, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.strokeStyle = 'rgba(168, 182, 206, 0.55)';
+    ctx.lineWidth = 0.85;
+    ctx.beginPath();
+    ctx.moveTo(2.5, -1.7);
+    ctx.lineTo(2.5, 1.7);
+    ctx.moveTo(4.0, -1.15);
+    ctx.lineTo(4.0, 1.15);
+    ctx.stroke();
+    ctx.fillStyle = led.mic;
+    ctx.beginPath();
+    ctx.arc(-2.9, -0.1, 1.15, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
     ctx.restore();
   }
 
