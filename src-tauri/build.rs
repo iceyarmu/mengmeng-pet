@@ -11,9 +11,11 @@ fn main() {
             }
         }
         if let Ok(shim) = std::env::var("KUROCAT_WIN7_OLE32_SHIM_OBJ") {
-            let trimmed = shim.trim();
-            if !trimmed.is_empty() {
-                println!("cargo:rustc-link-arg-bin=KuroCat={}", trimmed);
+            for part in shim.split(';') {
+                let trimmed = part.trim();
+                if !trimmed.is_empty() {
+                    println!("cargo:rustc-link-arg-bin=KuroCat={}", trimmed);
+                }
             }
         }
         if let Ok(obj) = std::env::var("KUROCAT_YY_THUNKS_OBJ") {
@@ -23,6 +25,13 @@ fn main() {
                 println!("cargo:rustc-link-arg-bin=KuroCat=/SUBSYSTEM:WINDOWS,6.01");
             }
         }
+    }
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+        println!("cargo:rerun-if-changed=native/trackpad.c");
+        cc::Build::new()
+            .file("native/trackpad.c")
+            .compile("kurocat_trackpad");
+        println!("cargo:rustc-link-lib=framework=CoreFoundation");
     }
     tauri_build::build()
 }

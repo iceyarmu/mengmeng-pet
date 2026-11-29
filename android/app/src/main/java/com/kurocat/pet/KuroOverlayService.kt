@@ -107,6 +107,7 @@ class KuroOverlayService : Service(), KuroPetListener {
                 } else {
                     webView?.onResume()
                 }
+                KuroEventBus.postOverlayHiddenChanged(petHidden)
                 updateNotification()
                 return START_STICKY
             }
@@ -137,6 +138,7 @@ class KuroOverlayService : Service(), KuroPetListener {
             attachOverlayWindow()
         } else {
             petHidden = false
+            KuroEventBus.postOverlayHiddenChanged(false)
             rootView?.visibility = View.VISIBLE
             webView?.onResume()
             applyOverlayWindowFlags()
@@ -179,10 +181,10 @@ class KuroOverlayService : Service(), KuroPetListener {
             val nm = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
             val ch = NotificationChannel(
                 CHANNEL_ID,
-                "KuroCat 悬浮桌宠常驻服务",
+                KuroI18n.t(this, "notif_ch_name"),
                 NotificationManager.IMPORTANCE_LOW
             ).apply {
-                description = "保持悬浮小猫置顶显示，并在通知栏提供一键解锁穿透与切换皮肤快捷按钮"
+                description = KuroI18n.t(this@KuroOverlayService, "notif_ch_desc")
                 setShowBadge(false)
             }
             nm.createNotificationChannel(ch)
@@ -218,29 +220,31 @@ class KuroOverlayService : Service(), KuroPetListener {
         )
 
         val curSkin = KuroPrefs.SKINS.find { it.id == KuroPrefs.getBreed(this) } ?: KuroPrefs.SKINS[0]
+        val skinLabel = "${curSkin.emoji} ${KuroI18n.skinName(this, curSkin.id)}"
         val statusText = when {
-            petHidden -> "已隐藏 · 点击通知栏「显示」恢复"
-            locked -> "已锁定触摸穿透（不挡操作）· 下拉点「解锁穿透」即可拖动"
-            else -> "当前外观：${curSkin.emoji} ${curSkin.name} · 单击摸头 · 拖动移位 · 双击设置"
+            petHidden -> KuroI18n.t(this, "notif_hidden")
+            locked -> KuroI18n.t(this, "notif_locked")
+            else -> String.format(KuroI18n.t(this, "notif_active_fmt"), skinLabel)
         }
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_kurocat)
-            .setContentTitle("KuroCat 桌宠运行中")
+            .setContentTitle(KuroI18n.t(this, "notif_title"))
             .setContentText(statusText)
             .setOngoing(true)
             .setSilent(true)
             .setContentIntent(openAppIntent)
-            .addAction(0, if (locked) "解锁穿透" else "锁定穿透", lockPi)
-            .addAction(0, "换皮肤", skinPi)
-            .addAction(0, if (petHidden) "显示" else "隐藏", visPi)
+            .addAction(0, KuroI18n.t(this, if (locked) "notif_unlock" else "notif_lock"), lockPi)
+            .addAction(0, KuroI18n.t(this, "notif_skin"), skinPi)
+            .addAction(0, KuroI18n.t(this, if (petHidden) "notif_show" else "notif_hide"), visPi)
             .build()
     }
 
     private fun currentNotifKey(): String {
         val locked = KuroPrefs.isTouchThroughLocked(this)
         val breed = KuroPrefs.getBreed(this)
-        return "$petHidden|$locked|$breed"
+        val lang = KuroI18n.resolveLocale(this)
+        return "$petHidden|$locked|$breed|$lang"
     }
 
     private fun startForegroundWithNotification() {
@@ -265,9 +269,17 @@ class KuroOverlayService : Service(), KuroPetListener {
     private fun computeOverlaySizePx(): Pair<Int, Int> {
         val density = resources.displayMetrics.density
         val scale = KuroPrefs.getScale(this)
-        val is108 = KuroPrefs.getLayout(this) == "108"
-        val baseWdp = if (is108) 270f else 210f
-        val baseHdp = if (is108) 228f else 220f
+        val layout = KuroPrefs.getLayout(this)
+        val baseWdp = when (layout) {
+            "108" -> 270f
+            "98" -> 240f
+            else -> 210f
+        }
+        val baseHdp = when (layout) {
+            "108" -> 228f
+            "98" -> 225f
+            else -> 220f
+        }
         val w = (baseWdp * scale * density).roundToInt().coerceAtLeast((90 * density).roundToInt())
         val h = (baseHdp * scale * density).roundToInt().coerceAtLeast((95 * density).roundToInt())
         return w to h
@@ -365,6 +377,7 @@ class KuroOverlayService : Service(), KuroPetListener {
             val curLp = layoutParams ?: return@setOnTouchListener false
             when (ev.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
+                    KuroEventBus.markPetTouchDown()
                     downRawX = ev.rawX
                     downRawY = ev.rawY
                     prevRawX = ev.rawX
@@ -525,6 +538,12 @@ class KuroOverlayService : Service(), KuroPetListener {
         } else {
             evalJs("window.KuroAndroid && window.KuroAndroid.onKeyUp($vk);")
         }
+    }
+
+    override fun onGamepadState(json: String) {
+        if (petHidden) return
+        val escaped = JSONObject.quote(json)
+        evalJs("window.KuroAndroid && window.KuroAndroid.onGamepadState($escaped);")
     }
 
     override fun onScreenTap(nx: Float, ny: Float) {
