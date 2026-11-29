@@ -87,6 +87,16 @@ const obsAgentCompanion = new AgentCompanionController({
   onCollapsedChange: (collapsed) => {
     void persistStatusBubblesCollapsed(collapsed);
   },
+  onOpenSource: (target) => {
+    console.info('[kurocat] focus Codex', target);
+    if (!tauriInvokeFn) return;
+    void tauriInvokeFn('focus_codex', {
+      threadId: target.threadId,
+      cwd: target.cwd,
+      pid: target.pid,
+      source: target.source,
+    }).catch((err) => console.warn('[kurocat] focus Codex failed', err));
+  },
   summaryText: (counts, latest) => formatBubbleSummary(t, counts, latest),
   onBubbleFrame: (el) => {
     layoutObsBubble(el);

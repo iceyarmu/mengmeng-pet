@@ -26,6 +26,19 @@ export interface AgentCompanionEvent {
   task_id?: string;
   taskLabel?: string;
   task_label?: string;
+  /** Codex thread / session id for `codex://threads/<id>`. */
+  threadId?: string;
+  thread_id?: string;
+  cwd?: string;
+  /** Parent process of the hook, when the desktop app recorded one. */
+  pid?: number;
+}
+
+export interface CodexFocusTarget {
+  source: string;
+  threadId: string;
+  cwd: string;
+  pid: number | null;
 }
 
 export interface AgentCompanionTarget {
@@ -63,6 +76,8 @@ export interface AgentCompanionOptions {
   onBubbleFrame?: (el: HTMLElement | null) => void;
   /** User clicked 收起 or the collapsed pill. Not fired when settings restore the mode. */
   onCollapsedChange?: (collapsed: boolean) => void;
+  /** A finished-only pill was clicked. The caller focuses Codex. */
+  onOpenSource?: (target: CodexFocusTarget) => void;
   /** Skip pet reactions. Screenshots use this so a pose stays put. */
   enableReactions?: boolean;
   summaryText?: (counts: BubbleSummaryCounts, latest: string) => string;
@@ -129,6 +144,11 @@ export function createStatusPill(level: PillLevel, count: string): HTMLButtonEle
 
 interface BubbleSlot {
   key: string;
+  source: string;
+  taskId: string;
+  threadId: string;
+  cwd: string;
+  pid: number | null;
   status: AgentStatusKind;
   wantsType: boolean;
   el: HTMLDivElement;
@@ -146,6 +166,14 @@ function eventTaskLabel(ev: AgentCompanionEvent): string {
   return (ev.taskLabel || ev.task_label || '').trim();
 }
 
+function eventThreadId(ev: AgentCompanionEvent): string {
+  return (ev.threadId || ev.thread_id || '').trim();
+}
+
+function eventCwd(ev: AgentCompanionEvent): string {
+  return (ev.cwd || '').trim();
+}
+
 function slotKey(source: string | undefined, taskId: string): string {
   return `${(source || '').trim()}\u0000${taskId}`;
 }
@@ -158,8 +186,8 @@ export function formatBubbleSummary(
   const parts: string[] = [];
   if (counts.waiting) parts.push(tr('menu.summary_waiting', { n: counts.waiting }));
   if (counts.error) parts.push(tr('menu.summary_error', { n: counts.error }));
-  if (counts.done) parts.push(tr('menu.summary_done', { n: counts.done }));
   if (counts.running) parts.push(tr('menu.summary_running', { n: counts.running }));
+  if (counts.done) parts.push(tr('menu.summary_done', { n: counts.done }));
   const sep = tr('menu.summary_join');
   const head = parts.join(sep && sep !== 'menu.summary_join' ? sep : '，');
   return latest ? `${head}\n${latest}` : head;
@@ -172,6 +200,7 @@ export class AgentCompanionController {
   private readonly allowSound: () => boolean;
   private readonly onBubbleFrame: ((el: HTMLElement | null) => void) | null;
   private readonly onCollapsedChange: ((collapsed: boolean) => void) | null;
+  private readonly onOpenSource: ((target: CodexFocusTarget) => void) | null;
   private readonly enableReactions: boolean;
   private summaryText: ((counts: BubbleSummaryCounts, latest: string) => string) | null;
 
@@ -197,6 +226,7 @@ export class AgentCompanionController {
     this.allowSound = opts.allowSound;
     this.onBubbleFrame = opts.onBubbleFrame ?? null;
     this.onCollapsedChange = opts.onCollapsedChange ?? null;
+    this.onOpenSource = opts.onOpenSource ?? null;
     this.enableReactions = opts.enableReactions !== false;
     this.summaryText = opts.summaryText ?? null;
   }
@@ -428,16 +458,47 @@ export class AgentCompanionController {
     const stack = this.stackEl;
     if (!stack) return;
     const taskId = eventTaskId(ev);
+    const threadId = eventThreadId(ev);
+    const cwd = eventCwd(ev);
     const key = slotKey(ev.source, taskId);
+    const nextStatus: AgentStatusKind = tone === 'info' ? 'idle' : tone;
     let slot = this.slots.get(key);
+    if (!slot && (nextStatus === 'done' || nextStatus === 'error')) {
+      slot = this.openSlotForTerminal(ev.source, taskId, threadId);
+      if (!slot && taskId && threadId && taskId === threadId) {
+        const sameThread = this.slotsForThread(ev.source, threadId);
+        if (sameThread.length === 1) slot = sameThread[0];
+        else if (sameThread.length > 1) {
+          // A session-level "done" must not mark every turn finished or add another finished bubble.
+          return;
+        }
+      }
+    }
     if (!slot) {
       const el = document.createElement('div');
       el.className = 'agent-bubble';
       el.setAttribute('role', 'status');
       stack.appendChild(el);
-      slot = { key, status: 'idle', wantsType: false, el, ttl: null, updatedAt: 0, rawText: '', normalTtl: 6500 };
+      slot = {
+        key,
+        source: (ev.source || '').trim(),
+        taskId,
+        threadId,
+        cwd,
+        pid: typeof ev.pid === 'number' ? ev.pid : null,
+        status: 'idle',
+        wantsType: false,
+        el,
+        ttl: null,
+        updatedAt: 0,
+        rawText: '',
+        normalTtl: 6500,
+      };
       this.slots.set(key, slot);
     }
+    if (threadId) slot.threadId = threadId;
+    if (cwd) slot.cwd = cwd;
+    if (typeof ev.pid === 'number') slot.pid = ev.pid;
     const who = ev.source && ev.source !== 'AI' && ev.source !== 'MCP' ? ev.source.trim() : '';
     const label = eventTaskLabel(ev);
     const icon =
@@ -455,7 +516,7 @@ export class AgentCompanionController {
     const head = [who, label].filter(Boolean).join(' · ');
     const full = `${icon} ${head ? `${head} · ` : ''}${text}`.replace(/\s+/g, ' ').trim();
     slot.el.dataset.tone = tone;
-    slot.el.dataset.taskId = taskId;
+    slot.el.dataset.taskId = slot.taskId || taskId;
     let textEl = slot.el.querySelector<HTMLElement>('.agent-bubble-text');
     if (!textEl) {
       textEl = document.createElement('span');
@@ -466,7 +527,6 @@ export class AgentCompanionController {
     slot.el.title = full;
     slot.el.setAttribute('aria-label', full);
     slot.el.classList.remove('is-clamped');
-    const nextStatus: AgentStatusKind = tone === 'info' ? 'idle' : tone;
     if (this.collapsed && nextStatus === 'waiting' && slot.status !== 'waiting') {
       this.bouncePending = true;
     }
@@ -559,7 +619,8 @@ export class AgentCompanionController {
       tip.appendChild(tipText);
       tip.setAttribute('aria-label', summary.replace(/\n/g, '，'));
       const level = this.pillLevel(active);
-      const pill = createStatusPill(level, active.length > 99 ? '99+' : String(active.length));
+      const count = this.countForLevel(active, level);
+      const pill = createStatusPill(level, count > 99 ? '99+' : String(count));
       const spoken = summary.replace(/\n/g, '，');
       pill.title = spoken;
       pill.setAttribute('aria-label', spoken);
@@ -581,6 +642,13 @@ export class AgentCompanionController {
       pill.addEventListener('click', (ev) => {
         ev.preventDefault();
         ev.stopPropagation();
+        if (level === 'done') {
+          const done = active.filter((slot) => slot.status === 'done');
+          const target = this.focusTarget(done);
+          this.dismissSlots(done);
+          if (target) this.onOpenSource?.(target);
+          return;
+        }
         this.userSetCollapsed(false);
       });
       pill.addEventListener('mouseenter', openTip);
@@ -644,8 +712,60 @@ export class AgentCompanionController {
   private pillLevel(active: BubbleSlot[]): PillLevel {
     if (active.some((slot) => slot.status === 'waiting')) return 'waiting';
     if (active.some((slot) => slot.status === 'error')) return 'error';
-    if (active.some((slot) => slot.status === 'done')) return 'done';
-    return 'running';
+    if (active.some((slot) => slot.status === 'working' || slot.status === 'thinking')) return 'running';
+    return 'done';
+  }
+
+  /** The badge number is only the tasks in the visible state, not every open task. */
+  private countForLevel(active: BubbleSlot[], level: PillLevel): number {
+    if (level === 'waiting') return active.filter((slot) => slot.status === 'waiting').length;
+    if (level === 'error') return active.filter((slot) => slot.status === 'error').length;
+    if (level === 'done') return active.filter((slot) => slot.status === 'done').length;
+    return active.filter((slot) => slot.status === 'working' || slot.status === 'thinking').length;
+  }
+
+  private slotsForThread(source: string | undefined, threadId: string): BubbleSlot[] {
+    const src = (source || '').trim();
+    if (!threadId) return [];
+    return [...this.slots.values()].filter(
+      (slot) => slot.source === src && (slot.threadId === threadId || slot.taskId === threadId),
+    );
+  }
+
+  private openSlots(source: string | undefined, threadId = ''): BubbleSlot[] {
+    const src = (source || '').trim();
+    return [...this.slots.values()].filter((slot) => {
+      if (slot.source !== src) return false;
+      if (slot.status !== 'working' && slot.status !== 'thinking' && slot.status !== 'waiting') return false;
+      return !threadId || slot.threadId === threadId || slot.taskId === threadId;
+    });
+  }
+
+  /**
+   * A Codex Stop sometimes arrives keyed by the thread id while the live turn
+   * was keyed by `turn_id`. Close that one open turn instead of adding a second
+   * finished bubble.
+   */
+  private openSlotForTerminal(source: string | undefined, taskId: string, threadId: string): BubbleSlot | undefined {
+    const ids = [taskId, threadId].filter(Boolean);
+    const hits = this.openSlots(source).filter((slot) => ids.includes(slot.taskId) || (slot.threadId !== '' && ids.includes(slot.threadId)));
+    return hits.length === 1 ? hits[0] : undefined;
+  }
+
+  private focusTarget(done: BubbleSlot[]): CodexFocusTarget | null {
+    const slot = [...done].sort((a, b) => b.updatedAt - a.updatedAt)[0];
+    if (!slot) return null;
+    return { source: slot.source, threadId: slot.threadId, cwd: slot.cwd, pid: slot.pid };
+  }
+
+  private dismissSlots(slots: BubbleSlot[]): void {
+    for (const slot of slots) {
+      if (slot.ttl !== null) window.clearTimeout(slot.ttl);
+      slot.el.remove();
+      this.slots.delete(slot.key);
+    }
+    this.paintStack();
+    this.syncMotion();
   }
 
   private buildSummary(active: BubbleSlot[]): string {
@@ -660,8 +780,8 @@ export class AgentCompanionController {
     const parts: string[] = [];
     if (counts.waiting) parts.push(`${counts.waiting} 个等你确认`);
     if (counts.error) parts.push(`${counts.error} 个出错`);
-    if (counts.done) parts.push(`${counts.done} 个完成`);
     if (counts.running) parts.push(`${counts.running} 个运行中`);
+    if (counts.done) parts.push(`${counts.done} 个完成`);
     return latest ? `${parts.join('，')}\n${latest}` : parts.join('，');
   }
 

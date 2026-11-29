@@ -1297,7 +1297,7 @@ function initPlayground(): void {
   const placeShotBubble = () => {
     const stack = document.getElementById('agent-bubble-stack');
     const items = readShotBubbles(bootQuery);
-    if (!stack || items.length === 0) return;
+    if (!stack || (items.length === 0 && bootQuery.get('stage') !== 'shot')) return;
     const hint = document.getElementById('stage-hint');
     if (hint) hint.style.display = 'none';
     let tries = 0;
@@ -1374,17 +1374,26 @@ function initPlayground(): void {
         gapX: 0,
       };
     };
+    const focusLog: string[] = [];
     const shotCompanion = new AgentCompanionController({
       stackEl: stack,
       getTarget: () => (active3d && engine3d ? engine3d : engine),
       is3DTarget: () => Boolean(active3d && engine3d),
       allowSound: () => false,
       enableReactions: false,
+      onOpenSource: (target) => {
+        const line = `focus-codex ${JSON.stringify(target)}`;
+        focusLog.push(line);
+        console.info(line);
+      },
       onBubbleFrame: () => {
         followGen += 1;
         settle();
       },
     });
+    const shotWin = window as unknown as { __kuroCompanion?: AgentCompanionController; __kuroFocusLog?: string[] };
+    shotWin.__kuroCompanion = shotCompanion;
+    shotWin.__kuroFocusLog = focusLog;
     if (bootQuery.get('collapse') === '1') shotCompanion.setCollapsed(true);
     if (bootQuery.get('tooltip') === '1') shotCompanion.pinTooltip(true);
     for (const item of items) {

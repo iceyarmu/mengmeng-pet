@@ -6,6 +6,8 @@ use crate::config::{load_settings, save_settings, set_windows_autostart};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, IsTerminal, Read, Write};
+#[cfg(any(windows, target_os = "macos"))]
+use std::process::Command;
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -45,6 +47,15 @@ pub struct AgentCompanionEvent {
     /// Short label drawn on that task's bubble, when the client sends one.
     #[serde(default, skip_serializing_if = "Option::is_none", alias = "task_label")]
     pub task_label: Option<String>,
+    /// Working directory from the hook, used when focusing the editor or app.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    /// Codex thread / session id for `codex://threads/<id>`. This is not the turn id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_id: Option<String>,
+    /// Parent process of `KuroCat --hook`, when the hook can see it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pid: Option<u32>,
     #[serde(default)]
     pub ts: u64,
 }
@@ -149,26 +160,59 @@ fn json_str<'a>(raw: &'a Value, keys: &[&str]) -> Option<&'a str> {
     })
 }
 
-/// Explicit `taskId` / `task_id` wins. Otherwise a Codex/Claude hook stdin id
-/// (`turn_id`, `thread-id`, `session_id`, …) keeps parallel tasks apart.
+const TASK_ID_KEYS: &[&str] = &[
+    "taskId",
+    "task_id",
+    "turnId",
+    "turn_id",
+    "turn-id",
+    "threadId",
+    "thread_id",
+    "thread-id",
+    "conversationId",
+    "conversation_id",
+    "sessionId",
+    "session_id",
+];
+
+const THREAD_ID_KEYS: &[&str] = &[
+    "threadId",
+    "thread_id",
+    "thread-id",
+    "sessionId",
+    "session_id",
+];
+
+fn id_from(raw: &Value, keys: &[&str]) -> Option<String> {
+    json_str(raw, keys).and_then(|s| clean_short_text(s, 80))
+}
+
+/// Turn id wins over the shared thread id, including Codex's hyphenated `turn-id`.
+/// A nested `hook_event` object is only used when the top level has no id.
 fn extract_task_id(raw: &Value) -> Option<String> {
-    json_str(
-        raw,
-        &[
-            "taskId",
-            "task_id",
-            "turnId",
-            "turn_id",
-            "threadId",
-            "thread_id",
-            "thread-id",
-            "conversationId",
-            "conversation_id",
-            "sessionId",
-            "session_id",
-        ],
-    )
-    .and_then(|s| clean_short_text(s, 64))
+    id_from(raw, TASK_ID_KEYS).or_else(|| raw.get("hook_event").and_then(|nested| id_from(nested, TASK_ID_KEYS)))
+}
+
+/// Thread id for `codex://threads/<id>`. Never the per-turn id.
+fn extract_thread_id(raw: &Value) -> Option<String> {
+    id_from(raw, THREAD_ID_KEYS)
+        .or_else(|| raw.get("hook_event").and_then(|nested| id_from(nested, THREAD_ID_KEYS)))
+}
+
+fn extract_cwd(raw: &Value) -> Option<String> {
+    json_str(raw, &["cwd", "workspaceRoot", "workspace_root"])
+        .filter(|s| s.len() <= 520 && !s.contains('\n') && !s.contains('\r'))
+        .map(str::to_string)
+}
+
+fn attach_launch_context(mut ev: AgentCompanionEvent, raw: &Value) -> AgentCompanionEvent {
+    if ev.cwd.is_none() {
+        ev.cwd = extract_cwd(raw);
+    }
+    if ev.thread_id.is_none() {
+        ev.thread_id = extract_thread_id(raw);
+    }
+    ev
 }
 
 fn extract_task_label(raw: &Value) -> Option<String> {
@@ -233,6 +277,16 @@ pub fn parse_hook_payload(
     event_hint: Option<&str>,
     text_hint: Option<&str>,
 ) -> Option<AgentCompanionEvent> {
+    parse_hook_payload_inner(raw, source_hint, event_hint, text_hint)
+        .map(|ev| attach_launch_context(ev, raw))
+}
+
+fn parse_hook_payload_inner(
+    raw: &Value,
+    source_hint: Option<&str>,
+    event_hint: Option<&str>,
+    text_hint: Option<&str>,
+) -> Option<AgentCompanionEvent> {
     let ts = now_epoch_ms();
     let source = detect_hook_source(raw, source_hint);
     let task_id = extract_task_id(raw);
@@ -263,6 +317,9 @@ pub fn parse_hook_payload(
                 auto_type: Some(false),
                 sound: explicit_sound,
                 ttl_ms: Some(explicit_ttl.unwrap_or(5_000)),
+                cwd: None,
+                thread_id: None,
+                pid: None,
                 ts,
             });
         }
@@ -293,6 +350,9 @@ pub fn parse_hook_payload(
                 auto_type: Some(explicit_auto_type.unwrap_or(default_auto_type)),
                 sound: Some(explicit_sound.unwrap_or(default_sound)),
                 ttl_ms: Some(explicit_ttl.unwrap_or(default_ttl)),
+                cwd: None,
+                thread_id: None,
+                pid: None,
                 ts,
             });
         }
@@ -313,6 +373,9 @@ pub fn parse_hook_payload(
                 auto_type: Some(false),
                 sound: Some(explicit_sound.unwrap_or(true)),
                 ttl_ms: Some(explicit_ttl.unwrap_or(6_500)),
+                cwd: None,
+                thread_id: None,
+                pid: None,
                 ts,
             });
         }
@@ -342,6 +405,9 @@ pub fn parse_hook_payload(
                 auto_type: Some(false),
                 sound: Some(explicit_sound.unwrap_or(false)),
                 ttl_ms: Some(explicit_ttl.unwrap_or(5_000)),
+                cwd: None,
+                thread_id: None,
+                pid: None,
                 ts,
             });
         }
@@ -381,6 +447,9 @@ pub fn parse_hook_payload(
             auto_type: Some(false),
             sound: Some(false),
             ttl_ms: Some(explicit_ttl.unwrap_or(3_200)),
+            cwd: None,
+            thread_id: None,
+            pid: None,
             ts,
         }),
         "sessionend" | "session_end" => Some(AgentCompanionEvent {
@@ -395,6 +464,9 @@ pub fn parse_hook_payload(
             auto_type: Some(false),
             sound: Some(false),
             ttl_ms: Some(1_000),
+            cwd: None,
+            thread_id: None,
+            pid: None,
             ts,
         }),
         "preinvocation" | "userpromptsubmit" | "beforesubmitprompt" => Some(AgentCompanionEvent {
@@ -409,6 +481,9 @@ pub fn parse_hook_payload(
             auto_type: Some(explicit_auto_type.unwrap_or(true)),
             sound: Some(false),
             ttl_ms: Some(explicit_ttl.unwrap_or(45_000)),
+            cwd: None,
+            thread_id: None,
+            pid: None,
             ts,
         }),
         "pretooluse" | "posttooluse" | "postinvocation" | "beforeshellexecution"
@@ -426,6 +501,9 @@ pub fn parse_hook_payload(
                     auto_type: Some(false),
                     sound: Some(explicit_sound.unwrap_or(true)),
                     ttl_ms: Some(explicit_ttl.unwrap_or(8_000)),
+                    cwd: None,
+                    thread_id: None,
+                    pid: None,
                     ts,
                 });
             }
@@ -442,6 +520,9 @@ pub fn parse_hook_payload(
                 auto_type: Some(explicit_auto_type.unwrap_or(auto_type)),
                 sound: Some(false),
                 ttl_ms: Some(explicit_ttl.unwrap_or(45_000)),
+                cwd: None,
+                thread_id: None,
+                pid: None,
                 ts,
             })
         }
@@ -457,6 +538,9 @@ pub fn parse_hook_payload(
             auto_type: Some(false),
             sound: Some(explicit_sound.unwrap_or(true)),
             ttl_ms: Some(explicit_ttl.unwrap_or(8_500)),
+            cwd: None,
+            thread_id: None,
+            pid: None,
             ts,
         }),
         "permissionrequest" | "notification" => Some(AgentCompanionEvent {
@@ -471,6 +555,9 @@ pub fn parse_hook_payload(
             auto_type: Some(false),
             sound: Some(explicit_sound.unwrap_or(true)),
             ttl_ms: Some(explicit_ttl.unwrap_or(90_000)),
+            cwd: None,
+            thread_id: None,
+            pid: None,
             ts,
         }),
         "stop" | "subagentstop" => {
@@ -487,6 +574,9 @@ pub fn parse_hook_payload(
                     auto_type: Some(false),
                     sound: Some(false),
                     ttl_ms: Some(1_000),
+                    cwd: None,
+                    thread_id: None,
+                    pid: None,
                     ts,
                 });
             }
@@ -503,6 +593,9 @@ pub fn parse_hook_payload(
                     auto_type: Some(false),
                     sound: Some(explicit_sound.unwrap_or(true)),
                     ttl_ms: Some(explicit_ttl.unwrap_or(9_000)),
+                    cwd: None,
+                    thread_id: None,
+                    pid: None,
                     ts,
                 });
             }
@@ -518,6 +611,9 @@ pub fn parse_hook_payload(
                 auto_type: Some(false),
                 sound: Some(explicit_sound.unwrap_or(true)),
                 ttl_ms: Some(explicit_ttl.unwrap_or(6_500)),
+                cwd: None,
+                thread_id: None,
+                pid: None,
                 ts,
             })
         }
@@ -600,12 +696,15 @@ pub fn run_hook_cli(args: &[String]) {
     let settings = load_settings();
     if settings.mcp_enabled {
         let port = port_override.unwrap_or(settings.mcp_port);
-        if let Some(ev) = parse_hook_payload(
+        if let Some(mut ev) = parse_hook_payload(
             &raw_payload,
             source_hint.as_deref(),
             event_hint.as_deref(),
             text_hint.as_deref(),
         ) {
+            if ev.pid.is_none() {
+                ev.pid = parent_process_id();
+            }
             if let Ok(val) = serde_json::to_value(&ev) {
                 let _ = post_loopback_json(port, "/agent/event", &val);
             }
@@ -1634,6 +1733,208 @@ fn handle_http_conn(
     );
 }
 
+fn parent_process_id() -> Option<u32> {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::CloseHandle;
+        use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+            CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+            TH32CS_SNAPPROCESS,
+        };
+        use windows_sys::Win32::System::Threading::GetCurrentProcessId;
+        unsafe {
+            let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+            if snap.is_null() || snap == windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE {
+                return None;
+            }
+            let mut entry: PROCESSENTRY32W = std::mem::zeroed();
+            entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+            let self_id = GetCurrentProcessId();
+            let mut parent = None;
+            if Process32FirstW(snap, &mut entry) != 0 {
+                loop {
+                    if entry.th32ProcessID == self_id {
+                        parent = Some(entry.th32ParentProcessID);
+                        break;
+                    }
+                    if Process32NextW(snap, &mut entry) == 0 {
+                        break;
+                    }
+                }
+            }
+            let _ = CloseHandle(snap);
+            parent.filter(|pid| *pid > 0)
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let stat = std::fs::read_to_string("/proc/self/stat").ok()?;
+        let rest = stat.rsplit_once(')')?.1.trim_start();
+        let mut parts = rest.split_whitespace();
+        let _state = parts.next()?;
+        parts.next()?.parse().ok()
+    }
+}
+
+fn safe_thread_token(raw: &str) -> Option<String> {
+    let token = raw.trim();
+    if !(8..=80).contains(&token.len()) {
+        return None;
+    }
+    if token
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        Some(token.to_string())
+    } else {
+        None
+    }
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+fn spawn_quiet(program: &str, args: &[&str]) -> bool {
+    Command::new(program)
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .is_ok()
+}
+
+/// Open the Codex chat that produced a finished task.
+///
+/// On Windows the reliable path is the desktop app's own argv, not the OS
+/// protocol lookup: `Codex.exe codex://threads/<session-id>`. The packaged
+/// `codex://` handler is often missing, so a bare `start codex://...` is only
+/// the second try. After that, the hook's parent window (the CLI terminal or
+/// the app that spawned `KuroCat --hook`) is brought forward. VS Code is last,
+/// and only when the payload has a cwd but no thread id.
+pub fn focus_codex_source(
+    thread_id: Option<String>,
+    cwd: Option<String>,
+    pid: Option<u32>,
+    _source: Option<String>,
+) -> Result<String, String> {
+    let thread = thread_id.as_deref().and_then(safe_thread_token);
+    let url = thread.as_ref().map(|id| format!("codex://threads/{id}"));
+    #[cfg(windows)]
+    {
+        return focus_codex_windows(url.as_deref(), cwd.as_deref(), pid);
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(url) = url.as_deref() {
+            if spawn_quiet("open", &[url]) {
+                return Ok("protocol".to_string());
+            }
+        }
+        let _ = (cwd, pid);
+        return Ok("unavailable".to_string());
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let _ = (url, cwd, pid);
+        Ok("unavailable".to_string())
+    }
+}
+
+#[cfg(windows)]
+fn find_codex_exe() -> Option<std::path::PathBuf> {
+    let mut candidates = Vec::new();
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        let apps = std::path::PathBuf::from(local).join("Microsoft").join("WindowsApps");
+        candidates.push(apps.join("OpenAI.Codex.exe"));
+        candidates.push(apps.join("Codex.exe"));
+    }
+    if let Some(found) = candidates.into_iter().find(|path| path.is_file()) {
+        return Some(found);
+    }
+    let root = std::path::PathBuf::from(r"C:\Program Files\WindowsApps");
+    let mut packaged = std::fs::read_dir(&root)
+        .ok()?
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with("OpenAI.Codex_"))
+        })
+        .collect::<Vec<_>>();
+    packaged.sort();
+    packaged.into_iter().rev().find_map(|dir| {
+        let exe = dir.join("app").join("Codex.exe");
+        exe.is_file().then_some(exe)
+    })
+}
+
+#[cfg(windows)]
+fn focus_pid_window(pid: u32) -> bool {
+    use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GetWindowThreadProcessId, IsIconic, IsWindowVisible, SetForegroundWindow,
+        ShowWindow, SW_RESTORE,
+    };
+    struct Search {
+        pid: u32,
+        hwnd: HWND,
+    }
+    unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        let search = &mut *(lparam as *mut Search);
+        let mut owner = 0u32;
+        GetWindowThreadProcessId(hwnd, &mut owner);
+        if owner == search.pid && IsWindowVisible(hwnd) != 0 {
+            search.hwnd = hwnd;
+            return 0;
+        }
+        1
+    }
+    let mut search = Search {
+        pid,
+        hwnd: std::ptr::null_mut(),
+    };
+    unsafe {
+        EnumWindows(Some(enum_proc), &mut search as *mut Search as LPARAM);
+        if search.hwnd.is_null() {
+            return false;
+        }
+        if IsIconic(search.hwnd) != 0 {
+            ShowWindow(search.hwnd, SW_RESTORE);
+        }
+        SetForegroundWindow(search.hwnd) != 0
+    }
+}
+
+#[cfg(windows)]
+fn focus_codex_windows(url: Option<&str>, cwd: Option<&str>, pid: Option<u32>) -> Result<String, String> {
+    if let Some(url) = url {
+        if let Some(exe) = find_codex_exe() {
+            if spawn_quiet(exe.to_string_lossy().as_ref(), &[url]) {
+                return Ok("desktop-deeplink".to_string());
+            }
+        }
+        let start = format!("start \"\" \"{url}\"");
+        if spawn_quiet("cmd", &["/C", &start]) {
+            return Ok("protocol".to_string());
+        }
+    }
+    if let Some(pid) = pid.filter(|pid| *pid > 0) {
+        if focus_pid_window(pid) {
+            return Ok("pid-window".to_string());
+        }
+    }
+    if url.is_none() {
+        if let Some(cwd) = cwd.filter(|path| !path.is_empty()) {
+            for bin in ["code.cmd", "code"] {
+                if spawn_quiet(bin, &["-r", cwd]) {
+                    return Ok("vscode".to_string());
+                }
+            }
+        }
+    }
+    Err("Codex window was not found".to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1703,6 +2004,64 @@ mod tests {
         assert_eq!(ev2.source.as_deref(), Some("Codex"));
         assert_eq!(ev2.status.as_deref(), Some("done"));
         assert_eq!(ev2.task_id.as_deref(), Some("t1"));
+        assert_eq!(ev2.thread_id.as_deref(), Some("t1"));
+    }
+
+    #[test]
+    fn codex_turn_id_does_not_count_the_whole_thread_as_finished() {
+        let running = parse_hook_payload(
+            &json!({
+                "hook_event_name": "UserPromptSubmit",
+                "session_id": "019d25ff-3701-75d1-b331-160b90f8a456",
+                "turn_id": "turn-running",
+                "cwd": "D:\\work\\app",
+                "transcript_path": "C:\\Users\\a\\.codex\\sessions\\a.jsonl",
+                "prompt": "keep going"
+            }),
+            Some("Codex"),
+            None,
+            None,
+        )
+        .unwrap();
+        let finished = parse_hook_payload(
+            &json!({
+                "hook_event_name": "Stop",
+                "session_id": "019d25ff-3701-75d1-b331-160b90f8a456",
+                "turn_id": "turn-done",
+                "turn-id": "ignored-when-turn_id-exists",
+                "cwd": "D:\\work\\app",
+                "transcript_path": "C:\\Users\\a\\.codex\\sessions\\a.jsonl"
+            }),
+            Some("Codex"),
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(running.status.as_deref(), Some("working"));
+        assert_eq!(running.task_id.as_deref(), Some("turn-running"));
+        assert_eq!(finished.status.as_deref(), Some("done"));
+        assert_eq!(finished.task_id.as_deref(), Some("turn-done"));
+        assert_ne!(running.task_id, finished.task_id);
+        assert_eq!(
+            running.thread_id.as_deref(),
+            Some("019d25ff-3701-75d1-b331-160b90f8a456")
+        );
+        assert_eq!(running.thread_id, finished.thread_id);
+        assert_eq!(finished.cwd.as_deref(), Some("D:\\work\\app"));
+
+        let hyphen = parse_hook_payload(
+            &json!({
+                "type": "agent-turn-complete",
+                "thread-id": "thread-keep",
+                "turn-id": "turn-only"
+            }),
+            Some("Codex"),
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(hyphen.task_id.as_deref(), Some("turn-only"));
+        assert_eq!(hyphen.thread_id.as_deref(), Some("thread-keep"));
     }
 
     #[test]

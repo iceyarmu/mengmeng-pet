@@ -774,6 +774,24 @@ fn get_mcp_config() -> String {
     .unwrap_or_default()
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct FocusCodexArgs {
+    #[serde(default)]
+    thread_id: Option<String>,
+    #[serde(default)]
+    cwd: Option<String>,
+    #[serde(default)]
+    pid: Option<u32>,
+    #[serde(default)]
+    source: Option<String>,
+}
+
+#[tauri::command]
+fn focus_codex(args: FocusCodexArgs) -> Result<String, String> {
+    mcp::focus_codex_source(args.thread_id, args.cwd, args.pid, args.source)
+}
+
 #[tauri::command]
 fn get_agent_hooks_config(state: State<'_, AppState>) -> String {
     let (port, lang) = {
@@ -5965,6 +5983,7 @@ pub fn run() {
             restart_as_admin,
             get_mcp_config,
             get_agent_hooks_config,
+            focus_codex,
             get_obs_url,
             get_app_version,
             update_settings,

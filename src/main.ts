@@ -230,6 +230,17 @@ const agentCompanion = new AgentCompanionController({
   onCollapsedChange: (collapsed) => {
     void applySettingsPatch({ statusBubblesCollapsed: collapsed });
   },
+  onOpenSource: (target) => {
+    console.info('[kurocat] focus Codex', target);
+    void invoke('focus_codex', {
+      threadId: target.threadId,
+      cwd: target.cwd,
+      pid: target.pid,
+      source: target.source,
+    })
+      .then((how) => console.info('[kurocat] focus Codex result', how))
+      .catch((err) => console.warn('[kurocat] focus Codex failed', err));
+  },
   summaryText: (counts, latest) => formatBubbleSummary(t, counts, latest),
 });
 
