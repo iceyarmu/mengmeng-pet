@@ -184,6 +184,7 @@ pub fn capability() -> MusicSwayState {
     #[cfg(target_os = "macos")]
     {
         let supported = mac::tap_supported();
+        mac::log_gate_once(supported);
         MusicSwayState {
             supported,
             running: mac::is_running(),
@@ -249,6 +250,7 @@ mod mac {
         fn music_tap_read(out: *mut MusicTapMeters);
         fn music_tap_last_status() -> i32;
         fn music_tap_copy_detail(buf: *mut u8, cap: i32);
+        fn music_tap_copy_os(buf: *mut u8, cap: i32);
         fn music_tap_callbacks() -> u32;
         fn music_tap_device_running() -> i32;
         fn music_tap_rate() -> f32;
@@ -330,6 +332,21 @@ mod mac {
         unsafe { music_tap_available() == 1 }
     }
 
+    pub fn log_gate_once(supported: bool) {
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| {
+            let mut buf = [0u8; 64];
+            unsafe { music_tap_copy_os(buf.as_mut_ptr(), buf.len() as i32) };
+            let len = buf.iter().position(|b| *b == 0).unwrap_or(buf.len());
+            let os = String::from_utf8_lossy(&buf[..len]);
+            log_line(&format!(
+                "music-sway availability os={os} supported={} (numeric >= 14.2 only) log={}",
+                u8::from(supported),
+                log_path().display()
+            ));
+        });
+    }
+
     pub fn is_running() -> bool {
         session()
             .lock()
@@ -385,12 +402,14 @@ mod mac {
             let status = unsafe { music_tap_last_status() };
             log_line(&format!("music-sway start failed code={code} osstatus={status}"));
             unsafe { music_tap_stop() };
+            // Stay enabled. The 14.2 hint is only for an older OS, and the
+            // reason for this failure is in the log, not a greyed toggle.
             emit_state(
                 &app,
                 &MusicSwayState {
                     supported: true,
                     running: false,
-                    hint: format!("permission:{status}"),
+                    hint: String::new(),
                 },
             );
             return;

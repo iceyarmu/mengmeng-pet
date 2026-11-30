@@ -37,8 +37,9 @@ fn main() {
         cc::Build::new()
             .file("native/music_tap.m")
             .flag("-fobjc-arc")
-            // The 14.2 tap is reached through dlsym / NSClassFromString, not
-            // @available. Don't let clang insert a compiler-rt version check.
+            // Deployment target stays 10.15 so 14.2 symbols are weak-imported.
+            // @available is not used: it emits ___isPlatformVersionAtLeast.
+            .flag("-mmacosx-version-min=10.15")
             .flag("-Wno-unguarded-availability")
             .flag("-Wno-unguarded-availability-new")
             .compile("kurocat_music_tap");

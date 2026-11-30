@@ -105,27 +105,85 @@ static void note_status(const char *label, OSStatus st) {
 }
 
 static BOOL macos_14_2_or_newer(void) {
-  NSOperatingSystemVersion need = {14, 2, 0};
-  return [[NSProcessInfo processInfo] isOperatingSystemAtLeastVersion:need];
+  // Numeric comparison. macOS 15, 26, and 27 are all newer than 14.2.
+  NSOperatingSystemVersion v = [[NSProcessInfo processInfo] operatingSystemVersion];
+  if (v.majorVersion > 14) return YES;
+  if (v.majorVersion < 14) return NO;
+  if (v.minorVersion > 2) return YES;
+  if (v.minorVersion < 2) return NO;
+  return YES;
+}
+
+static void *g_coreaudio = NULL;
+static void *g_audiotoolbox = NULL;
+
+static void ensure_frameworks(void) {
+  static int done = 0;
+  if (done) return;
+  done = 1;
+  dlerror();
+  g_coreaudio = dlopen("/System/Library/Frameworks/CoreAudio.framework/CoreAudio", RTLD_LAZY | RTLD_GLOBAL);
+  if (!g_coreaudio) {
+    const char *err = dlerror();
+    note("dlopen CoreAudio: %s", err ? err : "failed");
+  }
+  dlerror();
+  g_audiotoolbox = dlopen("/System/Library/Frameworks/AudioToolbox.framework/AudioToolbox", RTLD_LAZY | RTLD_GLOBAL);
+  if (!g_audiotoolbox) {
+    const char *err = dlerror();
+    note("dlopen AudioToolbox: %s", err ? err : "failed");
+  }
+}
+
+static void *find_symbol(const char *name) {
+  ensure_frameworks();
+  dlerror();
+  void *sym = dlsym(RTLD_DEFAULT, name);
+  if (!sym && g_coreaudio) {
+    dlerror();
+    sym = dlsym(g_coreaudio, name);
+  }
+  if (!sym && g_audiotoolbox) {
+    dlerror();
+    sym = dlsym(g_audiotoolbox, name);
+  }
+  if (sym) return sym;
+  const char *err = dlerror();
+  note("dlsym %s failed: %s", name, err ? err : "not found");
+  return NULL;
 }
 
 static Class tap_description_class(void) {
-  return NSClassFromString(@"CATapDescription");
+  ensure_frameworks();
+  Class cls = NSClassFromString(@"CATapDescription");
+  if (!cls) note("NSClassFromString CATapDescription = nil");
+  return cls;
 }
 
 static BOOL load_tap_syms(void) {
   if (g_create_tap && g_destroy_tap) return YES;
-  // dlsym, not a direct call. A direct reference to these 14.2 functions
-  // would be a hard link, and an availability guard would call compiler-rt.
-  g_create_tap = (CreateTapFn)dlsym(RTLD_DEFAULT, "AudioHardwareCreateProcessTap");
-  g_destroy_tap = (DestroyTapFn)dlsym(RTLD_DEFAULT, "AudioHardwareDestroyProcessTap");
+  void *create = find_symbol("AudioHardwareCreateProcessTap");
+  void *destroy = find_symbol("AudioHardwareDestroyProcessTap");
+  // Dyld binds these weakly because the deployment target is 10.15. A NULL
+  // function pointer is the runtime check; this is not @available.
+  if (!create && AudioHardwareCreateProcessTap != NULL) {
+    note("AudioHardwareCreateProcessTap via weak link");
+    create = (void *)AudioHardwareCreateProcessTap;
+  }
+  if (!destroy && AudioHardwareDestroyProcessTap != NULL) {
+    note("AudioHardwareDestroyProcessTap via weak link");
+    destroy = (void *)AudioHardwareDestroyProcessTap;
+  }
+  g_create_tap = (CreateTapFn)create;
+  g_destroy_tap = (DestroyTapFn)destroy;
   return g_create_tap != NULL && g_destroy_tap != NULL;
 }
 
-static NSString *cf_key(const char *symbol, int *ok) {
-  CFStringRef *slot = (CFStringRef *)dlsym(RTLD_DEFAULT, symbol);
-  if (slot && *slot) return (__bridge NSString *)(*slot);
-  note("missing symbol %s", symbol);
+static NSString *resolve_key(const char *name, CFStringRef linked, int *ok) {
+  if (linked) return (__bridge NSString *)linked;
+  void *sym = find_symbol(name);
+  if (sym && *(CFStringRef *)sym) return (__bridge NSString *)(*(CFStringRef *)sym);
+  note("missing key %s", name);
   if (ok) *ok = 0;
   return nil;
 }
@@ -387,14 +445,15 @@ static AudioObjectID process_object_for_pid(pid_t pid, OSStatus *status) {
 }
 
 int music_tap_available(void) {
-  if (!macos_14_2_or_newer()) return 0;
-  Class cls = tap_description_class();
-  if (!cls) return 0;
-  if (![cls instancesRespondToSelector:sel_registerName("initStereoGlobalTapButExcludeProcesses:")]) return 0;
-  if (!load_tap_syms()) return 0;
-  CFStringRef *tap_list = (CFStringRef *)dlsym(RTLD_DEFAULT, "kAudioAggregateDeviceTapListKey");
-  CFStringRef *sub_tap = (CFStringRef *)dlsym(RTLD_DEFAULT, "kAudioSubTapUIDKey");
-  return tap_list && *tap_list && sub_tap && *sub_tap ? 1 : 0;
+  // The toggle is enabled on every macOS >= 14.2. Symbol lookup happens in
+  // music_tap_start and is logged; a missing symbol must not grey the control.
+  return macos_14_2_or_newer() ? 1 : 0;
+}
+
+void music_tap_copy_os(char *buf, int cap) {
+  if (!buf || cap <= 0) return;
+  NSOperatingSystemVersion v = [[NSProcessInfo processInfo] operatingSystemVersion];
+  snprintf(buf, (size_t)cap, "%ld.%ld.%ld", (long)v.majorVersion, (long)v.minorVersion, (long)v.patchVersion);
 }
 
 int music_tap_last_status(void) { return (int)g_last_status; }
@@ -452,9 +511,21 @@ int music_tap_start(void) {
   g_detail[0] = '\0';
   g_last_status = 0;
   destroy_graph();
-  note("os14_2=%d", macos_14_2_or_newer() ? 1 : 0);
-  if (!music_tap_available()) {
-    note("unavailable createTap=%d class=%d", g_create_tap != NULL, tap_description_class() != Nil);
+  NSOperatingSystemVersion osv = [[NSProcessInfo processInfo] operatingSystemVersion];
+  note("os=%ld.%ld.%ld gate=%d", (long)osv.majorVersion, (long)osv.minorVersion, (long)osv.patchVersion,
+       macos_14_2_or_newer() ? 1 : 0);
+  if (!macos_14_2_or_newer()) {
+    note("refusing start; os is below 14.2");
+    return -1;
+  }
+  if (!load_tap_syms()) {
+    note("tap functions missing");
+    return -1;
+  }
+  Class early_cls = tap_description_class();
+  if (!early_cls ||
+      ![early_cls instancesRespondToSelector:sel_registerName("initStereoGlobalTapButExcludeProcesses:")]) {
+    note("CATapDescription or initStereoGlobalTapButExcludeProcesses: missing");
     return -1;
   }
 
@@ -520,18 +591,18 @@ int music_tap_start(void) {
     if (output_uid.length == 0) return -9;
 
     int keys_ok = 1;
-    NSString *name_key = cf_key("kAudioAggregateDeviceNameKey", &keys_ok);
-    NSString *uid_key = cf_key("kAudioAggregateDeviceUIDKey", &keys_ok);
-    NSString *main_key = cf_key("kAudioAggregateDeviceMainSubDeviceKey", &keys_ok);
-    NSString *private_key = cf_key("kAudioAggregateDeviceIsPrivateKey", &keys_ok);
-    NSString *stacked_key = cf_key("kAudioAggregateDeviceIsStackedKey", &keys_ok);
-    NSString *auto_key = cf_key("kAudioAggregateDeviceTapAutoStartKey", &keys_ok);
-    NSString *tap_list_key = cf_key("kAudioAggregateDeviceTapListKey", &keys_ok);
-    NSString *sub_list_key = cf_key("kAudioAggregateDeviceSubDeviceListKey", &keys_ok);
-    NSString *clock_key = cf_key("kAudioAggregateDeviceClockDeviceKey", NULL);
-    NSString *sub_tap_uid = cf_key("kAudioSubTapUIDKey", &keys_ok);
-    NSString *sub_drift = cf_key("kAudioSubTapDriftCompensationKey", &keys_ok);
-    NSString *sub_dev_uid = cf_key("kAudioSubDeviceUIDKey", &keys_ok);
+    NSString *name_key = resolve_key("kAudioAggregateDeviceNameKey", kAudioAggregateDeviceNameKey, &keys_ok);
+    NSString *uid_key = resolve_key("kAudioAggregateDeviceUIDKey", kAudioAggregateDeviceUIDKey, &keys_ok);
+    NSString *main_key = resolve_key("kAudioAggregateDeviceMainSubDeviceKey", kAudioAggregateDeviceMainSubDeviceKey, &keys_ok);
+    NSString *private_key = resolve_key("kAudioAggregateDeviceIsPrivateKey", kAudioAggregateDeviceIsPrivateKey, &keys_ok);
+    NSString *stacked_key = resolve_key("kAudioAggregateDeviceIsStackedKey", kAudioAggregateDeviceIsStackedKey, &keys_ok);
+    NSString *auto_key = resolve_key("kAudioAggregateDeviceTapAutoStartKey", kAudioAggregateDeviceTapAutoStartKey, &keys_ok);
+    NSString *tap_list_key = resolve_key("kAudioAggregateDeviceTapListKey", kAudioAggregateDeviceTapListKey, &keys_ok);
+    NSString *sub_list_key = resolve_key("kAudioAggregateDeviceSubDeviceListKey", kAudioAggregateDeviceSubDeviceListKey, &keys_ok);
+    NSString *clock_key = resolve_key("kAudioAggregateDeviceClockDeviceKey", kAudioAggregateDeviceClockDeviceKey, NULL);
+    NSString *sub_tap_uid = resolve_key("kAudioSubTapUIDKey", kAudioSubTapUIDKey, &keys_ok);
+    NSString *sub_drift = resolve_key("kAudioSubTapDriftCompensationKey", kAudioSubTapDriftCompensationKey, &keys_ok);
+    NSString *sub_dev_uid = resolve_key("kAudioSubDeviceUIDKey", kAudioSubDeviceUIDKey, &keys_ok);
     if (!keys_ok || !name_key || !uid_key || !main_key || !private_key || !stacked_key || !auto_key ||
         !tap_list_key || !sub_list_key || !sub_tap_uid || !sub_drift || !sub_dev_uid) {
       g_last_status = -9;
