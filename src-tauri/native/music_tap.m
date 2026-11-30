@@ -1,8 +1,11 @@
 // System-output tap for macOS 14.2+.
 // The process tap and aggregate device are created only while the toggle is on.
 // The IO callback publishes RMS, low-frequency energy, and a peak. It never
-// writes samples anywhere. Below 14.2 the symbols are resolved with dlsym and
-// this file stays inert so the app still launches on older macOS.
+// writes samples anywhere. The version gate is NSProcessInfo, not @available:
+// @available emits ___isPlatformVersionAtLeast, which rustc does not link from
+// compiler-rt. New symbols are looked up at runtime (dlsym / NSClassFromString)
+// so this file also does not hard-link AudioHardwareCreateProcessTap. Below
+// 14.2 the file stays inert and the app still launches.
 
 #import <AudioToolbox/AudioToolbox.h>
 #import <CoreAudio/CoreAudio.h>
@@ -53,8 +56,19 @@ static int g_bytes_per_sample = 4;
 static int g_channels = 2;
 static int g_non_interleaved = 0;
 
+static BOOL macos_14_2_or_newer(void) {
+  NSOperatingSystemVersion need = {14, 2, 0};
+  return [[NSProcessInfo processInfo] isOperatingSystemAtLeastVersion:need];
+}
+
+static Class tap_description_class(void) {
+  return NSClassFromString(@"CATapDescription");
+}
+
 static BOOL load_tap_syms(void) {
   if (g_create_tap && g_destroy_tap) return YES;
+  // dlsym, not a direct call: a direct reference would require the 14.2
+  // symbol at link time and can pull __isPlatformVersionAtLeast back in.
   g_create_tap = (CreateTapFn)dlsym(RTLD_DEFAULT, "AudioHardwareCreateProcessTap");
   g_destroy_tap = (DestroyTapFn)dlsym(RTLD_DEFAULT, "AudioHardwareDestroyProcessTap");
   return g_create_tap != NULL && g_destroy_tap != NULL;
@@ -211,15 +225,13 @@ static void destroy_graph(void) {
 }
 
 int music_tap_available(void) {
-  if (@available(macOS 14.2, *)) {
-    Class cls = objc_getClass("CATapDescription");
-    if (!cls) return 0;
-    if (![cls instancesRespondToSelector:sel_registerName("initStereoGlobalTapButExcludeProcesses:")]) {
-      return 0;
-    }
-    return load_tap_syms() ? 1 : 0;
+  if (!macos_14_2_or_newer()) return 0;
+  Class cls = tap_description_class();
+  if (!cls) return 0;
+  if (![cls instancesRespondToSelector:sel_registerName("initStereoGlobalTapButExcludeProcesses:")]) {
+    return 0;
   }
-  return 0;
+  return load_tap_syms() ? 1 : 0;
 }
 
 int music_tap_last_status(void) { return (int)g_last_status; }
@@ -257,7 +269,7 @@ int music_tap_start(void) {
   if (!music_tap_available()) return -1;
 
   @autoreleasepool {
-    Class cls = objc_getClass("CATapDescription");
+    Class cls = tap_description_class();
     SEL init_sel = sel_registerName("initStereoGlobalTapButExcludeProcesses:");
     id allocated = ((id(*)(id, SEL))objc_msgSend)((id)cls, sel_registerName("alloc"));
     NSArray *exclude = @[ @(getpid()) ];
