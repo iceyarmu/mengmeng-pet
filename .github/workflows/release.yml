@@ -2,6 +2,7 @@ name: Build Cross-Platform Release
 
 on:
   push:
+    branches: [main]
     tags:
       - 'v*'
   workflow_dispatch:
@@ -21,6 +22,9 @@ on:
 
 permissions:
   contents: write
+
+env:
+  MAIN_BUILD_TAG: main-${{ github.run_number }}
 
 jobs:
   build-windows:
@@ -53,17 +57,18 @@ jobs:
       - name: Rename Windows installer asset
         shell: pwsh
         run: |
-          $tag = if ($env:GITHUB_REF_NAME -match '^v') { $env:GITHUB_REF_NAME } else { 'latest' }
+          $tag = if ($env:GITHUB_EVENT_NAME -eq 'push' -and $env:GITHUB_REF -eq 'refs/heads/main') { $env:MAIN_BUILD_TAG }
+                 elseif ($env:GITHUB_REF_NAME -match '^v') { $env:GITHUB_REF_NAME } else { 'latest' }
           $ver = $tag.TrimStart('v')
           $nsis = Get-ChildItem "src-tauri/target/release/bundle/nsis/*-setup.exe" | Select-Object -First 1
-          if ($nsis) {
-            Copy-Item $nsis.FullName "KuroCat-$ver-x64-setup.exe"
-          }
+          if (!$nsis) { throw 'Windows NSIS installer missing' }
+          Copy-Item $nsis.FullName "KuroCat-$ver-x64-setup.exe"
 
       - name: Upload Windows artifacts
         uses: actions/upload-artifact@v4
         with:
           name: kurocat-windows-x64
+          if-no-files-found: error
           path: |
             KuroCat-*-x64-setup.exe
 
@@ -106,14 +111,17 @@ jobs:
 
       - name: Sign, package and verify Universal macOS .dmg and .app.tar.gz
         env:
+          REQUESTED_TAG: ${{ inputs.release_tag }}
           # Optional. Without these secrets the app is signed ad hoc and the release still succeeds,
           # but users have to grant Accessibility / Input Monitoring again after every update.
           # Create the certificate once with: scripts/macos-codesign.sh create-cert <dir outside the repo>
           MACOS_SIGNING_CERT_P12_BASE64: ${{ secrets.MACOS_SIGNING_CERT_P12_BASE64 }}
           MACOS_SIGNING_CERT_PASSWORD: ${{ secrets.MACOS_SIGNING_CERT_PASSWORD }}
         run: |
-          TAG="${{ inputs.release_tag }}"
-          if [[ -z "$TAG" ]]; then
+          TAG="$REQUESTED_TAG"
+          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/heads/main ]]; then
+            TAG="$MAIN_BUILD_TAG"
+          elif [[ -z "$TAG" ]]; then
             if [[ "${GITHUB_REF_NAME}" =~ ^v ]]; then
               TAG="${GITHUB_REF_NAME}"
             else
@@ -144,6 +152,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: kurocat-macos-universal
+          if-no-files-found: error
           path: |
             KuroCat-*-macos-universal.dmg
             KuroCat-*-macos-universal.app.tar.gz
@@ -157,8 +166,50 @@ jobs:
             KuroCat-*-macos-universal.dmg
             KuroCat-*-macos-universal.app.tar.gz
 
+  publish-main:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [build-windows, build-macos]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download desktop installers
+        uses: actions/download-artifact@v4
+        with:
+          pattern: kurocat-*
+          path: packages
+          merge-multiple: true
+
+      - name: Publish installers for this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          tag="$MAIN_BUILD_TAG"
+          assets=(
+            "packages/KuroCat-${tag}-x64-setup.exe"
+            "packages/KuroCat-${tag}-macos-universal.dmg"
+            "packages/KuroCat-${tag}-macos-universal.app.tar.gz"
+          )
+          for file in "${assets[@]}"; do
+            test -s "$file" || { echo "::error::Missing release asset $file"; exit 1; }
+          done
+
+          if draft=$(gh release view "$tag" --json isDraft --jq .isDraft); then
+            if [[ "$draft" == false ]]; then
+              echo "Release $tag is already published."
+              exit 0
+            fi
+          else
+            gh release create "$tag" --draft --target "$GITHUB_SHA" \
+              --title "KuroCat $tag" --generate-notes
+          fi
+          gh release upload "$tag" "${assets[@]}" --clobber
+          gh release edit "$tag" --draft=false
+
   build-linux:
-    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.macos_only) }}
+    if: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main') && !(github.event_name == 'workflow_dispatch' && inputs.macos_only) }}
     strategy:
       fail-fast: false
       matrix:
@@ -272,7 +323,7 @@ jobs:
             KuroCat-*-linux-${{ matrix.arch }}.AppImage
 
   build-linux-kylin-v10:
-    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.macos_only) }}
+    if: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main') && !(github.event_name == 'workflow_dispatch' && inputs.macos_only) }}
     strategy:
       fail-fast: false
       matrix:
