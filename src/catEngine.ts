@@ -1757,6 +1757,11 @@ export class KuroCatEngine {
     this.music.setStill(pose);
   }
 
+  /** Dev preview: pin the pendulum to a time in seconds. */
+  public setMusicSwayPreviewTime(seconds: number | null): void {
+    this.music.setPreviewTime(seconds);
+  }
+
   public setHeadphones(active: boolean): void {
     const next = Boolean(active);
     if (next !== this.headphonesOn) {

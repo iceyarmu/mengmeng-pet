@@ -28,6 +28,15 @@ export interface MusicActLevels {
 
 const ZERO: MusicSwayPose = { roll: 0, nod: 0, bob: 0 };
 
+/**
+ * One full left-right-left cycle. At 120 BPM the head takes about two beats
+ * to drift from one side to the other, then two beats to come back.
+ */
+const SWAY_PERIOD_S = 2.1;
+const SWAY_OMEGA = (Math.PI * 2) / SWAY_PERIOD_S;
+/** Critically damped follow. Slow enough to pass the pendulum, fast enough to kill jitter. */
+const GLIDE_OMEGA = 4.2;
+
 function clamp01(v: number): number {
   if (!Number.isFinite(v)) return 0;
   if (v < 0) return 0;
@@ -44,32 +53,70 @@ export function musicActGain(parts: MusicActLevels): number {
 }
 
 /**
- * Loudness sets sway size. A beat kicks a nod that eases out.
- * `setDemo` synthesizes a 120 BPM pulse for previews. `setStill` freezes a pose.
+ * Moderate arc. Loudness only nudges the size: a quiet song and a loud one
+ * stay in a narrow band instead of snapping from a whisper to a big tilt.
+ */
+function swayAmplitude(loud: number): number {
+  const x = clamp01(loud);
+  const presence = 1 - Math.exp(-x * 4.5);
+  return (0.18 + 0.04 * x) * presence;
+}
+
+/** Sine pendulum. The nod is the same swing, softened, not a beat kick. */
+function pendulum(phase: number, loud: number, gain: number): MusicSwayPose {
+  const g = gain <= 0 ? 0 : gain;
+  const amp = swayAmplitude(loud) * g;
+  if (amp < 1e-4) return ZERO;
+  const s = Math.sin(phase);
+  const easedSide = s * s;
+  return {
+    roll: -s * amp,
+    nod: easedSide * 0.042 * g,
+    bob: easedSide * 0.016 * g,
+  };
+}
+
+function glide(pos: number, vel: number, target: number, dt: number): [number, number] {
+  const w = GLIDE_OMEGA;
+  const acc = w * w * (target - pos) - 2 * w * vel;
+  const nextVel = vel + acc * dt;
+  const nextPos = pos + nextVel * dt;
+  return [nextPos, nextVel];
+}
+
+/**
+ * Loudness gently scales a slow pendulum. Beats do not kick the head.
+ * `setDemo` holds a steady 120 BPM-era level for previews. `setPreviewTime`
+ * pins the pendulum so a capture can show exact phases.
  */
 export class MusicSwayDriver {
   private loud = 0;
   private targetLoud = 0;
-  private beatEnv = 0;
   private phase = 0;
   private demo = false;
-  private demoStart = -1;
-  private demoBeat = -1;
   private still: MusicSwayPose | null = null;
+  private previewSeconds: number | null = null;
+  private roll = 0;
+  private rollV = 0;
+  private nod = 0;
+  private nodV = 0;
+  private bob = 0;
+  private bobV = 0;
 
   setSample(sample: MusicSwaySample): void {
     this.targetLoud = clamp01(sample.loudness);
-    if (sample.beat) this.beatEnv = 1;
   }
 
   setDemo(on: boolean): void {
     this.demo = on;
-    this.demoStart = -1;
-    this.demoBeat = -1;
+    this.phase = 0;
+    this.resetGlide();
     if (!on) {
       this.targetLoud = 0;
-      this.beatEnv = 0;
       this.loud = 0;
+    } else {
+      this.targetLoud = 0.62;
+      this.loud = 0.62;
     }
   }
 
@@ -77,7 +124,12 @@ export class MusicSwayDriver {
     this.still = pose;
   }
 
-  step(dt: number, nowMs: number, gain: number): MusicSwayPose {
+  /** Dev preview clock, in seconds. Null returns to the live pendulum. */
+  setPreviewTime(seconds: number | null): void {
+    this.previewSeconds = seconds == null || !Number.isFinite(seconds) ? null : Math.max(0, seconds);
+  }
+
+  step(dt: number, _nowMs: number, gain: number): MusicSwayPose {
     const g = gain <= 0 ? 0 : gain;
     if (this.still) {
       return {
@@ -86,34 +138,31 @@ export class MusicSwayDriver {
         bob: this.still.bob * g,
       };
     }
-    if (this.demo) this.synth(nowMs);
-    const step = Math.min(0.05, Math.max(0, dt));
-    const follow = 1 - Math.exp(-step * 8);
+    if (this.previewSeconds != null) {
+      return pendulum(this.previewSeconds * SWAY_OMEGA, this.demo ? 0.62 : Math.max(this.loud, this.targetLoud), g);
+    }
+    if (this.demo) this.targetLoud = 0.62;
+    const stepDt = Math.min(0.05, Math.max(0, dt));
+    const follow = 1 - Math.exp(-stepDt * 1.25);
     this.loud += (this.targetLoud - this.loud) * follow;
     if (this.loud < 0.0008) this.loud = 0;
-    this.beatEnv *= Math.exp(-step * 7.2);
-    if (this.beatEnv < 0.004) this.beatEnv = 0;
-    const hz = 0.9 + this.loud * 0.25;
-    this.phase += step * hz * Math.PI * 2;
-    if (g === 0 || (this.loud === 0 && this.beatEnv === 0)) return ZERO;
-    return {
-      roll: Math.sin(this.phase) * this.loud * 0.38 * g,
-      nod: this.beatEnv * 0.24 * g,
-      bob: Math.sin(this.phase * 2) * this.loud * 0.05 * g,
-    };
+    this.phase += stepDt * SWAY_OMEGA;
+    const target = pendulum(this.phase, this.loud, g);
+    [this.roll, this.rollV] = glide(this.roll, this.rollV, target.roll, stepDt);
+    [this.nod, this.nodV] = glide(this.nod, this.nodV, target.nod, stepDt);
+    [this.bob, this.bobV] = glide(this.bob, this.bobV, target.bob, stepDt);
+    if (Math.abs(this.roll) < 1e-4 && Math.abs(this.nod) < 1e-4 && Math.abs(this.bob) < 1e-4 && this.loud === 0) {
+      return ZERO;
+    }
+    return { roll: this.roll, nod: this.nod, bob: this.bob };
   }
 
-  /** 120 BPM: a loudness bump and a nod on every beat, sway running underneath. */
-  private synth(nowMs: number): void {
-    if (this.demoStart < 0) this.demoStart = nowMs;
-    const t = (nowMs - this.demoStart) / 1000;
-    const period = 0.5;
-    const phase = t % period;
-    this.targetLoud = 0.4 + 0.5 * Math.exp(-phase * 6);
-    const beatIndex = Math.floor(t / period + 1e-4);
-    if (beatIndex !== this.demoBeat) {
-      this.demoBeat = beatIndex;
-      this.beatEnv = 1;
-    }
+  private resetGlide(): void {
+    this.roll = 0;
+    this.rollV = 0;
+    this.nod = 0;
+    this.nodV = 0;
+    this.bob = 0;
+    this.bobV = 0;
   }
 }
