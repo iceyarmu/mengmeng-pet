@@ -6282,7 +6282,7 @@ export class KuroCatEngine3D {
       performance.now(),
       this.bearActive
         ? musicActGain({
-            typing: t - this.lastKey < 0.4 ? 1 : 0,
+            typing: typingActive ? 1 : 0,
             dizzy: this.dizzyAmt,
             treat: this.treatActive ? 1 : 0,
             boop: this.boopAmt,

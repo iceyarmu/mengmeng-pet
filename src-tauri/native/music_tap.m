@@ -1,6 +1,6 @@
 // System-output tap for macOS 14.2+.
 // The process tap and aggregate device are created only while the toggle is on.
-// The IO callback publishes RMS, low-frequency energy, and a peak. It never
+// The IO callback publishes RMS and low-frequency energy. It never
 // writes samples anywhere, and it never logs: the realtime thread only touches
 // atomics. The version gate is NSProcessInfo, not @available, and every 14.2
 // symbol is resolved with dlsym / NSClassFromString so this file does not pull
@@ -27,7 +27,6 @@
 typedef struct {
   float rms;
   float bass;
-  float peak;
   uint32_t seq;
 } MusicTapMeters;
 
@@ -45,7 +44,6 @@ static void *g_tap_obj = NULL;
 
 static _Atomic float g_rms = 0;
 static _Atomic float g_bass = 0;
-static _Atomic float g_peak = 0;
 static _Atomic uint32_t g_seq = 0;
 static _Atomic int g_sound = 0;
 static _Atomic int g_cheap = 0;
@@ -56,7 +54,6 @@ static float g_lp_alpha = 0.02f;
 static int g_window = 960;
 static float g_acc_sq = 0;
 static float g_acc_bass_sq = 0;
-static float g_acc_peak = 0;
 static int g_acc_n = 0;
 static int g_is_float = 1;
 static int g_bytes_per_sample = 4;
@@ -127,11 +124,9 @@ static void publish_window(void) {
   float bass = sqrtf(g_acc_bass_sq / (float)g_acc_n);
   atomic_store_explicit(&g_rms, rms, memory_order_relaxed);
   atomic_store_explicit(&g_bass, bass, memory_order_relaxed);
-  atomic_store_explicit(&g_peak, g_acc_peak, memory_order_relaxed);
   atomic_fetch_add_explicit(&g_seq, 1, memory_order_release);
   g_acc_sq = 0;
   g_acc_bass_sq = 0;
-  g_acc_peak = 0;
   g_acc_n = 0;
 }
 
@@ -149,21 +144,17 @@ static float sample_as_float(const void *base, int index) {
   return 0;
 }
 
-static int accumulate(float mono) {
+static int accumulate(float mono, int cheap) {
   if (!isfinite(mono)) return 0;
   if (mono > 1.0f) mono = 1.0f;
   if (mono < -1.0f) mono = -1.0f;
-  float abs_s = fabsf(mono);
-  const int cheap = atomic_load_explicit(&g_cheap, memory_order_relaxed);
   if (cheap) {
-    if (abs_s > kWakePeak) {
+    if (fabsf(mono) > kWakePeak) {
       atomic_store_explicit(&g_sound, 1, memory_order_relaxed);
-      atomic_store_explicit(&g_peak, abs_s, memory_order_relaxed);
       return 1;
     }
     return 0;
   }
-  if (abs_s > g_acc_peak) g_acc_peak = abs_s;
   g_lp += g_lp_alpha * (mono - g_lp);
   g_acc_sq += mono * mono;
   g_acc_bass_sq += g_lp * g_lp;
@@ -191,11 +182,12 @@ static void consume_interleaved(const AudioBuffer *buffer) {
   int chs = buffer->mNumberChannels > 0 ? (int)buffer->mNumberChannels : g_channels;
   if (chs < 1) chs = 1;
   int frames = (int)(buffer->mDataByteSize / (UInt32)(g_bytes_per_sample * chs));
+  const int cheap = atomic_load_explicit(&g_cheap, memory_order_relaxed);
   for (int i = 0; i < frames; i++) {
     float mono = 0;
     for (int c = 0; c < chs; c++) mono += sample_as_float(buffer->mData, i * chs + c);
     mono /= (float)chs;
-    if (accumulate(mono)) return;
+    if (accumulate(mono, cheap)) return;
   }
 }
 
@@ -213,11 +205,12 @@ static void consume_planar(const AudioBufferList *input, UInt32 start) {
     if (f < frames) frames = f;
   }
   if (used == 0 || frames == 0x7fffffff || frames <= 0) return;
+  const int cheap = atomic_load_explicit(&g_cheap, memory_order_relaxed);
   for (int i = 0; i < frames; i++) {
     float mono = 0;
     for (UInt32 c = 0; c < used; c++) mono += sample_as_float(bufs[c]->mData, i);
     mono /= (float)used;
-    if (accumulate(mono)) return;
+    if (accumulate(mono, cheap)) return;
   }
 }
 
@@ -264,12 +257,10 @@ static void reset_meters(void) {
   g_lp = 0;
   g_acc_sq = 0;
   g_acc_bass_sq = 0;
-  g_acc_peak = 0;
   g_acc_n = 0;
   g_layout_seen = 0;
   atomic_store_explicit(&g_rms, 0, memory_order_relaxed);
   atomic_store_explicit(&g_bass, 0, memory_order_relaxed);
-  atomic_store_explicit(&g_peak, 0, memory_order_relaxed);
   atomic_store_explicit(&g_sound, 0, memory_order_relaxed);
   atomic_store_explicit(&g_cheap, 0, memory_order_relaxed);
   atomic_store_explicit(&g_callbacks, 0, memory_order_relaxed);
@@ -368,13 +359,11 @@ void music_tap_read(MusicTapMeters *out) {
   uint32_t a = atomic_load_explicit(&g_seq, memory_order_acquire);
   out->rms = atomic_load_explicit(&g_rms, memory_order_relaxed);
   out->bass = atomic_load_explicit(&g_bass, memory_order_relaxed);
-  out->peak = atomic_load_explicit(&g_peak, memory_order_relaxed);
   uint32_t b = atomic_load_explicit(&g_seq, memory_order_acquire);
   out->seq = b;
   if (a != b) {
     out->rms = atomic_load_explicit(&g_rms, memory_order_relaxed);
     out->bass = atomic_load_explicit(&g_bass, memory_order_relaxed);
-    out->peak = atomic_load_explicit(&g_peak, memory_order_relaxed);
     out->seq = atomic_load_explicit(&g_seq, memory_order_acquire);
   }
 }

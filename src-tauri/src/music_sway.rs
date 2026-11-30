@@ -1,5 +1,5 @@
 //! Bear music sway. macOS 14.2+ listens to system output through a process tap
-//! and emits a few levels. Other platforms report the feature as unavailable.
+//! and Windows listens to the default playback endpoint through WASAPI loopback.
 //! No waveform is stored.
 
 use serde::Serialize;
@@ -230,9 +230,48 @@ fn emit_state(app: &AppHandle, state: &MusicSwayState) {
     let _ = app.emit("music-sway-state", state);
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(windows, target_os = "macos"))]
 fn emit_frame(app: &AppHandle, frame: MusicFrame) {
     let _ = app.emit("music-sway", frame);
+}
+
+#[cfg(windows)]
+mod windows_capture;
+
+#[cfg(any(windows, target_os = "macos"))]
+struct FramePublisher {
+    previous: MusicFrame,
+    sent: Option<std::time::Instant>,
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+impl FramePublisher {
+    fn new() -> Self {
+        Self {
+            previous: MusicFrame::default(),
+            sent: None,
+        }
+    }
+
+    fn publish(&mut self, app: &AppHandle, frame: MusicFrame) {
+        let elapsed = self
+            .sent
+            .map_or(std::time::Duration::MAX, |sent| sent.elapsed())
+            .as_millis();
+        // Between beats the renderer only needs a level heartbeat and immediate
+        // transitions into or out of audible sound (including sustained notes).
+        let audible = |f: &MusicFrame| f.loudness > 0.06 || f.bass > 0.06;
+        let level_changed = audible(&frame) != audible(&self.previous);
+        if frame.beat
+            || frame.active != self.previous.active
+            || elapsed >= 500
+            || (level_changed && elapsed >= 100)
+        {
+            emit_frame(app, frame);
+            self.previous = frame;
+            self.sent = Some(std::time::Instant::now());
+        }
+    }
 }
 
 pub fn capability() -> MusicSwayState {
@@ -249,7 +288,11 @@ pub fn capability() -> MusicSwayState {
             },
         }
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    {
+        windows_capture::state()
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         MusicSwayState {
             supported: false,
@@ -262,7 +305,9 @@ pub fn capability() -> MusicSwayState {
 pub fn set_enabled(app: &AppHandle, enabled: bool) {
     #[cfg(target_os = "macos")]
     mac::set_enabled(app.clone(), enabled);
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    windows_capture::set_enabled(app, enabled);
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = enabled;
         emit_state(
@@ -291,7 +336,6 @@ mod mac {
     struct MusicTapMeters {
         rms: f32,
         bass: f32,
-        peak: f32,
         seq: u32,
     }
 
@@ -395,16 +439,8 @@ mod mac {
         let mut analyzer = MusicAnalyzer::new();
         let mut last_seq = 0u32;
         let mut cheap_applied = false;
-        let mut last_emit = MusicFrame {
-            loudness: -1.0,
-            bass: -1.0,
-            beat: false,
-            active: false,
-            cheap: false,
-            ..MusicFrame::default()
-        };
+        let mut publisher = FramePublisher::new();
         let mut last_analysis = Instant::now();
-        let mut last_emit_at = Instant::now() - Duration::from_secs(1);
         while !stop.load(Ordering::Relaxed) {
             let cheap = analyzer.cheap();
             if cheap != cheap_applied {
@@ -422,7 +458,6 @@ mod mac {
             let mut meters = MusicTapMeters {
                 rms: 0.0,
                 bass: 0.0,
-                peak: 0.0,
                 seq: 0,
             };
             unsafe { music_tap_read(&mut meters) };
@@ -438,21 +473,7 @@ mod mac {
             let dt = (now - last_analysis).as_millis().min(u32::MAX as u128) as u32;
             last_analysis = now;
             if let Some(frame) = analyzer.push(rms, bass, wake, dt) {
-                let changed = frame.beat
-                    || frame.active != last_emit.active
-                    || frame.cheap != last_emit.cheap
-                    || (frame.loudness - last_emit.loudness).abs() > 0.01
-                    || (frame.bass - last_emit.bass).abs() > 0.01;
-                let heartbeat = last_emit_at.elapsed() >= Duration::from_millis(500);
-                if frame.beat
-                    || frame.active != last_emit.active
-                    || heartbeat
-                    || (changed && last_emit_at.elapsed() >= Duration::from_millis(100))
-                {
-                    emit_frame(&app, frame);
-                    last_emit = frame;
-                    last_emit_at = Instant::now();
-                }
+                publisher.publish(&app, frame);
             }
         }
         unsafe { music_tap_set_cheap(0) };

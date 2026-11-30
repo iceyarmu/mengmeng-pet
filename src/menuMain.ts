@@ -707,7 +707,7 @@ function syncMusicSwayControl(): void {
     ? t('menu.music_sway_unavailable')
     : musicSwayHint.startsWith('permission')
       ? t('menu.music_sway_permission')
-      : '';
+      : musicSwayHint === 'playback-device' ? t('menu.music_sway_playback_device') : '';
   hint.textContent = text;
   hint.hidden = text.length === 0;
 }

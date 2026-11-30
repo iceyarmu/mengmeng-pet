@@ -74,6 +74,7 @@ export class MusicSwayDriver {
   private previewSeconds: number | null = null;
   private yaw = 0;
   private nod = 0;
+  private actionGain = 1;
 
   reset(): void {
     this.peak = -Infinity;
@@ -122,14 +123,19 @@ export class MusicSwayDriver {
   setStill(pose: MusicSwayPose | null): void { this.still = pose; }
   setPreviewTime(seconds: number | null): void { this.previewSeconds = seconds; }
 
-  step(dt: number, now: number, gain: number): MusicSwayPose {
+  step(dt: number, now: number, targetGain: number): MusicSwayPose {
+    if (targetGain <= 0) {
+      this.actionGain = 0;
+      this.yaw = this.nod = 0;
+      return ZERO;
+    }
+    // Crossfade the music layer independently of beat timing and paw strikes.
+    const timeConstant = targetGain < this.actionGain ? 0.15 : 0.25;
+    this.actionGain += (targetGain - this.actionGain) * -Math.expm1(-dt / timeConstant);
+    const gain = this.actionGain;
     if (this.still) {
       const { roll, nod, bob, yaw = 0 } = this.still;
       return { roll: roll * gain, nod: nod * gain, bob: bob * gain, yaw: yaw * gain };
-    }
-    if (!gain) {
-      this.yaw = this.nod = 0;
-      return ZERO;
     }
     const preview = this.demo || this.previewSeconds !== null;
     const age = preview ? (this.previewSeconds === null ? now : this.previewSeconds * 1000) : now - this.peak;

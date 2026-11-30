@@ -99,7 +99,7 @@ interface AppSettings {
   statusBubblesCollapsed?: boolean;
   treatFlavor?: TreatFlavor;
   treatFedCount?: number;
-  /** Bear head follows system music. Off until the user opts in. macOS 14.2+ only. */
+  /** Bear head follows system music. Off until the user opts in. Windows or macOS 14.2+. */
   musicSway?: boolean;
 }
 
@@ -1034,7 +1034,7 @@ function syncMusicSwayControl(): void {
     ? t('menu.music_sway_unavailable')
     : musicSwayHint.startsWith('permission')
       ? t('menu.music_sway_permission')
-      : '';
+      : musicSwayHint === 'playback-device' ? t('menu.music_sway_playback_device') : '';
   hint.textContent = text;
   hint.hidden = text.length === 0;
 }

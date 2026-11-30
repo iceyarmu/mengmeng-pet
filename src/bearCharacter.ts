@@ -928,7 +928,7 @@ export function paintBearHoodie(
 function sdEllipse(px: number, py: number, cx: number, cy: number, rx: number, ry: number): number {
   const x = (px - cx) / rx;
   const y = (py - cy) / ry;
-  return (Math.hypot(x, y) - 1) * Math.min(rx, ry);
+  return (Math.sqrt(x * x + y * y) - 1) * Math.min(rx, ry);
 }
 
 function sdCapsule(
@@ -944,7 +944,9 @@ function sdCapsule(
   const aby = by - ay;
   const den = abx * abx + aby * aby || 1;
   const t = Math.max(0, Math.min(1, ((px - ax) * abx + (py - ay) * aby) / den));
-  return Math.hypot(px - (ax + abx * t), py - (ay + aby * t)) - radius;
+  const dx = px - (ax + abx * t);
+  const dy = py - (ay + aby * t);
+  return Math.sqrt(dx * dx + dy * dy) - radius;
 }
 
 /** Soft union, so the sleeve melts into the shoulder instead of crossing it. */
@@ -952,6 +954,18 @@ function smin(a: number, b: number, k: number): number {
   const h = Math.max(k - Math.abs(a - b), 0) / k;
   return Math.min(a, b) - h * h * k * 0.25;
 }
+
+// Reuse the last silhouette for subpixel changes. The absolute chest position
+// is applied separately so breathing and head movement do not invalidate it.
+interface GarmentOutline {
+  shape: Path2D;
+  height: number;
+  leftX: number;
+  leftY: number;
+  rightX: number;
+  rightY: number;
+}
+const garmentOutlines = new WeakMap<CanvasRenderingContext2D, GarmentOutline>();
 
 /**
  * Hoodie body and both sleeves as one filled silhouette.
@@ -981,32 +995,42 @@ export function paintBearGarment(
   };
   const L = sleeve(-1, leftPaw);
   const R = sleeve(1, rightPaw);
-  const field = (x: number, y: number) =>
-    smin(
-      smin(sdEllipse(x, y, hcx, cy, rx, ry), sdCapsule(x, y, L.ax, L.ay, L.bx, L.by, BEAR_SLEEVE_RADIUS), 30),
-      sdCapsule(x, y, R.ax, R.ay, R.bx, R.by, BEAR_SLEEVE_RADIUS),
-      30,
-    );
+  const height = bot - top;
+  let cached = garmentOutlines.get(ctx);
+  if (!cached || Math.abs(height - cached.height) > 0.25
+    || Math.abs(L.ux - cached.leftX) > 0.008 || Math.abs(L.uy - cached.leftY) > 0.008
+    || Math.abs(R.ux - cached.rightX) > 0.008 || Math.abs(R.uy - cached.rightY) > 0.008) {
+    const field = (x: number, y: number) =>
+      smin(
+        smin(sdEllipse(x, y, hcx, cy, rx, ry), sdCapsule(x, y, L.ax, L.ay, L.bx, L.by, BEAR_SLEEVE_RADIUS), 30),
+        sdCapsule(x, y, R.ax, R.ay, R.bx, R.by, BEAR_SLEEVE_RADIUS),
+        30,
+      );
 
-  const steps = 96;
-  const path = new Path2D();
-  for (let i = 0; i <= steps; i++) {
-    const ang = (i / steps) * Math.PI * 2;
-    const dx = Math.cos(ang);
-    const dy = Math.sin(ang);
-    let lo = 0;
-    let hi = 130;
-    for (let k = 0; k < 11; k++) {
-      const mid = (lo + hi) * 0.5;
-      if (field(hcx + dx * mid, cy + dy * mid) < 0) lo = mid;
-      else hi = mid;
+    const steps = 96;
+    const shape = new Path2D();
+    for (let i = 0; i < steps; i++) {
+      const ang = (i / steps) * Math.PI * 2;
+      const dx = Math.cos(ang);
+      const dy = Math.sin(ang);
+      let lo = 0;
+      let hi = 130;
+      for (let k = 0; k < 11; k++) {
+        const mid = (lo + hi) * 0.5;
+        if (field(hcx + dx * mid, cy + dy * mid) < 0) lo = mid;
+        else hi = mid;
+      }
+      const x = dx * lo;
+      const y = dy * lo;
+      if (i === 0) shape.moveTo(x, y);
+      else shape.lineTo(x, y);
     }
-    const x = hcx + dx * lo;
-    const y = cy + dy * lo;
-    if (i === 0) path.moveTo(x, y);
-    else path.lineTo(x, y);
+    shape.closePath();
+    cached = { shape, height, leftX: L.ux, leftY: L.uy, rightX: R.ux, rightY: R.uy };
+    garmentOutlines.set(ctx, cached);
   }
-  path.closePath();
+  const path = new Path2D();
+  path.addPath(cached.shape, new DOMMatrix().translate(hcx, cy));
   ctx.fillStyle = BEAR_COLORS.hoodie;
   ctx.fill(path);
   return { path, left: L, right: R, cy, ry };
