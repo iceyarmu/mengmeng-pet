@@ -1,6 +1,6 @@
 //! Bear music sway. macOS 14.2+ listens to system output through a process tap
 //! and emits a few levels. Other platforms report the feature as unavailable.
-//! Nothing is written to disk and no waveform leaves this module.
+//! No waveform is stored. Diagnostics go to ~/Library/Logs/kuro-cat-pet/kurocat.log.
 
 use serde::Serialize;
 use tauri::{AppHandle, Emitter};
@@ -133,6 +133,36 @@ fn loudness_from_rms(rms: f32) -> f32 {
     (1.0 - (-rms * 22.0).exp()).clamp(0.0, 1.0)
 }
 
+/// A repeated meter is the same window, not a stretch of silence.
+/// A wake latch with an empty meter still counts as sound so the cheap scan can resume.
+pub(crate) fn format_unix_utc(secs: u64) -> String {
+    let days = secs / 86_400;
+    let tod = secs % 86_400;
+    let hour = tod / 3_600;
+    let minute = (tod % 3_600) / 60;
+    let second = tod % 60;
+    let z = days as i64 + 719_468;
+    let era = if z >= 0 { z / 146_097 } else { (z - 146_096) / 146_097 };
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if month <= 2 { y + 1 } else { y };
+    format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z")
+}
+
+pub(crate) fn fresh_window(fresh: bool, rms: f32, bass: f32, wake: bool) -> Option<(f32, f32, bool)> {
+    if !fresh && !wake {
+        return None;
+    }
+    let rms = if wake && rms < 0.003 { 0.01 } else { rms };
+    let bass = if wake && bass < 0.003 { rms } else { bass };
+    Some((rms, bass, wake))
+}
+
 fn emit_state(app: &AppHandle, state: &MusicSwayState) {
     let _ = app.emit("music-sway-state", state);
 }
@@ -197,7 +227,7 @@ mod mac {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
     use std::thread::{self, JoinHandle};
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     const ANALYSIS_MS: u32 = 20;
     const CHEAP_POLL_MS: u32 = 200;
@@ -218,6 +248,67 @@ mod mac {
         fn music_tap_take_sound() -> i32;
         fn music_tap_read(out: *mut MusicTapMeters);
         fn music_tap_last_status() -> i32;
+        fn music_tap_copy_detail(buf: *mut u8, cap: i32);
+        fn music_tap_callbacks() -> u32;
+        fn music_tap_device_running() -> i32;
+        fn music_tap_rate() -> f32;
+        fn music_tap_seen_buffers() -> i32;
+        fn music_tap_seen_ch0() -> i32;
+        fn music_tap_seen_ch_last() -> i32;
+        fn music_tap_seen_bytes0() -> i32;
+    }
+
+    fn log_path() -> std::path::PathBuf {
+        let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
+        std::path::PathBuf::from(home)
+            .join("Library")
+            .join("Logs")
+            .join("kuro-cat-pet")
+            .join("kurocat.log")
+    }
+
+    fn utc_stamp() -> String {
+        let secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        format_unix_utc(secs)
+    }
+
+    fn prepare_log_file() {
+        let path = log_path();
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        if let Ok(meta) = std::fs::metadata(&path) {
+            if meta.len() > 256 * 1024 {
+                let _ = std::fs::rename(&path, path.with_extension("log.1"));
+            }
+        }
+    }
+
+    fn log_line(line: &str) {
+        use std::io::Write;
+        prepare_log_file();
+        let path = log_path();
+        if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+            let _ = writeln!(file, "{} {line}", utc_stamp());
+        }
+    }
+
+    fn log_detail() {
+        let mut buf = [0u8; 1600];
+        unsafe { music_tap_copy_detail(buf.as_mut_ptr(), buf.len() as i32) };
+        let len = buf.iter().position(|b| *b == 0).unwrap_or(buf.len());
+        let text = String::from_utf8_lossy(&buf[..len]);
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            log_line("music-sway (no tap detail)");
+            return;
+        }
+        for line in trimmed.lines() {
+            log_line(&format!("music-sway {line}"));
+        }
     }
 
     struct Session {
@@ -255,6 +346,12 @@ mod mac {
     }
 
     pub fn set_enabled(app: AppHandle, enabled: bool) {
+        prepare_log_file();
+        log_line(&format!(
+            "music-sway set_enabled={enabled} supported={} log={}",
+            tap_supported() as u8,
+            log_path().display()
+        ));
         let mut session = match session().lock() {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
@@ -283,8 +380,10 @@ mod mac {
             return;
         }
         let code = unsafe { music_tap_start() };
+        log_detail();
         if code != 0 {
             let status = unsafe { music_tap_last_status() };
+            log_line(&format!("music-sway start failed code={code} osstatus={status}"));
             unsafe { music_tap_stop() };
             emit_state(
                 &app,
@@ -300,6 +399,7 @@ mod mac {
         let stop = Arc::new(AtomicBool::new(false));
         session.stop = Arc::clone(&stop);
         let app_thread = app.clone();
+        log_line("music-sway start ok");
         session.join = Some(thread::spawn(move || analyze_loop(app_thread, stop)));
         emit_state(
             &app,
@@ -322,6 +422,8 @@ mod mac {
             active: false,
             cheap: false,
         };
+        let mut last_emit_at = Instant::now() - Duration::from_secs(1);
+        let mut last_log_at = Instant::now();
         while !stop.load(Ordering::Relaxed) {
             let cheap = analyzer.cheap();
             if cheap != cheap_applied {
@@ -343,21 +445,44 @@ mod mac {
                 seq: 0,
             };
             unsafe { music_tap_read(&mut meters) };
-            let sound = unsafe { music_tap_take_sound() } == 1;
-            let fresh = meters.seq != last_seq;
-            last_seq = meters.seq;
-            let rms = if fresh { meters.rms } else { 0.0 };
-            let bass = if fresh { meters.bass } else { 0.0 };
+            if last_log_at.elapsed() >= Duration::from_secs(2) {
+                last_log_at = Instant::now();
+                log_line(&format!(
+                    "music-sway tick callbacks={} running={} rate={:.0} buffers={} ch0={} chLast={} bytes0={} seq={} rms={:.5} bass={:.5} peak={:.5} cheap={}",
+                    unsafe { music_tap_callbacks() },
+                    unsafe { music_tap_device_running() },
+                    unsafe { music_tap_rate() },
+                    unsafe { music_tap_seen_buffers() },
+                    unsafe { music_tap_seen_ch0() },
+                    unsafe { music_tap_seen_ch_last() },
+                    unsafe { music_tap_seen_bytes0() },
+                    meters.seq,
+                    meters.rms,
+                    meters.bass,
+                    meters.peak,
+                    u8::from(cheap),
+                ));
+            }
+            let wake = unsafe { music_tap_take_sound() } == 1 || meters.peak > 0.003;
+            let fresh = meters.seq != 0 && meters.seq != last_seq;
+            if fresh {
+                last_seq = meters.seq;
+            }
+            let Some((rms, bass, wake)) = fresh_window(fresh, meters.rms, meters.bass, wake) else {
+                continue;
+            };
             let dt = if cheap { CHEAP_POLL_MS } else { ANALYSIS_MS };
-            if let Some(frame) = analyzer.push(rms, bass, sound || meters.peak > 0.02, dt) {
+            if let Some(frame) = analyzer.push(rms, bass, wake, dt) {
                 let changed = frame.beat
                     || frame.active != last_emit.active
                     || frame.cheap != last_emit.cheap
-                    || (frame.loudness - last_emit.loudness).abs() > 0.02
-                    || (frame.bass - last_emit.bass).abs() > 0.02;
-                if changed {
+                    || (frame.loudness - last_emit.loudness).abs() > 0.01
+                    || (frame.bass - last_emit.bass).abs() > 0.01;
+                let heartbeat = last_emit_at.elapsed() >= Duration::from_millis(500);
+                if changed || heartbeat {
                     emit_frame(&app, frame);
                     last_emit = frame;
+                    last_emit_at = Instant::now();
                 }
             }
         }
@@ -410,6 +535,21 @@ mod tests {
         let resumed = analyzer.push(0.0, 0.0, true, 200);
         assert!(resumed.is_some(), "a sound latch should leave the cheap path");
         assert!(!analyzer.cheap());
+    }
+
+    #[test]
+    fn utc_stamp_matches_known_instants() {
+        assert_eq!(format_unix_utc(0), "1970-01-01T00:00:00Z");
+        assert_eq!(format_unix_utc(1_700_000_000), "2023-11-14T22:13:20Z");
+    }
+
+    #[test]
+    fn a_stale_meter_is_not_silence() {
+        assert!(fresh_window(false, 0.0, 0.0, false).is_none());
+        let woke = fresh_window(false, 0.0, 0.0, true).expect("a wake latch is sound");
+        assert!(woke.0 >= 0.01);
+        let quiet = fresh_window(true, 0.001, 0.001, false).expect("a fresh quiet window still counts");
+        assert!(quiet.0 < 0.003);
     }
 
     #[test]
