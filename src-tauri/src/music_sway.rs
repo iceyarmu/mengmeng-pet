@@ -1,6 +1,6 @@
 //! Bear music sway. macOS 14.2+ listens to system output through a process tap
 //! and emits a few levels. Other platforms report the feature as unavailable.
-//! No waveform is stored. Diagnostics go to ~/Library/Logs/kuro-cat-pet/kurocat.log.
+//! No waveform is stored.
 
 use serde::Serialize;
 use tauri::{AppHandle, Emitter};
@@ -135,25 +135,6 @@ fn loudness_from_rms(rms: f32) -> f32 {
 
 /// A repeated meter is the same window, not a stretch of silence.
 /// A wake latch with an empty meter still counts as sound so the cheap scan can resume.
-pub(crate) fn format_unix_utc(secs: u64) -> String {
-    let days = secs / 86_400;
-    let tod = secs % 86_400;
-    let hour = tod / 3_600;
-    let minute = (tod % 3_600) / 60;
-    let second = tod % 60;
-    let z = days as i64 + 719_468;
-    let era = if z >= 0 { z / 146_097 } else { (z - 146_096) / 146_097 };
-    let doe = (z - era * 146_097) as u64;
-    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
-    let y = yoe as i64 + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = if month <= 2 { y + 1 } else { y };
-    format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z")
-}
-
 pub(crate) fn fresh_window(fresh: bool, rms: f32, bass: f32, wake: bool) -> Option<(f32, f32, bool)> {
     if !fresh && !wake {
         return None;
@@ -184,7 +165,6 @@ pub fn capability() -> MusicSwayState {
     #[cfg(target_os = "macos")]
     {
         let supported = mac::tap_supported();
-        mac::log_gate_once(supported);
         MusicSwayState {
             supported,
             running: mac::is_running(),
@@ -248,69 +228,6 @@ mod mac {
         fn music_tap_set_cheap(cheap: i32);
         fn music_tap_take_sound() -> i32;
         fn music_tap_read(out: *mut MusicTapMeters);
-        fn music_tap_last_status() -> i32;
-        fn music_tap_copy_detail(buf: *mut u8, cap: i32);
-        fn music_tap_copy_os(buf: *mut u8, cap: i32);
-        fn music_tap_callbacks() -> u32;
-        fn music_tap_device_running() -> i32;
-        fn music_tap_rate() -> f32;
-        fn music_tap_seen_buffers() -> i32;
-        fn music_tap_seen_ch0() -> i32;
-        fn music_tap_seen_ch_last() -> i32;
-        fn music_tap_seen_bytes0() -> i32;
-    }
-
-    fn log_path() -> std::path::PathBuf {
-        let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
-        std::path::PathBuf::from(home)
-            .join("Library")
-            .join("Logs")
-            .join("kuro-cat-pet")
-            .join("kurocat.log")
-    }
-
-    fn utc_stamp() -> String {
-        let secs = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
-        format_unix_utc(secs)
-    }
-
-    fn prepare_log_file() {
-        let path = log_path();
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        if let Ok(meta) = std::fs::metadata(&path) {
-            if meta.len() > 256 * 1024 {
-                let _ = std::fs::rename(&path, path.with_extension("log.1"));
-            }
-        }
-    }
-
-    fn log_line(line: &str) {
-        use std::io::Write;
-        prepare_log_file();
-        let path = log_path();
-        if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
-            let _ = writeln!(file, "{} {line}", utc_stamp());
-        }
-    }
-
-    fn log_detail() {
-        let mut buf = [0u8; 1600];
-        unsafe { music_tap_copy_detail(buf.as_mut_ptr(), buf.len() as i32) };
-        let len = buf.iter().position(|b| *b == 0).unwrap_or(buf.len());
-        let text = String::from_utf8_lossy(&buf[..len]);
-        let trimmed = text.trim();
-        if trimmed.is_empty() {
-            log_line("music-sway (no tap detail)");
-            return;
-        }
-        for line in trimmed.lines() {
-            log_line(&format!("music-sway {line}"));
-        }
     }
 
     struct Session {
@@ -332,21 +249,6 @@ mod mac {
         unsafe { music_tap_available() == 1 }
     }
 
-    pub fn log_gate_once(supported: bool) {
-        static ONCE: std::sync::Once = std::sync::Once::new();
-        ONCE.call_once(|| {
-            let mut buf = [0u8; 64];
-            unsafe { music_tap_copy_os(buf.as_mut_ptr(), buf.len() as i32) };
-            let len = buf.iter().position(|b| *b == 0).unwrap_or(buf.len());
-            let os = String::from_utf8_lossy(&buf[..len]);
-            log_line(&format!(
-                "music-sway availability os={os} supported={} (numeric >= 14.2 only) log={}",
-                u8::from(supported),
-                log_path().display()
-            ));
-        });
-    }
-
     pub fn is_running() -> bool {
         session()
             .lock()
@@ -363,12 +265,6 @@ mod mac {
     }
 
     pub fn set_enabled(app: AppHandle, enabled: bool) {
-        prepare_log_file();
-        log_line(&format!(
-            "music-sway set_enabled={enabled} supported={} log={}",
-            tap_supported() as u8,
-            log_path().display()
-        ));
         let mut session = match session().lock() {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
@@ -397,13 +293,8 @@ mod mac {
             return;
         }
         let code = unsafe { music_tap_start() };
-        log_detail();
         if code != 0 {
-            let status = unsafe { music_tap_last_status() };
-            log_line(&format!("music-sway start failed code={code} osstatus={status}"));
             unsafe { music_tap_stop() };
-            // Stay enabled. The 14.2 hint is only for an older OS, and the
-            // reason for this failure is in the log, not a greyed toggle.
             emit_state(
                 &app,
                 &MusicSwayState {
@@ -418,7 +309,6 @@ mod mac {
         let stop = Arc::new(AtomicBool::new(false));
         session.stop = Arc::clone(&stop);
         let app_thread = app.clone();
-        log_line("music-sway start ok");
         session.join = Some(thread::spawn(move || analyze_loop(app_thread, stop)));
         emit_state(
             &app,
@@ -442,7 +332,6 @@ mod mac {
             cheap: false,
         };
         let mut last_emit_at = Instant::now() - Duration::from_secs(1);
-        let mut last_log_at = Instant::now();
         while !stop.load(Ordering::Relaxed) {
             let cheap = analyzer.cheap();
             if cheap != cheap_applied {
@@ -464,24 +353,6 @@ mod mac {
                 seq: 0,
             };
             unsafe { music_tap_read(&mut meters) };
-            if last_log_at.elapsed() >= Duration::from_secs(2) {
-                last_log_at = Instant::now();
-                log_line(&format!(
-                    "music-sway tick callbacks={} running={} rate={:.0} buffers={} ch0={} chLast={} bytes0={} seq={} rms={:.5} bass={:.5} peak={:.5} cheap={}",
-                    unsafe { music_tap_callbacks() },
-                    unsafe { music_tap_device_running() },
-                    unsafe { music_tap_rate() },
-                    unsafe { music_tap_seen_buffers() },
-                    unsafe { music_tap_seen_ch0() },
-                    unsafe { music_tap_seen_ch_last() },
-                    unsafe { music_tap_seen_bytes0() },
-                    meters.seq,
-                    meters.rms,
-                    meters.bass,
-                    meters.peak,
-                    u8::from(cheap),
-                ));
-            }
             let wake = unsafe { music_tap_take_sound() } == 1 || meters.peak > 0.003;
             let fresh = meters.seq != 0 && meters.seq != last_seq;
             if fresh {
@@ -554,12 +425,6 @@ mod tests {
         let resumed = analyzer.push(0.0, 0.0, true, 200);
         assert!(resumed.is_some(), "a sound latch should leave the cheap path");
         assert!(!analyzer.cheap());
-    }
-
-    #[test]
-    fn utc_stamp_matches_known_instants() {
-        assert_eq!(format_unix_utc(0), "1970-01-01T00:00:00Z");
-        assert_eq!(format_unix_utc(1_700_000_000), "2023-11-14T22:13:20Z");
     }
 
     #[test]
