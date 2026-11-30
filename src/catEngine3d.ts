@@ -1182,6 +1182,8 @@ export class KuroCatEngine3D {
   private bend = { x: 0, z: 0, squash: 0, bellySwell: 0 };
   private headRot = { pitch: -0.04, yaw: 0, roll: 0 };
   private music = new MusicSwayDriver();
+  private lastListeningAt = -Infinity;
+  private autoSleeping = false;
 
   private paws: { L: PawTrack3D; R: PawTrack3D };
   private tailTap = {
@@ -3267,12 +3269,16 @@ export class KuroCatEngine3D {
 
   public setCatSkin(skin: CatSkinConfig): void {
     if (this.film) this.releaseCastHandover();
+    if (this.currentSkin?.id !== skin.id) {
+      this.music.reset();
+      this.lastListeningAt = -Infinity;
+    }
     this.currentSkin = skin;
+    this.bearActive = isBearSkin(skin);
     if (skin.id === 'dafeiyu') {
       if (this.treatActive) this.stopTreatMode();
       return;
     }
-    this.bearActive = isBearSkin(skin);
     this.applyContourGeometry(skin);
     const p = resolveFurPalette3D(skin, this.renderStyle);
     this.currentPalette = p;
@@ -3731,7 +3737,7 @@ export class KuroCatEngine3D {
   }
 
   public setMusicSwaySample(sample: MusicSwaySample): void {
-    this.music.setSample(sample);
+    if (this.bearActive) this.music.setSample(sample);
   }
 
   /** Dev preview: synthetic 120 BPM levels, no system audio. */
@@ -4008,6 +4014,7 @@ export class KuroCatEngine3D {
     this.annoy = 0;
     this.curiousUntil = -100;
     this.idleAct = null;
+    this.autoSleeping = false;
     this.asleep = true;
     this.lastInput = this.elapsed - 90;
     this.nextZ = this.elapsed + 0.45;
@@ -5774,7 +5781,14 @@ export class KuroCatEngine3D {
     this.updateTreatState3D(dt, t);
 
     const sleepAfterSec = this.embedded ? 20 : 28;
-    const idleSec = t - this.lastInput;
+    const listening = this.bearActive && this.music.isListening(performance.now());
+    if (listening) {
+      this.lastListeningAt = t;
+      if (this.asleep && this.autoSleeping) this.wake('gentle');
+      if (this.idleAct?.kind === 'doze' || this.idleAct?.kind === 'yawn') this.idleAct = null;
+    }
+    const relaxedListening = listening && !this.asleep && t - this.lastInput > 3;
+    const idleSec = t - Math.max(this.lastInput, this.lastListeningAt);
     const blockingSleep =
       scruffWanted ||
       dizzyActive ||
@@ -5786,6 +5800,7 @@ export class KuroCatEngine3D {
       (this.desk.pad.enabled && this.desk.pad.points.length > 0) ||
       (this.idleAct !== null && ['doze', 'yawn', 'stretch', 'groom', 'knead'].includes(this.idleAct.kind));
     if (!this.asleep && !this.privacyMode && !blockingSleep && idleSec > sleepAfterSec) {
+      this.autoSleeping = true;
       this.asleep = true;
       this.isCross = false;
       this.idleAct = null;
@@ -5995,7 +6010,7 @@ export class KuroCatEngine3D {
     this.kneadAmt += (targetKnead - this.kneadAmt) * approach(9, dt);
 
     const anyCozySquint =
-      (petActive || this.chinAmt > 0.25 || this.kneadAmt > 0.30) &&
+      (relaxedListening || petActive || this.chinAmt > 0.25 || this.kneadAmt > 0.30) &&
       !this.privacyMode &&
       !this.isCross &&
       !scruffWanted &&
@@ -6279,7 +6294,7 @@ export class KuroCatEngine3D {
         : 0,
     );
     this.headRot.pitch = this.sPitch.step(targetPitch, dt) + musicPose.nod + musicPose.bob;
-    this.headRot.yaw = this.sYaw.step(targetYaw, dt);
+    this.headRot.yaw = this.sYaw.step(targetYaw, dt) + (musicPose.yaw ?? 0);
     this.headRot.roll = this.sRoll.step(targetRoll, dt) + wakeShake + this.boopShake + dizzyRecoveryShake + musicPose.roll;
 
     // Deform one-piece body+head smoothly & sync headMount + optional collar!

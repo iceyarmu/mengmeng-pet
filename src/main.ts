@@ -1,3 +1,4 @@
+import type { MusicSwaySample } from './musicSway';
 import './style.css';
 import type { PadPoint } from './trackpad';
 import { syncDeskOptions } from './deskOptions';
@@ -1016,7 +1017,7 @@ let musicSwaySupported = false;
 let musicSwayHint = '';
 const devMusicDemo = import.meta.env.DEV && new URLSearchParams(window.location.search).has('musicDemo');
 
-function applyMusicSample(sample: { loudness: number; bass: number; beat: boolean }): void {
+function applyMusicSample(sample: MusicSwaySample): void {
   engine.setMusicSwaySample(sample);
   engine3d?.setMusicSwaySample(sample);
 }
@@ -2016,12 +2017,8 @@ async function bootstrap(): Promise<void> {
     });
   }
 
-  await listen<{ loudness: number; bass: number; beat: boolean }>('music-sway', (ev) => {
-    applyMusicSample({
-      loudness: Number(ev.payload?.loudness) || 0,
-      bass: Number(ev.payload?.bass) || 0,
-      beat: Boolean(ev.payload?.beat),
-    });
+  await listen<MusicSwaySample>('music-sway', (ev) => {
+    if (settings.musicSway) applyMusicSample(ev.payload);
   });
   await listen<{ supported?: boolean; hint?: string }>('music-sway-state', (ev) => {
     if (typeof ev.payload?.supported === 'boolean') musicSwaySupported = ev.payload.supported;
@@ -2035,7 +2032,7 @@ async function bootstrap(): Promise<void> {
     settings = ev.payload;
     ensureBearHeadset();
     if (!settings.musicSway && !devMusicDemo) {
-      applyMusicSample({ loudness: 0, bass: 0, beat: false });
+      applyMusicSample({ loudness: 0, bass: 0, beat: false, active: false });
     }
     if (prevRenderMode === '2d' && settings.renderMode !== '2d') {
       webgl3dUnavailable = false;

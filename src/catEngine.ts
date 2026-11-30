@@ -1731,6 +1731,10 @@ export class KuroCatEngine {
       this.dafeiyu.releaseSprites();
     }
     const resolved = this.resolveAppearance(breedId, skin);
+    if (this.customSkin?.id !== resolved.customSkin?.id) {
+      this.music.reset();
+      this.lastListeningAt = -Infinity;
+    }
     this.catBreed = resolved.breed;
     this.customSkin = resolved.customSkin;
     if (resolved.breed === 'dafeiyu') {
@@ -1744,7 +1748,7 @@ export class KuroCatEngine {
   }
 
   public setMusicSwaySample(sample: MusicSwaySample): void {
-    this.music.setSample(sample);
+    if (this.customSkin && isBearSkin(this.customSkin)) this.music.setSample(sample);
   }
 
   /** Dev preview: synthetic 120 BPM levels, no system audio. */
@@ -2161,7 +2165,10 @@ export class KuroCatEngine {
   private spineLean = 0;    // -1 (mouse lean: head shifts -46px left while hips stay anchored!) .. +1
   private headTilt = 0;
   private music = new MusicSwayDriver();
+  private lastListeningAt = -Infinity;
+  private autoSleeping = false;
   private musicHeadBob = 0;
+  private musicFaceX = 0;
   private typingHunch = 0;  // 0..1 lowers head & rounds posture slightly when typing
   private typingSway = 0;   // -1..+1 lively left-right torso & head sway while typing!
   private typingSwayVel = 0;
@@ -2778,6 +2785,7 @@ export class KuroCatEngine {
     this.annoy = 0;
     this.curiousUntil = -10000;
     this.idleAct = null;
+    this.autoSleeping = false;
     this.asleep = true;
     this.lastInputAt = now - 90_000;
     this.nextZAt = now + 400;
@@ -3953,7 +3961,14 @@ export class KuroCatEngine {
     this.updateTreatState2D(dt, now);
 
     const sleepAfterMs = this.embedded ? 20_000 : 28_000;
-    const idleMs = now - this.lastInputAt;
+    const listening = Boolean(this.customSkin && isBearSkin(this.customSkin)) && this.music.isListening(now);
+    if (listening) {
+      this.lastListeningAt = now;
+      if (this.asleep && this.autoSleeping) this.wakeCat(now, 'gentle');
+      if (this.idleAct?.kind === 'doze' || this.idleAct?.kind === 'yawn') this.idleAct = null;
+    }
+    const relaxedListening = listening && !this.asleep && now - this.lastInputAt > 3000;
+    const idleMs = now - Math.max(this.lastInputAt, this.lastListeningAt);
     const blockingSleep =
       scruffWanted ||
       dizzyActive ||
@@ -3965,6 +3980,7 @@ export class KuroCatEngine {
       (this.pad.enabled && this.pad.points.length > 0) ||
       (this.idleAct !== null && ['doze', 'yawn', 'stretch', 'groom', 'knead'].includes(this.idleAct.kind));
     if (isCatMode && !this.privacyMode && !this.asleep && !blockingSleep && idleMs > sleepAfterMs) {
+      this.autoSleeping = true;
       this.asleep = true;
       this.isCross = false;
       this.idleAct = null;
@@ -4354,12 +4370,13 @@ export class KuroCatEngine {
         : 0,
     );
     this.headTilt += musicPose.roll;
-    this.musicHeadBob = musicPose.nod * 78 + musicPose.bob * 52;
+    this.musicFaceX = (musicPose.yaw ?? 0) * 34;
+    this.musicHeadBob = musicPose.nod * 40 + musicPose.bob * 52;
 
     this.petEnergy = Math.max(0, this.petEnergy - dt * (this.cursorOverCat ? 0.22 : 1.15));
     this.lastDt = dt;
     const wantSquint =
-      (this.petEnergy > 0.3 || this.chinAmount > 0.25 || this.kneadAmount > 0.3) &&
+      (relaxedListening || this.petEnergy > 0.3 || this.chinAmount > 0.25 || this.kneadAmount > 0.3) &&
       !this.isCross &&
       !scruffWanted &&
       !boopActive &&
@@ -8718,11 +8735,14 @@ export class KuroCatEngine {
       ctx.fill();
     }
 
+    ctx.save();
+    ctx.translate(this.musicFaceX, 0);
     paintBearEyePatches(ctx, s.contour.eyeSpacing, s.contour.eyeOffsetY);
     this.drawCustomEyes(ctx, s, 0, -1 + s.contour.eyeOffsetY * 11);
     ctx.save();
     ctx.translate(this.faceTurnX * 0.16, this.eyeLookY * 1.15);
     paintBearMuzzle(ctx);
+    ctx.restore();
     ctx.restore();
     this.drawBearHeadset(ctx, 'cups');
     ctx.restore();

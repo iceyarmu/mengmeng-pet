@@ -4,11 +4,17 @@ export interface MusicSwaySample {
   loudness: number;
   bass: number;
   beat: boolean;
+  active?: boolean;
+  strength?: number;
+  periodMs?: number;
+  confidence?: number;
+  accentOnly?: boolean;
 }
 
 export interface MusicSwayPose {
   /** Radians, left/right. */
   roll: number;
+  yaw?: number;
   /** Radians, downward nod. */
   nod: number;
   /** Radians, small vertical bob. */
@@ -28,15 +34,6 @@ export interface MusicActLevels {
 
 const ZERO: MusicSwayPose = { roll: 0, nod: 0, bob: 0 };
 
-/**
- * One full left-right-left cycle. At 120 BPM the head takes about two beats
- * to drift from one side to the other, then two beats to come back.
- */
-const SWAY_PERIOD_S = 2.1;
-const SWAY_OMEGA = (Math.PI * 2) / SWAY_PERIOD_S;
-/** Critically damped follow. Slow enough to pass the pendulum, fast enough to kill jitter. */
-const GLIDE_OMEGA = 4.2;
-
 function clamp01(v: number): number {
   if (!Number.isFinite(v)) return 0;
   if (v < 0) return 0;
@@ -49,120 +46,114 @@ export function musicActGain(parts: MusicActLevels): number {
   const strong = Math.max(parts.dizzy, parts.treat, parts.boop, parts.scruff, parts.sleep, parts.chin, parts.groom);
   const typingCut = clamp01(parts.typing) * 0.6;
   const strongCut = Math.min(1, Math.max(0, strong)) * 0.78;
-  return 1 - Math.max(typingCut, strongCut);
+  return (1 - clamp01(parts.sleep)) * (1 - Math.max(typingCut, strongCut));
 }
 
-/**
- * Moderate arc. Loudness only nudges the size: a quiet song and a loud one
- * stay in a narrow band instead of snapping from a whisper to a big tilt.
- */
-function swayAmplitude(loud: number): number {
-  const x = clamp01(loud);
-  const presence = 1 - Math.exp(-x * 4.5);
-  return (0.18 + 0.04 * x) * presence;
+const RAD = Math.PI / 180;
+
+function smooth(t: number): number {
+  const x = clamp01(t);
+  return x * x * (3 - 2 * x);
 }
 
-/** Sine pendulum. The nod is the same swing, softened, not a beat kick. */
-function pendulum(phase: number, loud: number, gain: number): MusicSwayPose {
-  const g = gain <= 0 ? 0 : gain;
-  const amp = swayAmplitude(loud) * g;
-  if (amp < 1e-4) return ZERO;
-  const s = Math.sin(phase);
-  const easedSide = s * s;
-  return {
-    roll: -s * amp,
-    nod: easedSide * 0.042 * g,
-    bob: easedSide * 0.016 * g,
-  };
+/** Fast downstroke followed by a longer release. The peak is at age zero. */
+function nodEnvelope(age: number, release: number): number {
+  return age < 0 ? smooth(1 + age / 95) : 1 - smooth(age / release);
 }
 
-function glide(pos: number, vel: number, target: number, dt: number): [number, number] {
-  const w = GLIDE_OMEGA;
-  const acc = w * w * (target - pos) - 2 * w * vel;
-  const nextVel = vel + acc * dt;
-  const nextPos = pos + nextVel * dt;
-  return [nextPos, nextVel];
-}
-
-/**
- * Loudness gently scales a slow pendulum. Beats do not kick the head.
- * `setDemo` holds a steady 120 BPM-era level for previews. `setPreviewTime`
- * pins the pendulum so a capture can show exact phases.
- */
 export class MusicSwayDriver {
-  private loud = 0;
-  private targetLoud = 0;
-  private phase = 0;
+  private peak = -Infinity;
+  private side = -1;
+  private strength = 0;
+  private period = 0;
+  private level = 0;
+  private lastSample = -Infinity;
+  private lastAudible = -Infinity;
   private demo = false;
   private still: MusicSwayPose | null = null;
   private previewSeconds: number | null = null;
-  private roll = 0;
-  private rollV = 0;
+  private yaw = 0;
   private nod = 0;
-  private nodV = 0;
-  private bob = 0;
-  private bobV = 0;
 
-  setSample(sample: MusicSwaySample): void {
-    this.targetLoud = clamp01(sample.loudness);
+  reset(): void {
+    this.peak = -Infinity;
+    this.period = this.strength = this.level = 0;
+    this.side = -1;
+    this.lastSample = -Infinity;
+    this.lastAudible = -Infinity;
   }
 
-  setDemo(on: boolean): void {
-    this.demo = on;
-    this.phase = 0;
-    this.resetGlide();
-    if (!on) {
-      this.targetLoud = 0;
-      this.loud = 0;
+  isListening(now: number): boolean {
+    // Level events have a 500 ms heartbeat. Allow brief gaps between notes.
+    return this.demo || now - this.lastAudible < 1500;
+  }
+
+  setSample(sample: MusicSwaySample, now = performance.now()): void {
+    if (sample.active === false) {
+      this.reset();
+      return;
+    }
+    this.level = clamp01(sample.loudness);
+    this.lastSample = now;
+    if (sample.beat || this.level > 0.06 || sample.bass > 0.06) this.lastAudible = now;
+    if (!sample.beat) return;
+    const strength = clamp01(sample.strength ?? sample.bass);
+    if (sample.accentOnly && this.period > 0) {
+      this.strength = Math.min(1, this.strength + strength * 0.22);
+      return;
+    }
+    const period = sample.confidence && sample.periodMs ? sample.periodMs : 0;
+    const elapsed = now - this.peak;
+    if (this.period && period && elapsed >= 0 && elapsed < this.period * 2.2) {
+      const beats = Math.max(1, Math.round(elapsed / this.period));
+      if (beats % 2) this.side *= -1;
+      // Correct jitter without restarting a predicted downstroke.
+      const expected = this.peak + beats * this.period;
+      this.peak = Math.abs(now - expected) < period * 0.2 ? expected + (now - expected) * 0.4 : now;
     } else {
-      this.targetLoud = 0.62;
-      this.loud = 0.62;
+      this.side = Number.isFinite(this.peak) ? -this.side : -1;
+      this.peak = now + 85;
     }
+    this.period = period;
+    this.strength = strength;
   }
 
-  setStill(pose: MusicSwayPose | null): void {
-    this.still = pose;
-  }
+  setDemo(on: boolean): void { this.demo = on; this.reset(); }
+  setStill(pose: MusicSwayPose | null): void { this.still = pose; }
+  setPreviewTime(seconds: number | null): void { this.previewSeconds = seconds; }
 
-  /** Dev preview clock, in seconds. Null returns to the live pendulum. */
-  setPreviewTime(seconds: number | null): void {
-    this.previewSeconds = seconds == null || !Number.isFinite(seconds) ? null : Math.max(0, seconds);
-  }
-
-  step(dt: number, _nowMs: number, gain: number): MusicSwayPose {
-    const g = gain <= 0 ? 0 : gain;
+  step(dt: number, now: number, gain: number): MusicSwayPose {
     if (this.still) {
-      return {
-        roll: this.still.roll * g,
-        nod: this.still.nod * g,
-        bob: this.still.bob * g,
-      };
+      const { roll, nod, bob, yaw = 0 } = this.still;
+      return { roll: roll * gain, nod: nod * gain, bob: bob * gain, yaw: yaw * gain };
     }
-    if (this.previewSeconds != null) {
-      return pendulum(this.previewSeconds * SWAY_OMEGA, this.demo ? 0.62 : Math.max(this.loud, this.targetLoud), g);
-    }
-    if (this.demo) this.targetLoud = 0.62;
-    const stepDt = Math.min(0.05, Math.max(0, dt));
-    const follow = 1 - Math.exp(-stepDt * 1.25);
-    this.loud += (this.targetLoud - this.loud) * follow;
-    if (this.loud < 0.0008) this.loud = 0;
-    this.phase += stepDt * SWAY_OMEGA;
-    const target = pendulum(this.phase, this.loud, g);
-    [this.roll, this.rollV] = glide(this.roll, this.rollV, target.roll, stepDt);
-    [this.nod, this.nodV] = glide(this.nod, this.nodV, target.nod, stepDt);
-    [this.bob, this.bobV] = glide(this.bob, this.bobV, target.bob, stepDt);
-    if (Math.abs(this.roll) < 1e-4 && Math.abs(this.nod) < 1e-4 && Math.abs(this.bob) < 1e-4 && this.loud === 0) {
+    if (!gain) {
+      this.yaw = this.nod = 0;
       return ZERO;
     }
-    return { roll: this.roll, nod: this.nod, bob: this.bob };
-  }
-
-  private resetGlide(): void {
-    this.roll = 0;
-    this.rollV = 0;
-    this.nod = 0;
-    this.nodV = 0;
-    this.bob = 0;
-    this.bobV = 0;
+    const preview = this.demo || this.previewSeconds !== null;
+    const age = preview ? (this.previewSeconds === null ? now : this.previewSeconds * 1000) : now - this.peak;
+    const period = preview ? 500 : this.period;
+    const strength = preview ? 0.75 : this.strength;
+    let yaw = 0;
+    let nod = 0;
+    if (preview || (Number.isFinite(age) && age < (period ? period * 2 : 650))) {
+      const cycle = period ? Math.max(0, Math.floor((age + 95) / period)) : 0;
+      const localAge = age - cycle * period;
+      const release = period ? Math.min(290, period * 0.65) : 260;
+      const fade = preview ? 1 : period ? 1 - smooth((age / period - 1.25) / 0.75) : 1 - smooth((age - 100) / 400);
+      const side = preview ? -1 : this.side;
+      const swing = period ? Math.cos(Math.PI * age / period) : smooth((age + 95) / 95);
+      yaw = side * swing * (10 + 6 * strength) * RAD * fade;
+      nod = nodEnvelope(localAge, release) * (8 + 10 * strength) * RAD * fade;
+      if (period && localAge < 0) nod -= 2 * RAD * Math.sin(Math.PI * clamp01(-localAge / 95)) * fade;
+    } else if (this.level && now - this.lastSample < 650) {
+      yaw = Math.sin(now * 0.003) * this.level * RAD;
+    }
+    // Exponential follow also brings a stopped session smoothly back to rest.
+    const follow = this.previewSeconds === null ? 1 - Math.exp(-Math.min(dt, 0.12) * 75) : 1;
+    this.yaw += (yaw - this.yaw) * follow;
+    this.nod += (nod - this.nod) * follow;
+    return { roll: this.yaw * 0.3 * gain, yaw: this.yaw * gain, nod: this.nod * gain, bob: 0 };
   }
 }

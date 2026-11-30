@@ -10,7 +10,7 @@ const SILENCE_RMS: f32 = 0.0045;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 const SILENCE_FOR_MS: u32 = 1500;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-const MIN_BEAT_GAP_MS: u32 = 280;
+const MIN_BEAT_GAP_MS: u64 = 145;
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -20,24 +20,67 @@ pub struct MusicSwayState {
     pub hint: String,
 }
 
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct MusicFrame {
     pub loudness: f32,
     pub bass: f32,
     pub beat: bool,
+    pub strength: f32,
+    pub accent_only: bool,
+    pub period_ms: f32,
+    pub confidence: f32,
     pub active: bool,
+    #[serde(skip)]
     pub cheap: bool,
 }
 
-#[cfg(target_os = "macos")]
-#[derive(Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct MusicSwayEvent {
-    loudness: f32,
-    bass: f32,
-    beat: bool,
-    active: bool,
+/// Lock after three consistent intervals. Off-grid accents still reach the
+/// animation, but do not shift the clock. Allow one missing beat.
+#[derive(Default, Debug)]
+struct BeatClock {
+    onsets: std::collections::VecDeque<u64>,
+    period: f32,
+    anchor: u64,
+}
+
+impl BeatClock {
+    fn observe(&mut self, now: u64, onset: bool) {
+        let elapsed = (now - self.anchor) as f32;
+        if self.period > 0.0 && elapsed > self.period * 2.15 {
+            self.period = 0.0;
+        }
+        if !onset {
+            return;
+        }
+        if self.onsets.len() == 8 {
+            self.onsets.pop_front();
+        }
+        self.onsets.push_back(now);
+        if self.period > 0.0 {
+            let steps = (elapsed / self.period).round();
+            if steps >= 1.0 && (elapsed - steps * self.period).abs() <= self.period * 0.15 {
+                self.period += 0.2 * (elapsed / steps - self.period);
+                self.anchor = now;
+                return;
+            }
+        }
+        let n = self.onsets.len();
+        if n < 4 {
+            return;
+        }
+        let mean = (now - self.onsets[n - 4]) as f32 / 3.0;
+        // Allow a 20 ms window to straddle the BPM boundaries.
+        if (325.0..=1010.0).contains(&mean)
+            && (n - 3..n).all(|i| {
+                let gap = (self.onsets[i] - self.onsets[i - 1]) as f32;
+                (gap - mean).abs() <= mean * 0.15
+            })
+        {
+            self.period = mean.clamp(60000.0 / 180.0, 1000.0);
+            self.anchor = now;
+        }
+    }
 }
 
 /// 20 ms windows in, a beat/loudness decision out. Pure so Linux tests can run it.
@@ -45,8 +88,13 @@ struct MusicSwayEvent {
 #[derive(Debug)]
 pub struct MusicAnalyzer {
     prev_bass: f32,
-    clock_ms: u32,
-    last_beat_ms: u32,
+    clock_ms: u64,
+    prev_rms: f32,
+    flux_mean: f32,
+    level_mean: f32,
+    onset_level: f32,
+    tempo: BeatClock,
+    last_beat_ms: Option<u64>,
     silence_ms: u32,
     cheap: bool,
     told_idle: bool,
@@ -58,7 +106,12 @@ impl MusicAnalyzer {
         Self {
             prev_bass: 0.0,
             clock_ms: 0,
-            last_beat_ms: 0,
+            last_beat_ms: None,
+            prev_rms: 0.0,
+            flux_mean: 0.0,
+            level_mean: 0.0,
+            onset_level: 0.015,
+            tempo: BeatClock::default(),
             silence_ms: 0,
             cheap: false,
             told_idle: false,
@@ -71,33 +124,52 @@ impl MusicAnalyzer {
 
     /// `sound_latch` is set by the cheap IO scan when energy returns.
     /// `None` means "stay quiet, don't emit".
-    pub fn push(&mut self, rms: f32, bass: f32, sound_latch: bool, dt_ms: u32) -> Option<MusicFrame> {
+    pub fn push(
+        &mut self,
+        rms: f32,
+        bass: f32,
+        sound_latch: bool,
+        dt_ms: u32,
+    ) -> Option<MusicFrame> {
         let dt_ms = dt_ms.max(1);
-        self.clock_ms = self.clock_ms.saturating_add(dt_ms);
+        self.clock_ms = self.clock_ms.saturating_add(dt_ms.into());
         if self.cheap {
             if sound_latch || rms > SILENCE_RMS || bass > SILENCE_RMS {
                 self.cheap = false;
                 self.silence_ms = 0;
                 self.told_idle = false;
-                self.prev_bass = bass;
             } else {
                 return None;
             }
         }
 
-        let flux = (bass - self.prev_bass).max(0.0);
+        let flux = 0.65 * (bass - self.prev_bass).max(0.0) + 0.35 * (rms - self.prev_rms).max(0.0);
         self.prev_bass = bass;
-        let since_beat = self.clock_ms.saturating_sub(self.last_beat_ms);
-        let beat = flux > 0.012 && bass > 0.02 && rms > 0.008 && since_beat > MIN_BEAT_GAP_MS;
+        self.prev_rms = rms;
+        let threshold = (self.flux_mean * 2.8 + self.level_mean * 0.08).max(0.0018);
+        let beat = flux > threshold
+            && rms.max(bass) >= SILENCE_RMS
+            && self
+                .last_beat_ms
+                .is_none_or(|last| self.clock_ms - last >= MIN_BEAT_GAP_MS);
+        let strength = (flux / (self.onset_level.max(0.006) * 2.0)).clamp(0.0, 1.0);
+        let follow = dt_ms as f32 / (1000.0 + dt_ms as f32);
+        self.flux_mean += follow * (flux - self.flux_mean);
+        self.level_mean += follow * (rms.max(bass) - self.level_mean);
         if beat {
-            self.last_beat_ms = self.clock_ms;
+            self.last_beat_ms = Some(self.clock_ms);
+            self.onset_level += 0.3 * (flux - self.onset_level);
         }
+        self.tempo.observe(self.clock_ms, beat);
 
         let silent = rms < SILENCE_RMS && bass < SILENCE_RMS;
         if silent {
             self.silence_ms = self.silence_ms.saturating_add(dt_ms);
             if self.silence_ms >= SILENCE_FOR_MS {
                 self.cheap = true;
+                self.onset_level = 0.015;
+                self.tempo = BeatClock::default();
+                self.last_beat_ms = None;
                 if !self.told_idle {
                     self.told_idle = true;
                     return Some(MusicFrame {
@@ -106,6 +178,7 @@ impl MusicAnalyzer {
                         beat: false,
                         active: false,
                         cheap: true,
+                        ..MusicFrame::default()
                     });
                 }
                 return None;
@@ -119,6 +192,10 @@ impl MusicAnalyzer {
             loudness: loudness_from_rms(rms),
             bass: loudness_from_rms(bass * 1.35),
             beat,
+            accent_only: beat && self.tempo.period > 0.0 && self.tempo.anchor != self.clock_ms,
+            strength: if beat { strength } else { 0.0 },
+            period_ms: self.tempo.period,
+            confidence: if self.tempo.period > 0.0 { 1.0 } else { 0.0 },
             active: true,
             cheap: false,
         })
@@ -135,7 +212,12 @@ fn loudness_from_rms(rms: f32) -> f32 {
 
 /// A repeated meter is the same window, not a stretch of silence.
 /// A wake latch with an empty meter still counts as sound so the cheap scan can resume.
-pub(crate) fn fresh_window(fresh: bool, rms: f32, bass: f32, wake: bool) -> Option<(f32, f32, bool)> {
+pub(crate) fn fresh_window(
+    fresh: bool,
+    rms: f32,
+    bass: f32,
+    wake: bool,
+) -> Option<(f32, f32, bool)> {
     if !fresh && !wake {
         return None;
     }
@@ -150,15 +232,7 @@ fn emit_state(app: &AppHandle, state: &MusicSwayState) {
 
 #[cfg(target_os = "macos")]
 fn emit_frame(app: &AppHandle, frame: MusicFrame) {
-    let _ = app.emit(
-        "music-sway",
-        MusicSwayEvent {
-            loudness: (frame.loudness * 1000.0).round() / 1000.0,
-            bass: (frame.bass * 1000.0).round() / 1000.0,
-            beat: frame.beat,
-            active: frame.active,
-        },
-    );
+    let _ = app.emit("music-sway", frame);
 }
 
 pub fn capability() -> MusicSwayState {
@@ -250,10 +324,7 @@ mod mac {
     }
 
     pub fn is_running() -> bool {
-        session()
-            .lock()
-            .map(|s| s.join.is_some())
-            .unwrap_or(false)
+        session().lock().map(|s| s.join.is_some()).unwrap_or(false)
     }
 
     fn stop_locked(session: &mut Session) {
@@ -330,7 +401,9 @@ mod mac {
             beat: false,
             active: false,
             cheap: false,
+            ..MusicFrame::default()
         };
+        let mut last_analysis = Instant::now();
         let mut last_emit_at = Instant::now() - Duration::from_secs(1);
         while !stop.load(Ordering::Relaxed) {
             let cheap = analyzer.cheap();
@@ -353,7 +426,7 @@ mod mac {
                 seq: 0,
             };
             unsafe { music_tap_read(&mut meters) };
-            let wake = unsafe { music_tap_take_sound() } == 1 || meters.peak > 0.003;
+            let wake = unsafe { music_tap_take_sound() } == 1;
             let fresh = meters.seq != 0 && meters.seq != last_seq;
             if fresh {
                 last_seq = meters.seq;
@@ -361,7 +434,9 @@ mod mac {
             let Some((rms, bass, wake)) = fresh_window(fresh, meters.rms, meters.bass, wake) else {
                 continue;
             };
-            let dt = if cheap { CHEAP_POLL_MS } else { ANALYSIS_MS };
+            let now = Instant::now();
+            let dt = (now - last_analysis).as_millis().min(u32::MAX as u128) as u32;
+            last_analysis = now;
             if let Some(frame) = analyzer.push(rms, bass, wake, dt) {
                 let changed = frame.beat
                     || frame.active != last_emit.active
@@ -369,7 +444,11 @@ mod mac {
                     || (frame.loudness - last_emit.loudness).abs() > 0.01
                     || (frame.bass - last_emit.bass).abs() > 0.01;
                 let heartbeat = last_emit_at.elapsed() >= Duration::from_millis(500);
-                if changed || heartbeat {
+                if frame.beat
+                    || frame.active != last_emit.active
+                    || heartbeat
+                    || (changed && last_emit_at.elapsed() >= Duration::from_millis(100))
+                {
                     emit_frame(&app, frame);
                     last_emit = frame;
                     last_emit_at = Instant::now();
@@ -385,6 +464,7 @@ mod mac {
                 beat: false,
                 active: false,
                 cheap: true,
+                ..MusicFrame::default()
             },
         );
     }
@@ -423,7 +503,10 @@ mod tests {
         assert!(saw_idle, "silence should emit one idle frame");
         assert!(analyzer.cheap());
         let resumed = analyzer.push(0.0, 0.0, true, 200);
-        assert!(resumed.is_some(), "a sound latch should leave the cheap path");
+        assert!(
+            resumed.is_some(),
+            "a sound latch should leave the cheap path"
+        );
         assert!(!analyzer.cheap());
     }
 
@@ -432,13 +515,64 @@ mod tests {
         assert!(fresh_window(false, 0.0, 0.0, false).is_none());
         let woke = fresh_window(false, 0.0, 0.0, true).expect("a wake latch is sound");
         assert!(woke.0 >= 0.01);
-        let quiet = fresh_window(true, 0.001, 0.001, false).expect("a fresh quiet window still counts");
+        let quiet =
+            fresh_window(true, 0.001, 0.001, false).expect("a fresh quiet window still counts");
         assert!(quiet.0 < 0.003);
+    }
+
+    #[test]
+    fn locks_to_quiet_and_accented_metronomes() {
+        for bpm in [80, 120, 160] {
+            let mut analyzer = MusicAnalyzer::new();
+            let mut count = 0;
+            let mut last_index = -1;
+            for t in (0..12_000).step_by(20) {
+                let index = t * bpm / 60_000;
+                let pulse = index != last_index;
+                last_index = index;
+                let level = if pulse {
+                    if index % 4 == 0 {
+                        0.022
+                    } else {
+                        0.008
+                    }
+                } else {
+                    0.001
+                };
+                let frame = analyzer.push(level, level, false, 20).unwrap();
+                assert_eq!(frame.beat, pulse);
+                if pulse {
+                    count += 1;
+                    if count >= 4 {
+                        assert!(!frame.accent_only);
+                        assert!((frame.period_ms - 60_000.0 / bpm as f32).abs() < 20.0);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn off_grid_accent_missing_beat_and_tempo_change() {
+        let mut clock = BeatClock::default();
+        for t in [20, 520, 1020, 1520, 1740] {
+            clock.observe(t, true);
+        }
+        assert_eq!(clock.anchor, 1520);
+        clock.observe(2520, true);
+        assert_eq!(clock.anchor, 2520);
+        for t in [2920, 3320, 3720, 4120] {
+            clock.observe(t, true);
+        }
+        assert!((clock.period - 400.0).abs() < 10.0);
+        clock.observe(5020, false);
+        assert_eq!(clock.period, 0.0);
     }
 
     #[test]
     fn quiet_windows_are_not_beats() {
         let mut analyzer = MusicAnalyzer::new();
+        analyzer.push(0.02, 0.01, false, 20); // initial onset
         for _ in 0..30 {
             if let Some(frame) = analyzer.push(0.02, 0.01, false, 20) {
                 assert!(!frame.beat);
