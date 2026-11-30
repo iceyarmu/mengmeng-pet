@@ -277,16 +277,7 @@ impl FramePublisher {
 pub fn capability() -> MusicSwayState {
     #[cfg(target_os = "macos")]
     {
-        let supported = mac::tap_supported();
-        MusicSwayState {
-            supported,
-            running: mac::is_running(),
-            hint: if supported {
-                String::new()
-            } else {
-                "unavailable".into()
-            },
-        }
+        mac::state()
     }
     #[cfg(windows)]
     {
@@ -324,8 +315,8 @@ pub fn set_enabled(app: &AppHandle, enabled: bool) {
 #[cfg(target_os = "macos")]
 mod mac {
     use super::*;
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::{Arc, Mutex};
+    use std::sync::atomic::{AtomicU8, Ordering};
+    use std::sync::{mpsc, Mutex};
     use std::thread::{self, JoinHandle};
     use std::time::{Duration, Instant};
 
@@ -343,117 +334,116 @@ mod mac {
         fn music_tap_available() -> i32;
         fn music_tap_start() -> i32;
         fn music_tap_stop();
+        fn music_tap_route_changed() -> i32;
         fn music_tap_set_cheap(cheap: i32);
         fn music_tap_take_sound() -> i32;
         fn music_tap_read(out: *mut MusicTapMeters);
     }
 
-    struct Session {
-        stop: Arc<AtomicBool>,
-        join: Option<JoinHandle<()>>,
+    struct Worker {
+        stop: mpsc::Sender<()>,
+        join: JoinHandle<()>,
     }
 
-    fn session() -> &'static Mutex<Session> {
-        static SESSION: std::sync::OnceLock<Mutex<Session>> = std::sync::OnceLock::new();
-        SESSION.get_or_init(|| {
-            Mutex::new(Session {
-                stop: Arc::new(AtomicBool::new(true)),
-                join: None,
-            })
-        })
-    }
+    static WORKER: Mutex<Option<Worker>> = Mutex::new(None);
+    const OFF: u8 = 0;
+    const RUNNING: u8 = 1;
+    const WAITING: u8 = 2;
+    static STATUS: AtomicU8 = AtomicU8::new(OFF);
 
-    pub fn tap_supported() -> bool {
-        unsafe { music_tap_available() == 1 }
-    }
-
-    pub fn is_running() -> bool {
-        session().lock().map(|s| s.join.is_some()).unwrap_or(false)
-    }
-
-    fn stop_locked(session: &mut Session) {
-        session.stop.store(true, Ordering::Relaxed);
-        if let Some(join) = session.join.take() {
-            let _ = join.join();
-        }
-        unsafe { music_tap_stop() };
-    }
-
-    pub fn set_enabled(app: AppHandle, enabled: bool) {
-        let mut session = match session().lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        stop_locked(&mut session);
-        if !enabled {
-            emit_state(
-                &app,
-                &MusicSwayState {
-                    supported: tap_supported(),
-                    running: false,
-                    hint: String::new(),
-                },
-            );
-            return;
-        }
-        if !tap_supported() {
-            emit_state(
-                &app,
-                &MusicSwayState {
-                    supported: false,
-                    running: false,
-                    hint: "unavailable".into(),
-                },
-            );
-            return;
-        }
-        let code = unsafe { music_tap_start() };
-        if code != 0 {
-            unsafe { music_tap_stop() };
-            emit_state(
-                &app,
-                &MusicSwayState {
-                    supported: true,
-                    running: false,
-                    hint: String::new(),
-                },
-            );
-            return;
-        }
-
-        let stop = Arc::new(AtomicBool::new(false));
-        session.stop = Arc::clone(&stop);
-        let app_thread = app.clone();
-        session.join = Some(thread::spawn(move || analyze_loop(app_thread, stop)));
-        emit_state(
-            &app,
-            &MusicSwayState {
-                supported: true,
-                running: true,
-                hint: String::new(),
+    pub(super) fn state() -> MusicSwayState {
+        let supported = unsafe { music_tap_available() == 1 };
+        let status = STATUS.load(Ordering::Acquire);
+        MusicSwayState {
+            supported,
+            running: status == RUNNING,
+            hint: if !supported {
+                "unavailable".into()
+            } else if status == WAITING {
+                "playback-device".into()
+            } else {
+                String::new()
             },
-        );
+        }
     }
 
-    fn analyze_loop(app: AppHandle, stop: Arc<AtomicBool>) {
+    fn set_status(app: &AppHandle, status: u8) {
+        if STATUS.swap(status, Ordering::AcqRel) != status {
+            emit_state(app, &state());
+        }
+    }
+
+    pub(super) fn set_enabled(app: AppHandle, enabled: bool) {
+        let mut worker = WORKER.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(old) = worker.take() {
+            drop(old.stop);
+            let _ = old.join.join();
+        }
+        if enabled && state().supported {
+            let (stop, rx) = mpsc::channel();
+            let join = thread::spawn(move || run(&app, rx));
+            *worker = Some(Worker { stop, join });
+        } else {
+            set_status(&app, OFF);
+        }
+    }
+
+    fn run(app: &AppHandle, stop: mpsc::Receiver<()>) {
+        let mut retry = Duration::from_millis(250);
+        let mut was_running = false;
+        loop {
+            let code = unsafe { music_tap_start() };
+            if code == 0 {
+                was_running = true;
+                set_status(app, RUNNING);
+                let route_changed = analyze_loop(app, &stop);
+                unsafe { music_tap_stop() };
+                emit_frame(app, MusicFrame::default());
+                if !route_changed {
+                    break;
+                }
+                retry = Duration::from_millis(250);
+            } else {
+                unsafe { music_tap_stop() };
+                // Unsupported APIs or an initial tap creation denial require user action.
+                if (-3..=-1).contains(&code) || (code == -4 && !was_running) {
+                    break;
+                }
+            }
+            set_status(app, WAITING);
+            if stop.recv_timeout(retry) != Err(mpsc::RecvTimeoutError::Timeout) {
+                break;
+            }
+            retry = (retry * 2).min(Duration::from_secs(4));
+        }
+        set_status(app, OFF);
+    }
+
+    // Returns true to rebind, false when the user disabled capture.
+    fn analyze_loop(app: &AppHandle, stop: &mpsc::Receiver<()>) -> bool {
         let mut analyzer = MusicAnalyzer::new();
         let mut last_seq = 0u32;
         let mut cheap_applied = false;
         let mut publisher = FramePublisher::new();
         let mut last_analysis = Instant::now();
-        while !stop.load(Ordering::Relaxed) {
+        let mut last_route_check = last_analysis;
+        loop {
             let cheap = analyzer.cheap();
             if cheap != cheap_applied {
                 unsafe { music_tap_set_cheap(if cheap { 1 } else { 0 }) };
                 cheap_applied = cheap;
             }
-            thread::sleep(Duration::from_millis(if cheap {
-                CHEAP_POLL_MS.into()
-            } else {
-                ANALYSIS_MS.into()
-            }));
-            if stop.load(Ordering::Relaxed) {
-                break;
+            let poll_ms = if cheap { CHEAP_POLL_MS } else { ANALYSIS_MS };
+            if stop.recv_timeout(Duration::from_millis(poll_ms.into()))
+                != Err(mpsc::RecvTimeoutError::Timeout)
+            {
+                return false;
+            }
+            if last_route_check.elapsed() >= Duration::from_millis(500) {
+                if unsafe { music_tap_route_changed() != 0 } {
+                    return true;
+                }
+                last_route_check = Instant::now();
             }
             let mut meters = MusicTapMeters {
                 rms: 0.0,
@@ -473,21 +463,9 @@ mod mac {
             let dt = (now - last_analysis).as_millis().min(u32::MAX as u128) as u32;
             last_analysis = now;
             if let Some(frame) = analyzer.push(rms, bass, wake, dt) {
-                publisher.publish(&app, frame);
+                publisher.publish(app, frame);
             }
         }
-        unsafe { music_tap_set_cheap(0) };
-        emit_frame(
-            &app,
-            MusicFrame {
-                loudness: 0.0,
-                bass: 0.0,
-                beat: false,
-                active: false,
-                cheap: true,
-                ..MusicFrame::default()
-            },
-        );
     }
 }
 

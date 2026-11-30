@@ -3179,6 +3179,7 @@ export class KuroCatEngine3D {
     // Sleep particles continue drawing at the idle rate.
     const busy =
       this.elapsed - this.lastInput < 3.0 ||
+      (!this.asleep && this.bearActive && this.music.isListening(nowMs)) ||
       this.elapsed - this.cursorActiveAt < 2.4 ||
       this.isCross ||
       this.petting ||
@@ -3737,7 +3738,12 @@ export class KuroCatEngine3D {
   }
 
   public setMusicSwaySample(sample: MusicSwaySample): void {
-    if (this.bearActive) this.music.setSample(sample);
+    if (!this.bearActive) return;
+    const now = performance.now();
+    this.music.setSample(sample, now);
+    if (this.isIdlePacing && (!this.asleep || this.autoSleeping) && this.music.isListening(now)) {
+      this.wakeRendering();
+    }
   }
 
   /** Dev preview: synthetic 120 BPM levels, no system audio. */

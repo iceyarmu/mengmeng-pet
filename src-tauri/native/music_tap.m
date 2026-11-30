@@ -40,6 +40,11 @@ static DestroyTapFn g_destroy_tap = NULL;
 static AudioDeviceIOProcID g_proc = NULL;
 static AudioObjectID g_aggregate = 0;
 static AudioObjectID g_tap = 0;
+static AudioDeviceID g_output = kAudioObjectUnknown;
+static const AudioObjectPropertyAddress kDefaultOutput = {
+    kAudioHardwarePropertyDefaultOutputDevice, kAudioObjectPropertyScopeGlobal, 0};
+static _Atomic int g_route_changed = 0;
+static BOOL g_watching_route = NO;
 static void *g_tap_obj = NULL;
 
 static _Atomic float g_rms = 0;
@@ -267,7 +272,23 @@ static void reset_meters(void) {
   atomic_store_explicit(&g_seq, 0, memory_order_relaxed);
 }
 
+static OSStatus output_changed(AudioObjectID object, UInt32 count,
+                               const AudioObjectPropertyAddress addresses[], void *context) {
+  for (UInt32 i = 0; i < count; i++) {
+    if (addresses[i].mSelector == kAudioHardwarePropertyDefaultOutputDevice) {
+      atomic_store_explicit(&g_route_changed, 1, memory_order_relaxed);
+      break;
+    }
+  }
+  return noErr;
+}
+
 static void destroy_graph(void) {
+  if (g_watching_route) {
+    AudioObjectRemovePropertyListener(kAudioObjectSystemObject, &kDefaultOutput, output_changed, NULL);
+    g_watching_route = NO;
+  }
+  g_output = kAudioObjectUnknown;
   if (g_aggregate && g_proc) {
     AudioDeviceStop(g_aggregate, g_proc);
     AudioDeviceDestroyIOProcID(g_aggregate, g_proc);
@@ -312,18 +333,25 @@ static void apply_format(const AudioStreamBasicDescription *fmt, double rate) {
 
 }
 
-static NSString *default_output_uid(void) {
-  AudioObjectPropertyAddress addr = {kAudioHardwarePropertyDefaultOutputDevice, kAudioObjectPropertyScopeGlobal, 0};
+static AudioDeviceID default_output(void) {
   AudioDeviceID device = kAudioObjectUnknown;
   UInt32 size = sizeof(device);
-  OSStatus st = AudioObjectGetPropertyData(kAudioObjectSystemObject, &addr, 0, NULL, &size, &device);
-  if (st != noErr || device == kAudioObjectUnknown) {
-    return nil;
-  }
+  OSStatus st = AudioObjectGetPropertyData(kAudioObjectSystemObject, &kDefaultOutput, 0, NULL, &size, &device);
+  return st == noErr ? device : kAudioObjectUnknown;
+}
+
+// Checked by the analysis worker even while silent. The notification also
+// catches an A -> B -> A switch between checks that ends on the same device.
+int music_tap_route_changed(void) {
+  return atomic_load_explicit(&g_route_changed, memory_order_relaxed) || default_output() != g_output;
+}
+
+static NSString *output_uid_for_device(AudioDeviceID device) {
+  if (device == kAudioObjectUnknown) return nil;
   AudioObjectPropertyAddress uid_addr = {kAudioDevicePropertyDeviceUID, kAudioObjectPropertyScopeGlobal, 0};
   CFStringRef uid = NULL;
-  size = sizeof(uid);
-  st = AudioObjectGetPropertyData(device, &uid_addr, 0, NULL, &size, &uid);
+  UInt32 size = sizeof(uid);
+  OSStatus st = AudioObjectGetPropertyData(device, &uid_addr, 0, NULL, &size, &uid);
   if (st != noErr || !uid) {
     return nil;
   }
@@ -385,6 +413,13 @@ int music_tap_start(void) {
   }
 
   @autoreleasepool {
+    atomic_store_explicit(&g_route_changed, 0, memory_order_relaxed);
+    g_watching_route = AudioObjectAddPropertyListener(kAudioObjectSystemObject, &kDefaultOutput,
+                                                       output_changed, NULL) == noErr;
+    g_output = default_output();
+    NSString *output_uid = output_uid_for_device(g_output);
+    if (output_uid.length == 0) return -9;
+
     AudioObjectID self_obj = process_object_for_pid(getpid());
     NSArray *exclude = self_obj != kAudioObjectUnknown ? @[ @(self_obj) ] : @[];
 
@@ -429,9 +464,6 @@ int music_tap_start(void) {
     if (st != noErr || tap_id == kAudioObjectUnknown) return -4;
     g_tap = tap_id;
     g_tap_obj = (__bridge_retained void *)tap;
-
-    NSString *output_uid = default_output_uid();
-    if (output_uid.length == 0) return -9;
 
     NSString *agg_uid = [[NSUUID UUID] UUIDString];
     // Auto-start must be NO. YES returns noErr and then never calls the IO proc

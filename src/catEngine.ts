@@ -1748,7 +1748,12 @@ export class KuroCatEngine {
   }
 
   public setMusicSwaySample(sample: MusicSwaySample): void {
-    if (this.customSkin && isBearSkin(this.customSkin)) this.music.setSample(sample);
+    if (!isBearSkin(this.customSkin)) return;
+    const now = performance.now();
+    this.music.setSample(sample, now);
+    if (this.idleFrameTimer !== null && (!this.asleep || this.autoSleeping) && this.music.isListening(now)) {
+      this.wakeRendering();
+    }
   }
 
   /** Dev preview: synthetic 120 BPM levels, no system audio. */
@@ -2424,6 +2429,7 @@ export class KuroCatEngine {
       Math.hypot(this.rightPaw.pos.x - this.rightPaw.target.x, this.rightPaw.pos.y - this.rightPaw.target.y) > 1.5;
     const hasActiveAction =
       now - this.lastActionAt < ACTION_RENDER_AFTER_MS ||
+      (!this.asleep && isBearSkin(this.customSkin) && this.music.isListening(now)) ||
       pawAnimating ||
       this.heldKeys.size > 0 ||
       this.catTail.heldVks.size > 0 ||
@@ -2628,6 +2634,10 @@ export class KuroCatEngine {
   private wakeAction(now = performance.now()): void {
     this.lastActionAt = Math.max(this.lastActionAt, now);
     this.lastAmbientAt = Math.max(this.lastAmbientAt, now);
+    this.wakeRendering();
+  }
+
+  private wakeRendering(): void {
     // Interrupt slower ambient/idle/sleep timers immediately on real action,
     // without defeating active 60/30 FPS action pacing timers.
     if (this.idleFrameTimer === null || this.pacingTier === 'action') return;
