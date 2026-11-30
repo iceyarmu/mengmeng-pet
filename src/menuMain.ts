@@ -74,6 +74,7 @@ interface AppSettings {
   statusBubblesCollapsed?: boolean;
   treatFlavor?: TreatFlavor;
   treatFedCount?: number;
+  musicSway?: boolean;
 }
 
 interface UpdateInfo {
@@ -219,6 +220,7 @@ let settings: AppSettings = {
   language: 'auto',
   treatFlavor: 'tuna',
   treatFedCount: 0,
+  musicSway: false,
 };
 
 let catList: CatSkinConfig[] = [...DEFAULT_BUILTIN_CATS];
@@ -688,6 +690,40 @@ function syncDisplaySelectorUI(): void {
   syncDisplaySelectTooltip();
 }
 
+let musicSwaySupported = false;
+let musicSwayHint = '';
+
+function syncMusicSwayControl(): void {
+  const btn = document.getElementById('sw-music-sway') as HTMLButtonElement | null;
+  const hint = document.getElementById('music-sway-hint');
+  if (btn) {
+    btn.disabled = !musicSwaySupported;
+    btn.classList.toggle('is-disabled', !musicSwaySupported);
+    btn.classList.toggle('is-on', Boolean(settings.musicSway) && musicSwaySupported);
+    btn.setAttribute('aria-checked', Boolean(settings.musicSway) && musicSwaySupported ? 'true' : 'false');
+  }
+  if (!hint) return;
+  const text = !musicSwaySupported
+    ? t('menu.music_sway_unavailable')
+    : musicSwayHint.startsWith('permission')
+      ? t('menu.music_sway_permission')
+      : '';
+  hint.textContent = text;
+  hint.hidden = text.length === 0;
+}
+
+async function refreshMusicSwayCapability(): Promise<void> {
+  try {
+    const cap = await invoke<{ supported: boolean; running: boolean; hint: string }>('music_sway_capability');
+    musicSwaySupported = Boolean(cap.supported);
+    musicSwayHint = cap.hint || '';
+  } catch {
+    musicSwaySupported = false;
+    musicSwayHint = 'unavailable';
+  }
+  syncUI();
+}
+
 function syncUI(): void {
   setActiveLocale(settings.language, resolvedBackendLocale);
   applyDomTranslations();
@@ -708,6 +744,7 @@ function syncUI(): void {
 
   setToggleSwitch('sw-privacy', settings.privacyPasswordGuard !== false);
   setToggleSwitch('sw-bubbles', settings.showKeyBubbles);
+  syncMusicSwayControl();
   const statusBubblesLabel = document.getElementById('status-bubbles-label');
   if (statusBubblesLabel) {
     statusBubblesLabel.textContent = t(
@@ -1363,6 +1400,10 @@ async function bootstrap(): Promise<void> {
         case 'toggle-bubbles':
           void applySettingsPatch({ showKeyBubbles: !settings.showKeyBubbles });
           break;
+        case 'toggle-music-sway':
+          if (!musicSwaySupported) break;
+          void applySettingsPatch({ musicSway: settings.musicSway !== true });
+          break;
         case 'toggle-status-bubbles':
           void applySettingsPatch({ statusBubblesCollapsed: settings.statusBubblesCollapsed !== true });
           break;
@@ -1691,6 +1732,7 @@ async function bootstrap(): Promise<void> {
       })),
     ]);
     settings = loadedSettings;
+    void refreshMusicSwayCapability();
     if (
       settings.catBreed === 'xiong-xiong' &&
       !settings.bearHeadsetChosen &&
@@ -2006,6 +2048,12 @@ async function bootstrap(): Promise<void> {
   }
 
   if (!inTauri) return;
+
+  await listen<{ supported?: boolean; hint?: string }>('music-sway-state', (ev) => {
+    if (typeof ev.payload?.supported === 'boolean') musicSwaySupported = ev.payload.supported;
+    musicSwayHint = ev.payload?.hint ?? '';
+    syncUI();
+  });
 
   await listen<AppSettings>('kuro-settings', (ev) => {
     const prevWinDisplayId = settings.windowsDisplayId ?? null;

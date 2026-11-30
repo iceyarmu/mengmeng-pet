@@ -98,6 +98,8 @@ interface AppSettings {
   statusBubblesCollapsed?: boolean;
   treatFlavor?: TreatFlavor;
   treatFedCount?: number;
+  /** Bear head follows system music. Off until the user opts in. macOS 14.2+ only. */
+  musicSway?: boolean;
 }
 
 type InputEvent =
@@ -223,6 +225,7 @@ let settings: AppSettings = {
   language: 'auto',
   treatFlavor: 'tuna',
   treatFedCount: 0,
+  musicSway: false,
 };
 
 let catList: CatSkinConfig[] = [...DEFAULT_BUILTIN_CATS];
@@ -804,6 +807,7 @@ function syncEngine3DState(): void {
   engine3d.setFpsCap(settings.fpsCap === 30 ? 30 : 0);
   engine3d.setPeekEdge(engine.getPeekEdge());
   engine3d.resize();
+  if (devMusicDemo) engine3d.setMusicSwayDemo(true);
 }
 
 function activateRenderEngine(): void {
@@ -1008,6 +1012,44 @@ function applyPetOpacity(opacityVal: number | undefined): void {
 
 let adminStatus: { supported: boolean; elevated: boolean } = { supported: false, elevated: false };
 
+let musicSwaySupported = false;
+let musicSwayHint = '';
+const devMusicDemo = import.meta.env.DEV && new URLSearchParams(window.location.search).has('musicDemo');
+
+function applyMusicSample(sample: { loudness: number; bass: number; beat: boolean }): void {
+  engine.setMusicSwaySample(sample);
+  engine3d?.setMusicSwaySample(sample);
+}
+
+function syncMusicSwayControl(): void {
+  const btn = document.getElementById('btn-music-sway') as HTMLButtonElement | null;
+  const hint = document.getElementById('music-sway-hint');
+  if (btn) {
+    btn.disabled = !musicSwaySupported;
+    btn.classList.toggle('is-disabled', !musicSwaySupported);
+  }
+  if (!hint) return;
+  const text = !musicSwaySupported
+    ? t('menu.music_sway_unavailable')
+    : musicSwayHint.startsWith('permission')
+      ? t('menu.music_sway_permission')
+      : '';
+  hint.textContent = text;
+  hint.hidden = text.length === 0;
+}
+
+async function refreshMusicSwayCapability(): Promise<void> {
+  try {
+    const cap = await invoke<{ supported: boolean; running: boolean; hint: string }>('music_sway_capability');
+    musicSwaySupported = Boolean(cap.supported);
+    musicSwayHint = cap.hint || '';
+  } catch {
+    musicSwaySupported = false;
+    musicSwayHint = 'unavailable';
+  }
+  syncMenuUI();
+}
+
 function syncMenuUI(): void {
   setActiveLocale(settings.language, resolvedBackendLocale);
   applyDomTranslations();
@@ -1029,6 +1071,8 @@ function syncMenuUI(): void {
   };
   setCheck('chk-privacy', settings.privacyPasswordGuard !== false);
   setCheck('chk-bubbles', settings.showKeyBubbles);
+  setCheck('chk-music-sway', Boolean(settings.musicSway) && musicSwaySupported);
+  syncMusicSwayControl();
   const bubblesCollapsed = settings.statusBubblesCollapsed === true;
   const statusBubblesLabel = document.getElementById('status-bubbles-label');
   if (statusBubblesLabel) {
@@ -1771,6 +1815,7 @@ async function triggerManualUpdateCheck(): Promise<void> {
 
 async function bootstrap(): Promise<void> {
   engine.start();
+  if (devMusicDemo) engine.setMusicSwayDemo(true);
 
   // Hide Windows-only desktop shortcut button on non-Windows platforms (macOS / Linux)
   if (!isWindowsPlatform()) {
@@ -1804,6 +1849,7 @@ async function bootstrap(): Promise<void> {
       resolvedBackendLocale = resolvedLoc;
     }
     syncMenuUI();
+    void refreshMusicSwayCapability();
   } catch (err) {
     console.error('Failed to load settings or cats:', err);
   }
@@ -1970,11 +2016,27 @@ async function bootstrap(): Promise<void> {
     });
   }
 
+  await listen<{ loudness: number; bass: number; beat: boolean }>('music-sway', (ev) => {
+    applyMusicSample({
+      loudness: Number(ev.payload?.loudness) || 0,
+      bass: Number(ev.payload?.bass) || 0,
+      beat: Boolean(ev.payload?.beat),
+    });
+  });
+  await listen<{ supported?: boolean; hint?: string }>('music-sway-state', (ev) => {
+    if (typeof ev.payload?.supported === 'boolean') musicSwaySupported = ev.payload.supported;
+    musicSwayHint = ev.payload?.hint ?? '';
+    syncMenuUI();
+  });
+
   await listen<AppSettings>('kuro-settings', (ev) => {
     const prevLock = lastKnownLockState;
     const prevRenderMode = settings.renderMode;
     settings = ev.payload;
     ensureBearHeadset();
+    if (!settings.musicSway && !devMusicDemo) {
+      applyMusicSample({ loudness: 0, bass: 0, beat: false });
+    }
     if (prevRenderMode === '2d' && settings.renderMode !== '2d') {
       webgl3dUnavailable = false;
     }
@@ -3368,6 +3430,10 @@ async function bootstrap(): Promise<void> {
         break;
       case 'toggle-bubbles':
         void applySettingsPatch({ showKeyBubbles: !settings.showKeyBubbles });
+        break;
+      case 'toggle-music-sway':
+        if (!musicSwaySupported) break;
+        void applySettingsPatch({ musicSway: settings.musicSway !== true });
         break;
       case 'toggle-status-bubbles':
         void applySettingsPatch({ statusBubblesCollapsed: settings.statusBubblesCollapsed !== true });

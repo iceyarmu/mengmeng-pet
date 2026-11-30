@@ -1,0 +1,424 @@
+//! Bear music sway. macOS 14.2+ listens to system output through a process tap
+//! and emits a few levels. Other platforms report the feature as unavailable.
+//! Nothing is written to disk and no waveform leaves this module.
+
+use serde::Serialize;
+use tauri::{AppHandle, Emitter};
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+const SILENCE_RMS: f32 = 0.0045;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+const SILENCE_FOR_MS: u32 = 1500;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+const MIN_BEAT_GAP_MS: u32 = 280;
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MusicSwayState {
+    pub supported: bool,
+    pub running: bool,
+    pub hint: String,
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MusicFrame {
+    pub loudness: f32,
+    pub bass: f32,
+    pub beat: bool,
+    pub active: bool,
+    pub cheap: bool,
+}
+
+#[cfg(target_os = "macos")]
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MusicSwayEvent {
+    loudness: f32,
+    bass: f32,
+    beat: bool,
+    active: bool,
+}
+
+/// 20 ms windows in, a beat/loudness decision out. Pure so Linux tests can run it.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[derive(Debug)]
+pub struct MusicAnalyzer {
+    prev_bass: f32,
+    clock_ms: u32,
+    last_beat_ms: u32,
+    silence_ms: u32,
+    cheap: bool,
+    told_idle: bool,
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+impl MusicAnalyzer {
+    pub fn new() -> Self {
+        Self {
+            prev_bass: 0.0,
+            clock_ms: 0,
+            last_beat_ms: 0,
+            silence_ms: 0,
+            cheap: false,
+            told_idle: false,
+        }
+    }
+
+    pub fn cheap(&self) -> bool {
+        self.cheap
+    }
+
+    /// `sound_latch` is set by the cheap IO scan when energy returns.
+    /// `None` means "stay quiet, don't emit".
+    pub fn push(&mut self, rms: f32, bass: f32, sound_latch: bool, dt_ms: u32) -> Option<MusicFrame> {
+        let dt_ms = dt_ms.max(1);
+        self.clock_ms = self.clock_ms.saturating_add(dt_ms);
+        if self.cheap {
+            if sound_latch || rms > SILENCE_RMS || bass > SILENCE_RMS {
+                self.cheap = false;
+                self.silence_ms = 0;
+                self.told_idle = false;
+                self.prev_bass = bass;
+            } else {
+                return None;
+            }
+        }
+
+        let flux = (bass - self.prev_bass).max(0.0);
+        self.prev_bass = bass;
+        let since_beat = self.clock_ms.saturating_sub(self.last_beat_ms);
+        let beat = flux > 0.012 && bass > 0.02 && rms > 0.008 && since_beat > MIN_BEAT_GAP_MS;
+        if beat {
+            self.last_beat_ms = self.clock_ms;
+        }
+
+        let silent = rms < SILENCE_RMS && bass < SILENCE_RMS;
+        if silent {
+            self.silence_ms = self.silence_ms.saturating_add(dt_ms);
+            if self.silence_ms >= SILENCE_FOR_MS {
+                self.cheap = true;
+                if !self.told_idle {
+                    self.told_idle = true;
+                    return Some(MusicFrame {
+                        loudness: 0.0,
+                        bass: 0.0,
+                        beat: false,
+                        active: false,
+                        cheap: true,
+                    });
+                }
+                return None;
+            }
+        } else {
+            self.silence_ms = 0;
+            self.told_idle = false;
+        }
+
+        Some(MusicFrame {
+            loudness: loudness_from_rms(rms),
+            bass: loudness_from_rms(bass * 1.35),
+            beat,
+            active: true,
+            cheap: false,
+        })
+    }
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn loudness_from_rms(rms: f32) -> f32 {
+    if !rms.is_finite() || rms <= 0.0 {
+        return 0.0;
+    }
+    (1.0 - (-rms * 22.0).exp()).clamp(0.0, 1.0)
+}
+
+fn emit_state(app: &AppHandle, state: &MusicSwayState) {
+    let _ = app.emit("music-sway-state", state);
+}
+
+#[cfg(target_os = "macos")]
+fn emit_frame(app: &AppHandle, frame: MusicFrame) {
+    let _ = app.emit(
+        "music-sway",
+        MusicSwayEvent {
+            loudness: (frame.loudness * 1000.0).round() / 1000.0,
+            bass: (frame.bass * 1000.0).round() / 1000.0,
+            beat: frame.beat,
+            active: frame.active,
+        },
+    );
+}
+
+pub fn capability() -> MusicSwayState {
+    #[cfg(target_os = "macos")]
+    {
+        let supported = mac::tap_supported();
+        MusicSwayState {
+            supported,
+            running: mac::is_running(),
+            hint: if supported {
+                String::new()
+            } else {
+                "unavailable".into()
+            },
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        MusicSwayState {
+            supported: false,
+            running: false,
+            hint: "unavailable".into(),
+        }
+    }
+}
+
+pub fn set_enabled(app: &AppHandle, enabled: bool) {
+    #[cfg(target_os = "macos")]
+    mac::set_enabled(app.clone(), enabled);
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = enabled;
+        emit_state(
+            app,
+            &MusicSwayState {
+                supported: false,
+                running: false,
+                hint: "unavailable".into(),
+            },
+        );
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod mac {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
+    use std::thread::{self, JoinHandle};
+    use std::time::Duration;
+
+    const ANALYSIS_MS: u32 = 20;
+    const CHEAP_POLL_MS: u32 = 200;
+
+    #[repr(C)]
+    struct MusicTapMeters {
+        rms: f32,
+        bass: f32,
+        peak: f32,
+        seq: u32,
+    }
+
+    unsafe extern "C" {
+        fn music_tap_available() -> i32;
+        fn music_tap_start() -> i32;
+        fn music_tap_stop();
+        fn music_tap_set_cheap(cheap: i32);
+        fn music_tap_take_sound() -> i32;
+        fn music_tap_read(out: *mut MusicTapMeters);
+        fn music_tap_last_status() -> i32;
+    }
+
+    struct Session {
+        stop: Arc<AtomicBool>,
+        join: Option<JoinHandle<()>>,
+    }
+
+    fn session() -> &'static Mutex<Session> {
+        static SESSION: std::sync::OnceLock<Mutex<Session>> = std::sync::OnceLock::new();
+        SESSION.get_or_init(|| {
+            Mutex::new(Session {
+                stop: Arc::new(AtomicBool::new(true)),
+                join: None,
+            })
+        })
+    }
+
+    pub fn tap_supported() -> bool {
+        unsafe { music_tap_available() == 1 }
+    }
+
+    pub fn is_running() -> bool {
+        session()
+            .lock()
+            .map(|s| s.join.is_some())
+            .unwrap_or(false)
+    }
+
+    fn stop_locked(session: &mut Session) {
+        session.stop.store(true, Ordering::Relaxed);
+        if let Some(join) = session.join.take() {
+            let _ = join.join();
+        }
+        unsafe { music_tap_stop() };
+    }
+
+    pub fn set_enabled(app: AppHandle, enabled: bool) {
+        let mut session = match session().lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        stop_locked(&mut session);
+        if !enabled {
+            emit_state(
+                &app,
+                &MusicSwayState {
+                    supported: tap_supported(),
+                    running: false,
+                    hint: String::new(),
+                },
+            );
+            return;
+        }
+        if !tap_supported() {
+            emit_state(
+                &app,
+                &MusicSwayState {
+                    supported: false,
+                    running: false,
+                    hint: "unavailable".into(),
+                },
+            );
+            return;
+        }
+        let code = unsafe { music_tap_start() };
+        if code != 0 {
+            let status = unsafe { music_tap_last_status() };
+            unsafe { music_tap_stop() };
+            emit_state(
+                &app,
+                &MusicSwayState {
+                    supported: true,
+                    running: false,
+                    hint: format!("permission:{status}"),
+                },
+            );
+            return;
+        }
+
+        let stop = Arc::new(AtomicBool::new(false));
+        session.stop = Arc::clone(&stop);
+        let app_thread = app.clone();
+        session.join = Some(thread::spawn(move || analyze_loop(app_thread, stop)));
+        emit_state(
+            &app,
+            &MusicSwayState {
+                supported: true,
+                running: true,
+                hint: String::new(),
+            },
+        );
+    }
+
+    fn analyze_loop(app: AppHandle, stop: Arc<AtomicBool>) {
+        let mut analyzer = MusicAnalyzer::new();
+        let mut last_seq = 0u32;
+        let mut cheap_applied = false;
+        let mut last_emit = MusicFrame {
+            loudness: -1.0,
+            bass: -1.0,
+            beat: false,
+            active: false,
+            cheap: false,
+        };
+        while !stop.load(Ordering::Relaxed) {
+            let cheap = analyzer.cheap();
+            if cheap != cheap_applied {
+                unsafe { music_tap_set_cheap(if cheap { 1 } else { 0 }) };
+                cheap_applied = cheap;
+            }
+            thread::sleep(Duration::from_millis(if cheap {
+                CHEAP_POLL_MS.into()
+            } else {
+                ANALYSIS_MS.into()
+            }));
+            if stop.load(Ordering::Relaxed) {
+                break;
+            }
+            let mut meters = MusicTapMeters {
+                rms: 0.0,
+                bass: 0.0,
+                peak: 0.0,
+                seq: 0,
+            };
+            unsafe { music_tap_read(&mut meters) };
+            let sound = unsafe { music_tap_take_sound() } == 1;
+            let fresh = meters.seq != last_seq;
+            last_seq = meters.seq;
+            let rms = if fresh { meters.rms } else { 0.0 };
+            let bass = if fresh { meters.bass } else { 0.0 };
+            let dt = if cheap { CHEAP_POLL_MS } else { ANALYSIS_MS };
+            if let Some(frame) = analyzer.push(rms, bass, sound || meters.peak > 0.02, dt) {
+                let changed = frame.beat
+                    || frame.active != last_emit.active
+                    || frame.cheap != last_emit.cheap
+                    || (frame.loudness - last_emit.loudness).abs() > 0.02
+                    || (frame.bass - last_emit.bass).abs() > 0.02;
+                if changed {
+                    emit_frame(&app, frame);
+                    last_emit = frame;
+                }
+            }
+        }
+        unsafe { music_tap_set_cheap(0) };
+        emit_frame(
+            &app,
+            MusicFrame {
+                loudness: 0.0,
+                bass: 0.0,
+                beat: false,
+                active: false,
+                cheap: true,
+            },
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn beats_follow_bass_pulses_without_a_rhythm_gate() {
+        let mut analyzer = MusicAnalyzer::new();
+        let mut beats = 0;
+        for i in 0..100 {
+            let bass = if i % 25 == 0 { 0.09 } else { 0.012 };
+            if let Some(frame) = analyzer.push(0.05, bass, false, 20) {
+                if frame.beat {
+                    beats += 1;
+                }
+            }
+        }
+        assert!(beats >= 3, "expected a nod on each pulse, got {beats}");
+    }
+
+    #[test]
+    fn silence_drops_to_cheap_and_a_latch_resumes() {
+        let mut analyzer = MusicAnalyzer::new();
+        let mut saw_idle = false;
+        for _ in 0..80 {
+            if let Some(frame) = analyzer.push(0.001, 0.001, false, 20) {
+                if !frame.active && frame.cheap {
+                    saw_idle = true;
+                }
+            }
+        }
+        assert!(saw_idle, "silence should emit one idle frame");
+        assert!(analyzer.cheap());
+        let resumed = analyzer.push(0.0, 0.0, true, 200);
+        assert!(resumed.is_some(), "a sound latch should leave the cheap path");
+        assert!(!analyzer.cheap());
+    }
+
+    #[test]
+    fn quiet_windows_are_not_beats() {
+        let mut analyzer = MusicAnalyzer::new();
+        for _ in 0..30 {
+            if let Some(frame) = analyzer.push(0.02, 0.01, false, 20) {
+                assert!(!frame.beat);
+            }
+        }
+    }
+}

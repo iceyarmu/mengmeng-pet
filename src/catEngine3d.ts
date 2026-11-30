@@ -24,6 +24,7 @@ import {
   type RenderStyle3D,
 } from './furShader3d';
 import { BearCostume3D, isBearSkin } from './bearCharacter';
+import { MusicSwayDriver, musicActGain, type MusicSwayPose, type MusicSwaySample } from './musicSway';
 import {
   KeyboardAndMouse3D,
   Spring1D,
@@ -1180,6 +1181,7 @@ export class KuroCatEngine3D {
   private tailKeyIdSet = new Set<string>(DEFAULT_TAIL_KEY_IDS);
   private bend = { x: 0, z: 0, squash: 0, bellySwell: 0 };
   private headRot = { pitch: -0.04, yaw: 0, roll: 0 };
+  private music = new MusicSwayDriver();
 
   private paws: { L: PawTrack3D; R: PawTrack3D };
   private tailTap = {
@@ -3728,6 +3730,20 @@ export class KuroCatEngine3D {
     });
   }
 
+  public setMusicSwaySample(sample: MusicSwaySample): void {
+    this.music.setSample(sample);
+  }
+
+  /** Dev preview: synthetic 120 BPM levels, no system audio. */
+  public setMusicSwayDemo(on: boolean): void {
+    this.music.setDemo(on);
+  }
+
+  /** Dev preview: hold the head at one sway pose. */
+  public setMusicSwayStill(pose: MusicSwayPose | null): void {
+    this.music.setStill(pose);
+  }
+
   public setHeadphones(active: boolean): void {
     const next = Boolean(active);
     if (next !== this.headsetOn) {
@@ -6241,9 +6257,25 @@ export class KuroCatEngine3D {
         ? Math.sin((1 - dizzyRem / 0.42) * Math.PI * 6) * 0.24 * (dizzyRem / 0.42)
         : 0;
 
-    this.headRot.pitch = this.sPitch.step(targetPitch, dt);
+    const musicPose = this.music.step(
+      dt,
+      performance.now(),
+      this.bearActive
+        ? musicActGain({
+            typing: t - this.lastKey < 0.4 ? 1 : 0,
+            dizzy: this.dizzyAmt,
+            treat: this.treatActive ? 1 : 0,
+            boop: this.boopAmt,
+            scruff: this.scruffAmt,
+            sleep: this.asleep ? 1 : this.sleepAmt,
+            chin: this.chinAmt,
+            groom: this.groomAmt,
+          })
+        : 0,
+    );
+    this.headRot.pitch = this.sPitch.step(targetPitch, dt) + musicPose.nod + musicPose.bob;
     this.headRot.yaw = this.sYaw.step(targetYaw, dt);
-    this.headRot.roll = this.sRoll.step(targetRoll, dt) + wakeShake + this.boopShake + dizzyRecoveryShake;
+    this.headRot.roll = this.sRoll.step(targetRoll, dt) + wakeShake + this.boopShake + dizzyRecoveryShake + musicPose.roll;
 
     // Deform one-piece body+head smoothly & sync headMount + optional collar!
     this.deformCatBody();

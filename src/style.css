@@ -2457,6 +2457,24 @@ html.win7-ulw-mode .floating-side-menu.scheme-a-menu {
   background: rgba(255, 255, 255, 0.05);
 }
 
+.toggle-row:disabled,
+.toggle-row.is-disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
+.music-sway-hint {
+  margin: 0 4px 6px;
+  font-size: 10.5px;
+  line-height: 1.35;
+  color: #9aa3b5;
+}
+
+.menu-item.is-disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
 .toggle-label-wrap {
   display: inline-flex;
   align-items: center;

@@ -16,6 +16,7 @@ mod mac_keycodes;
 #[cfg(target_os = "macos")]
 mod macos_window;
 mod mcp;
+mod music_sway;
 mod obs;
 mod privacy;
 mod tray;
@@ -1366,6 +1367,11 @@ fn get_agent_hooks_config(state: State<'_, AppState>) -> String {
     }
 }
 
+#[tauri::command]
+fn music_sway_capability() -> music_sway::MusicSwayState {
+    music_sway::capability()
+}
+
 /// Must be `async fn` + `spawn_blocking` so window resizes/topmost updates/IPC emits never
 /// re-enter Windows WebView2 COM STA synchronously inside `WebMessageReceived` (which deadlocks
 /// the Win32 message loop and ghosts `KuroCat Menu (未响应)`).
@@ -1425,6 +1431,7 @@ async fn update_settings(app: AppHandle, mut patch: AppSettings) -> Result<AppSe
             prev_pause_hotkey,
             prev_always_on_top,
             prev_yield_on_fullscreen,
+            prev_music_sway,
         ) = {
             let s = state.settings.lock().unwrap();
             (
@@ -1438,6 +1445,7 @@ async fn update_settings(app: AppHandle, mut patch: AppSettings) -> Result<AppSe
                 s.pause_hotkey.clone(),
                 s.always_on_top,
                 s.yield_on_fullscreen,
+                s.music_sway,
             )
         };
         patch.autostart_admin = cfg!(windows) && patch.autostart && patch.autostart_admin;
@@ -1515,6 +1523,9 @@ async fn update_settings(app: AppHandle, mut patch: AppSettings) -> Result<AppSe
             || (patch.live_capture_enabled && app.get_webview_window("live").is_none());
         if live_needs_sync {
             sync_live_capture_window(&app, patch.live_capture_enabled, &patch.keyboard_layout);
+        }
+        if patch.music_sway != prev_music_sway {
+            music_sway::set_enabled(&app, patch.music_sway);
         }
         let _ = app.emit("kuro-settings", patch.clone());
         if patch.language != prev_language {
@@ -8112,6 +8123,9 @@ pub fn run() {
                 obs::set_gamepad_state(active, raw);
             });
             obs::sync_obs_server(&handle, s.obs_enabled, s.obs_port);
+            if s.music_sway {
+                music_sway::set_enabled(&handle, true);
+            }
             if s.live_capture_enabled {
                 sync_live_capture_window(&handle, true, &s.keyboard_layout);
             }
@@ -8222,6 +8236,7 @@ pub fn run() {
             trigger_pet_emotion,
             get_app_version,
             update_settings,
+            music_sway_capability,
             set_autostart_mode,
             open_context_menu,
             close_context_menu,

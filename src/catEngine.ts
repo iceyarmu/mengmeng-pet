@@ -34,6 +34,7 @@ import {
   paintBearSleeve,
 } from './bearCharacter';
 import { bearGazePose } from './bearGaze';
+import { MusicSwayDriver, musicActGain, type MusicSwayPose, type MusicSwaySample } from './musicSway';
 import { bearHitZone } from './bearHit';
 import { DaFeiYuRenderer, type DaFeiYuLayout } from './dafeiyuRenderer';
 import { GAMEPAD_BTN, type GamepadInputState } from './gamepadTypes';
@@ -1742,6 +1743,20 @@ export class KuroCatEngine {
     this.wakeAction();
   }
 
+  public setMusicSwaySample(sample: MusicSwaySample): void {
+    this.music.setSample(sample);
+  }
+
+  /** Dev preview: synthetic 120 BPM levels, no system audio. */
+  public setMusicSwayDemo(on: boolean): void {
+    this.music.setDemo(on);
+  }
+
+  /** Dev preview: hold the head at one sway pose. */
+  public setMusicSwayStill(pose: MusicSwayPose | null): void {
+    this.music.setStill(pose);
+  }
+
   public setHeadphones(active: boolean): void {
     const next = Boolean(active);
     if (next !== this.headphonesOn) {
@@ -2140,6 +2155,8 @@ export class KuroCatEngine {
   // Spine-shear deformation state (exact measured flexible cat spine + playful typing body/head sway!)
   private spineLean = 0;    // -1 (mouse lean: head shifts -46px left while hips stay anchored!) .. +1
   private headTilt = 0;
+  private music = new MusicSwayDriver();
+  private musicHeadBob = 0;
   private typingHunch = 0;  // 0..1 lowers head & rounds posture slightly when typing
   private typingSway = 0;   // -1..+1 lively left-right torso & head sway while typing!
   private typingSwayVel = 0;
@@ -4314,6 +4331,25 @@ export class KuroCatEngine {
       dizzySway +
       treatTilt;
     this.headTilt = this.headTiltSpring.step(desiredHeadTilt, dt) + wakeShake + this.boopShake + dizzyRecoveryShake;
+    const bearMusic = Boolean(this.customSkin && isBearSkin(this.customSkin));
+    const musicPose = this.music.step(
+      dt,
+      now,
+      bearMusic
+        ? musicActGain({
+            typing: this.typingHunch,
+            dizzy: this.dizzyAmount,
+            treat: this.treatActive ? 1 : 0,
+            boop: this.boopAmount,
+            scruff: this.scruffAmount,
+            sleep: this.asleep ? 1 : 0,
+            chin: this.chinAmount,
+            groom: this.groomAmount,
+          })
+        : 0,
+    );
+    this.headTilt += musicPose.roll;
+    this.musicHeadBob = musicPose.nod * 78 + musicPose.bob * 52;
 
     this.petEnergy = Math.max(0, this.petEnergy - dt * (this.cursorOverCat ? 0.22 : 1.15));
     this.lastDt = dt;
@@ -5135,7 +5171,7 @@ export class KuroCatEngine {
         // The fish plaque stays on the chest so both can be on together.
         const head = this.spinePoint(0.24, breath);
         const hcx = head.x + purrShift;
-        const hcy = head.y;
+        const hcy = head.y + this.musicHeadBob;
         const localY = 40;
         const c = Math.cos(this.headTilt);
         const s = Math.sin(this.headTilt);
@@ -8646,7 +8682,7 @@ export class KuroCatEngine {
     ctx.fill();
 
     ctx.save();
-    ctx.translate(hcx, hcy);
+    ctx.translate(hcx, hcy + this.musicHeadBob);
     ctx.rotate(this.headTilt);
     ctx.fillStyle = colorWithAlpha(s.furColor, 0.3);
     ctx.beginPath();

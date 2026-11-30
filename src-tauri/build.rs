@@ -32,6 +32,15 @@ fn main() {
             .file("native/trackpad.c")
             .compile("kurocat_trackpad");
         println!("cargo:rustc-link-lib=framework=CoreFoundation");
+
+        println!("cargo:rerun-if-changed=native/music_tap.m");
+        cc::Build::new()
+            .file("native/music_tap.m")
+            .flag("-fobjc-arc")
+            .compile("kurocat_music_tap");
+        println!("cargo:rustc-link-lib=framework=CoreAudio");
+        println!("cargo:rustc-link-lib=framework=AudioToolbox");
+        println!("cargo:rustc-link-lib=framework=Foundation");
     }
     tauri_build::build()
 }

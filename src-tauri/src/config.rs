@@ -663,6 +663,10 @@ pub struct AppSettings {
     pub treat_flavor: String,
     #[serde(default)]
     pub treat_fed_count: u32,
+    /// Bear head follows system music. Off until the user turns it on.
+    /// Only macOS 14.2+ can capture; other targets keep the toggle disabled.
+    #[serde(default)]
+    pub music_sway: bool,
 }
 
 impl Default for AppSettings {
@@ -720,6 +724,7 @@ impl Default for AppSettings {
 
             treat_flavor: default_treat_flavor(),
             treat_fed_count: 0,
+            music_sway: false,
         }
     }
 }
