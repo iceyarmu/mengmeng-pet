@@ -60,6 +60,7 @@
     "admin_restart": "Restart as Administrator (For Games)",
     "admin_ready": "✓ Running as Administrator",
     "mac_input_diag": "Input Monitoring Diagnostics",
+    "wayland_input_hint": "Wayland Global Input Setup (copy cmd & re-login)",
     "section_mcp": "AI & MCP Server",
     "section_obs": "OBS Source",
     "copy_obs_short": "Copy Source URL",
@@ -200,6 +201,10 @@
     "display_primary": "Primary",
     "display_nth": "Display {n}"
   },
+  "privacy": {
+    "keys_hidden": "🔒 Password entry · keys hidden",
+    "keys_hidden_dafeiyu": "🔒 See no evil · keys hidden"
+  },
   "breeds": {
     "black": "Black Cat",
     "ragdoll": "Ragdoll",
@@ -225,6 +230,8 @@
     "tail_picker_done": "Done",
     "btn_admin": "Run as Admin",
     "game_admin_hint": "Game runs as Admin · elevate to sync keys",
+    "wayland_input_hint": "Wayland global input needs input group + re-login",
+    "wayland_copy_cmd": "Copy Cmd",
     "treat_hint_track": "Hold click at mouth to squeeze · Right-click/Esc to stop",
     "treat_hint_licking": "Licking happily {pct}% 😋",
     "treat_hint_impatient": "💢 Squeeze it! Hold left click",

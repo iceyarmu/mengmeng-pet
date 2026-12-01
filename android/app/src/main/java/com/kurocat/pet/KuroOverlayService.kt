@@ -6,6 +6,7 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.ComponentCallbacks2
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
@@ -20,6 +21,7 @@ import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
+import android.webkit.JavascriptInterface
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
@@ -103,9 +105,11 @@ class KuroOverlayService : Service(), KuroPetListener {
                 petHidden = !petHidden
                 rootView?.visibility = if (petHidden) View.GONE else View.VISIBLE
                 if (petHidden) {
+                    evalJs("window.KuroAndroid && window.KuroAndroid.onTrimMemory(true);")
                     webView?.onPause()
                 } else {
                     webView?.onResume()
+                    syncSettingsToJs()
                 }
                 KuroEventBus.postOverlayHiddenChanged(petHidden)
                 updateNotification()
@@ -166,6 +170,16 @@ class KuroOverlayService : Service(), KuroPetListener {
                 windowManager.updateViewLayout(root, lp)
             } catch (_: Throwable) {
             }
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (!pageReady) return
+        val severe = petHidden || level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND
+        if (severe || level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_MODERATE) {
+            evalJs("window.KuroAndroid && window.KuroAndroid.onTrimMemory($severe);")
         }
     }
 
@@ -340,6 +354,12 @@ class KuroOverlayService : Service(), KuroPetListener {
             settings.domStorageEnabled = true
             settings.mediaPlaybackRequiresUserGesture = false
             settings.cacheMode = WebSettings.LOAD_DEFAULT
+            addJavascriptInterface(object {
+                @JavascriptInterface
+                fun onMemoryTrimHint() {
+                    post { clearCache(false) }
+                }
+            }, "KuroAndroidHost")
             webViewClient = object : WebViewClient() {
                 override fun shouldInterceptRequest(
                     view: WebView,

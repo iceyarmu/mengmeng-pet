@@ -41,7 +41,7 @@ export async function prepareAccessories(load: (name: string) => Promise<HTMLIma
     return band;
   }
 
-  return (ctx: CanvasRenderingContext2D, head: AccessoryHead, settings: CastAccessorySettings, behind = false) => {
+  const draw = (ctx: CanvasRenderingContext2D, head: AccessoryHead, settings: CastAccessorySettings, behind = false) => {
     function view(yaw: number) {
       return angles.indexOf(angles.reduce((nearest, candidate) =>
         Math.abs(candidate - yaw) < Math.abs(nearest - yaw) ? candidate : nearest));
@@ -78,4 +78,12 @@ export async function prepareAccessories(load: (name: string) => Promise<HTMLIma
     }
     if (settings.headphones) paint('headset', atlas, parts.headset.top);
   };
+  (draw as typeof draw & { dispose?: () => void }).dispose = () => {
+    for (const band of bands.values()) {
+      band.width = 1;
+      band.height = 1;
+    }
+    bands.clear();
+  };
+  return draw as typeof draw & { dispose: () => void };
 }

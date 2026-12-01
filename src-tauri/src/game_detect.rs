@@ -403,6 +403,13 @@ pub fn classify_macos_foreground(bundle_id: &str, app_name: &str) -> Option<Stri
         return None;
     }
 
+    // Exclude drawing apps and heavy CAD/3D tools first (matching Windows & Linux)
+    if classify_macos_drawing_app(bundle_id, app_name).is_some()
+        || classify_macos_heavy_gpu_app(bundle_id, app_name)
+    {
+        return None;
+    }
+
     // Exclude system/browsers/media/productivity
     if bid.starts_with("com.apple.")
         || bid.contains("google.chrome")
@@ -430,6 +437,8 @@ pub fn classify_macos_foreground(bundle_id: &str, app_name: &str) -> Option<Stri
         "hoyoverse",
         "genshin",
         "starrail",
+        "zenless",
+        "wuthering",
         "minecraft",
         "roblox",
         "dota2",
@@ -444,6 +453,19 @@ pub fn classify_macos_foreground(bundle_id: &str, app_name: &str) -> Option<Stri
         "rimworld",
         "civilization",
         "osu!",
+        "cyberpunk",
+        "residentevil",
+        "deathstranding",
+        "nomanssky",
+        "liesofp",
+        "palworld",
+        "valheim",
+        "terraria",
+        "celeste",
+        "slaythespire",
+        "deadcells",
+        "crossover",
+        "whisky",
         "unity.player",
         "unrealengine",
         "valvesoftware.source",
@@ -673,6 +695,7 @@ pub fn classify_macos_heavy_gpu_app(bundle_id: &str, app_name: &str) -> bool {
         "org.blenderfoundation.blender",
         "com.autodesk.maya",
         "com.autodesk.autocad",
+        "com.autodesk.fusion",
         "com.maxon.cinema4d",
         "com.sidefx.houdini",
         "com.pixologic.zbrush",
@@ -680,9 +703,34 @@ pub fn classify_macos_heavy_gpu_app(bundle_id: &str, app_name: &str) -> bool {
         "com.unity3d.unityeditor",
         "com.blackmagic-design.davinciresolve",
         "org.godotengine.godot",
+        "com.mcneel.rhinoceros",
+        "com.sketchup",
+        "com.graphisoft.archicad",
+        "net.vectorworks",
+        "com.shapr3d",
+        "com.bambulab.bambu-studio",
+        "com.softfever3d.orca-slicer",
+        "com.prusa3d.slic3r",
+        "org.freecad",
+        "org.kicad",
+        "com.zwsoft.zwcad",
         "blender",
         "cinema 4d",
         "davinci resolve",
+        "rhinoceros",
+        "rhino",
+        "sketchup",
+        "archicad",
+        "fusion 360",
+        "freecad",
+        "kicad",
+        "vectorworks",
+        "shapr3d",
+        "bambu studio",
+        "orcaslicer",
+        "prusaslicer",
+        "zwcad",
+        "plasticity",
     ];
     MAC_HEAVY_GPU_MARKERS
         .iter()
@@ -757,7 +805,12 @@ pub fn classify_linux_drawing_app(
 }
 
 #[cfg(any(target_os = "linux", test))]
-pub fn classify_linux_heavy_gpu_app(wm_class: &str, exe_path: &str) -> bool {
+pub fn classify_linux_heavy_gpu_app(wm_class: &str, exe_path: &str, cmdline: &str) -> bool {
+    if let Some(win_exe) = extract_wine_or_proton_exe(cmdline) {
+        if classify_windows_heavy_gpu_app(&win_exe) {
+            return true;
+        }
+    }
     let cls = wm_class.trim().to_ascii_lowercase();
     let exe_name = exe_path
         .trim()
@@ -781,6 +834,14 @@ pub fn classify_linux_heavy_gpu_app(wm_class: &str, exe_path: &str) -> bool {
         "bambu-studio",
         "orca-slicer",
         "prusa-slicer",
+        "zwcad",
+        "bricscad",
+        "draftsight",
+        "plasticity",
+        "shapr3d",
+        "rhino",
+        "sketchup",
+        "archicad",
     ];
     LINUX_HEAVY_GPU_MARKERS
         .iter()
@@ -804,7 +865,7 @@ pub fn classify_linux_foreground(
 
     // 1) Never classify drawing apps, CAD/3D tools, browsers, terminals, IDEs, chat, video, or KuroCat as PC games
     if classify_linux_drawing_app(wm_class, exe_path, cmdline).is_some()
-        || classify_linux_heavy_gpu_app(wm_class, exe_path)
+        || classify_linux_heavy_gpu_app(wm_class, exe_path, cmdline)
     {
         return None;
     }
@@ -1044,6 +1105,13 @@ pub fn decide_auto_tablet_active(
     None
 }
 
+/// Pure policy for switching Windows global mouse capture to zero-blocking passive Raw Input
+/// (`RIDEV_INPUTSINK`) whenever either a PC game OR a heavy DirectX/OpenGL CAD/3D app is active,
+/// preventing `WH_MOUSE_LL` from blocking `RawInputThread` on 1000–8000Hz mice.
+pub(crate) fn should_use_passive_raw_mouse(game_active: bool, heavy_gpu_active: bool) -> bool {
+    game_active || heavy_gpu_active
+}
+
 /// Starts a super-lightweight background watcher that detects active PC games for BOTH
 /// automatic Game Eco Mode (30 FPS GPU-saving pacing) and optional auto gaming headphones,
 /// emitting `kuro-game-active` to the frontend and OBS.
@@ -1059,6 +1127,7 @@ pub fn start_game_detection_watcher(
         let mut clear_streak: u8 = 0;
         let mut gpu_eco = false;
         let mut gpu_eco_clear_streak: u8 = 0;
+        let mut last_passive_mouse = false;
         // ~8s Alt-Tab grace window (4 ticks * 2000ms) so quick Alt-Tabs don't flicker Eco Mode / headphones
         const CLEAR_GRACE_TICKS: u8 = 4;
 
@@ -1075,6 +1144,8 @@ pub fn start_game_detection_watcher(
 
         #[cfg(windows)]
         let mut fg_cache = win_impl::ForegroundCache::default();
+        #[cfg(target_os = "macos")]
+        let mut last_mac_fg_pid: i32 = 0;
 
         loop {
             std::thread::sleep(Duration::from_millis(400));
@@ -1091,6 +1162,7 @@ pub fn start_game_detection_watcher(
                     clear_streak = 0;
                     gpu_eco = false;
                     gpu_eco_clear_streak = 0;
+                    last_passive_mouse = false;
                     GAME_ACTIVE.store(false, Ordering::Relaxed);
                     GPU_ECO_ACTIVE.store(false, Ordering::Relaxed);
                     crate::input_hook::set_passive_raw_input_mode(false);
@@ -1103,6 +1175,9 @@ pub fn start_game_detection_watcher(
                             gpu_eco: false,
                         },
                     );
+                } else if last_passive_mouse {
+                    last_passive_mouse = false;
+                    crate::input_hook::set_passive_raw_input_mode(false);
                 }
                 if tablet_active {
                     tablet_active = false;
@@ -1120,13 +1195,15 @@ pub fn start_game_detection_watcher(
                 continue;
             }
 
-            // Every 5 ticks (~2000ms) OR immediately on tick 1 / Windows foreground HWND switch:
+            // Every 5 ticks (~2000ms) OR immediately on tick 1 / foreground app switch:
             // refresh foreground game + drawing app + heavy CAD/3D GPU classification;
             // every 15 ticks (~6000ms): refresh plugged-in HID drawing tablet hardware probe.
             let periodic_fg_tick = !has_scanned_fg || tick % 5 == 0;
             #[cfg(windows)]
             let fg_changed = win_impl::foreground_hwnd_changed(&fg_cache);
-            #[cfg(not(windows))]
+            #[cfg(target_os = "macos")]
+            let fg_changed = mac_impl::foreground_pid_changed(&mut last_mac_fg_pid);
+            #[cfg(all(not(windows), not(target_os = "macos")))]
             let fg_changed = false;
             let run_fg_scan = periodic_fg_tick || fg_changed;
             let run_hid_scan = !has_scanned_hid || tick % 15 == 0;
@@ -1137,11 +1214,15 @@ pub fn start_game_detection_watcher(
                 {
                     cached_hid_tablet = win_impl::has_hid_drawing_tablet();
                 }
+                #[cfg(target_os = "macos")]
+                {
+                    cached_hid_tablet = mac_impl::has_hid_drawing_tablet();
+                }
                 #[cfg(target_os = "linux")]
                 {
                     cached_hid_tablet = linux_impl::has_hid_drawing_tablet();
                 }
-                #[cfg(all(not(windows), not(target_os = "linux")))]
+                #[cfg(all(not(windows), not(target_os = "macos"), not(target_os = "linux")))]
                 {
                     cached_hid_tablet = false;
                 }
@@ -1198,13 +1279,11 @@ pub fn start_game_detection_watcher(
                     }
                 }
 
-                let mut gpu_eco_changed = false;
                 if heavy_gpu {
                     gpu_eco_clear_streak = 0;
                     if !gpu_eco {
                         gpu_eco = true;
                         GPU_ECO_ACTIVE.store(true, Ordering::Relaxed);
-                        gpu_eco_changed = true;
                         emit_game_update = true;
                     }
                 } else if gpu_eco && periodic_fg_tick {
@@ -1213,13 +1292,14 @@ pub fn start_game_detection_watcher(
                         gpu_eco = false;
                         gpu_eco_clear_streak = 0;
                         GPU_ECO_ACTIVE.store(false, Ordering::Relaxed);
-                        gpu_eco_changed = true;
                         emit_game_update = true;
                     }
                 }
 
-                if is_initial_fg_scan || gpu_eco_changed {
-                    crate::input_hook::set_passive_raw_input_mode(gpu_eco);
+                let want_passive_mouse = should_use_passive_raw_mouse(active, gpu_eco);
+                if is_initial_fg_scan || want_passive_mouse != last_passive_mouse {
+                    last_passive_mouse = want_passive_mouse;
+                    crate::input_hook::set_passive_raw_input_mode(want_passive_mouse);
                 }
 
                 if emit_game_update {
@@ -1549,6 +1629,145 @@ mod mac_impl {
     use objc2::msg_send;
     use objc2::runtime::{AnyClass, AnyObject};
     use objc2_foundation::NSString;
+    use std::ffi::c_void;
+
+    type CFAllocatorRef = *const c_void;
+    type CFDictionaryRef = *const c_void;
+    type CFNumberRef = *const c_void;
+    type CFSetRef = *const c_void;
+    type CFStringRef = *const c_void;
+    type CFTypeRef = *const c_void;
+    type IOHIDManagerRef = *mut c_void;
+    type IOOptionBits = u32;
+    type IOReturn = i32;
+
+    const K_CF_STRING_ENCODING_UTF8: u32 = 0x0800_0100;
+    const K_CF_NUMBER_SINT32_TYPE: isize = 3;
+    const K_IO_HID_OPTIONS_TYPE_NONE: IOOptionBits = 0;
+    const K_IO_RETURN_SUCCESS: IOReturn = 0;
+    const K_HID_PAGE_DIGITIZER: i32 = 0x0D;
+
+    #[link(name = "CoreFoundation", kind = "framework")]
+    extern "C" {
+        static kCFTypeDictionaryKeyCallBacks: u8;
+        static kCFTypeDictionaryValueCallBacks: u8;
+
+        fn CFStringCreateWithBytes(
+            alloc: CFAllocatorRef,
+            bytes: *const u8,
+            num_bytes: isize,
+            encoding: u32,
+            is_external_rep: u8,
+        ) -> CFStringRef;
+        fn CFNumberCreate(
+            allocator: CFAllocatorRef,
+            the_type: isize,
+            value_ptr: *const c_void,
+        ) -> CFNumberRef;
+        fn CFDictionaryCreate(
+            allocator: CFAllocatorRef,
+            keys: *const *const c_void,
+            values: *const *const c_void,
+            num_values: isize,
+            key_callbacks: *const c_void,
+            value_callbacks: *const c_void,
+        ) -> CFDictionaryRef;
+        fn CFSetGetCount(the_set: CFSetRef) -> isize;
+        fn CFRelease(cf: CFTypeRef);
+    }
+
+    #[link(name = "IOKit", kind = "framework")]
+    extern "C" {
+        fn IOHIDManagerCreate(allocator: CFAllocatorRef, options: IOOptionBits) -> IOHIDManagerRef;
+        fn IOHIDManagerSetDeviceMatching(manager: IOHIDManagerRef, matching: CFDictionaryRef);
+        fn IOHIDManagerOpen(manager: IOHIDManagerRef, options: IOOptionBits) -> IOReturn;
+        fn IOHIDManagerClose(manager: IOHIDManagerRef, options: IOOptionBits) -> IOReturn;
+        fn IOHIDManagerCopyDevices(manager: IOHIDManagerRef) -> CFSetRef;
+    }
+
+    /// Cheap frontmost PID change probe (~0% CPU) so macOS switches into/out of Game Eco or
+    /// Tablet Mode within ~400ms instead of waiting for the 2000ms periodic scan.
+    pub fn foreground_pid_changed(last_pid: &mut i32) -> bool {
+        let cur = objc2::rc::autoreleasepool(|_| unsafe {
+            let Some(cls) = AnyClass::get(c"NSWorkspace") else {
+                return 0;
+            };
+            let ws: *mut AnyObject = msg_send![cls, sharedWorkspace];
+            if ws.is_null() {
+                return 0;
+            }
+            let app: *mut AnyObject = msg_send![ws, frontmostApplication];
+            if app.is_null() {
+                return 0;
+            }
+            let pid: i32 = msg_send![app, processIdentifier];
+            pid
+        });
+        if cur != *last_pid {
+            *last_pid = cur;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Non-blocking IOKit HID probe for connected pen/stylus digitizers (UsagePage `0x0D`) so
+    /// macOS drawing tablets auto-switch KuroCat into Tablet Mode in Photoshop/CSP/Krita/Blender.
+    pub fn has_hid_drawing_tablet() -> bool {
+        unsafe {
+            let mgr = IOHIDManagerCreate(std::ptr::null(), K_IO_HID_OPTIONS_TYPE_NONE);
+            if mgr.is_null() {
+                return false;
+            }
+            let key_bytes = b"DeviceUsagePage";
+            let key = CFStringCreateWithBytes(
+                std::ptr::null(),
+                key_bytes.as_ptr(),
+                key_bytes.len() as isize,
+                K_CF_STRING_ENCODING_UTF8,
+                0,
+            );
+            let page = K_HID_PAGE_DIGITIZER;
+            let val = CFNumberCreate(
+                std::ptr::null(),
+                K_CF_NUMBER_SINT32_TYPE,
+                &page as *const i32 as *const c_void,
+            );
+            let mut found = false;
+            if !key.is_null() && !val.is_null() {
+                let keys = [key as *const c_void];
+                let vals = [val as *const c_void];
+                let dict = CFDictionaryCreate(
+                    std::ptr::null(),
+                    keys.as_ptr(),
+                    vals.as_ptr(),
+                    1,
+                    &kCFTypeDictionaryKeyCallBacks as *const u8 as *const c_void,
+                    &kCFTypeDictionaryValueCallBacks as *const u8 as *const c_void,
+                );
+                if !dict.is_null() {
+                    IOHIDManagerSetDeviceMatching(mgr, dict);
+                    if IOHIDManagerOpen(mgr, K_IO_HID_OPTIONS_TYPE_NONE) == K_IO_RETURN_SUCCESS {
+                        let devs = IOHIDManagerCopyDevices(mgr);
+                        if !devs.is_null() {
+                            found = CFSetGetCount(devs) > 0;
+                            CFRelease(devs);
+                        }
+                        let _ = IOHIDManagerClose(mgr, K_IO_HID_OPTIONS_TYPE_NONE);
+                    }
+                    CFRelease(dict);
+                }
+            }
+            if !key.is_null() {
+                CFRelease(key);
+            }
+            if !val.is_null() {
+                CFRelease(val);
+            }
+            CFRelease(mgr as CFTypeRef);
+            found
+        }
+    }
 
     pub fn detect_foreground() -> (Option<String>, Option<&'static str>, bool) {
         objc2::rc::autoreleasepool(|_| unsafe {
@@ -1636,7 +1855,7 @@ mod linux_impl {
             info.is_fullscreen,
         );
         let drawing = classify_linux_drawing_app(&info.wm_class, &exe_path, &cmdline);
-        let heavy_gpu = classify_linux_heavy_gpu_app(&info.wm_class, &exe_path);
+        let heavy_gpu = classify_linux_heavy_gpu_app(&info.wm_class, &exe_path, &cmdline);
         (game, drawing, heavy_gpu)
     }
 }
@@ -1875,11 +2094,25 @@ mod tests {
         );
         assert!(classify_linux_drawing_app("firefox", "/usr/bin/firefox", "").is_none());
 
-        // Linux heavy GPU CAD/3D Eco Mode
-        assert!(classify_linux_heavy_gpu_app("Blender", "/usr/bin/blender"));
-        assert!(classify_linux_heavy_gpu_app("FreeCAD", "/usr/bin/freecad"));
-        assert!(classify_linux_heavy_gpu_app("kicad", "/usr/bin/pcbnew"));
-        assert!(!classify_linux_heavy_gpu_app("firefox", "/usr/bin/firefox"));
+        // Linux heavy GPU CAD/3D Eco Mode (native + Wine/Proton)
+        assert!(classify_linux_heavy_gpu_app("Blender", "/usr/bin/blender", ""));
+        assert!(classify_linux_heavy_gpu_app("FreeCAD", "/usr/bin/freecad", ""));
+        assert!(classify_linux_heavy_gpu_app("kicad", "/usr/bin/pcbnew", ""));
+        assert!(classify_linux_heavy_gpu_app("zwcad", "/opt/zwcad/zwcad", ""));
+        assert!(classify_linux_heavy_gpu_app(
+            "wine",
+            "/usr/bin/wine64",
+            "Z:\\Program Files\\Autodesk\\AutoCAD 2025\\acad.exe\0"
+        ));
+        assert!(!classify_linux_heavy_gpu_app("firefox", "/usr/bin/firefox", ""));
+
+        // macOS expanded heavy GPU CAD/3D Eco Mode + foreground exclusion
+        use super::classify_macos_heavy_gpu_app;
+        assert!(classify_macos_heavy_gpu_app("com.mcneel.rhinoceros.8", "Rhino 8"));
+        assert!(classify_macos_heavy_gpu_app("com.autodesk.fusion360", "Fusion 360"));
+        assert!(classify_macos_heavy_gpu_app("com.bambulab.bambu-studio", "Bambu Studio"));
+        assert!(classify_macos_foreground("com.mcneel.rhinoceros.8", "Rhino 8").is_none());
+        assert!(classify_macos_foreground("com.autodesk.autocad", "AutoCAD").is_none());
 
         // Linux /sys/class/input pen tablet hardware detection
         assert!(looks_like_linux_pen_tablet_name("Wacom Intuos Pro S Pen"));
@@ -1889,5 +2122,19 @@ mod tests {
         assert!(!looks_like_linux_pen_tablet_name("SynPS/2 Synaptics TouchPad"));
         assert!(!looks_like_linux_pen_tablet_name("ELAN Touchscreen"));
         assert!(!looks_like_linux_pen_tablet_name("Logitech Wireless Mouse"));
+    }
+
+    #[test]
+    fn passive_raw_mouse_enables_for_games_and_heavy_gpu_apps() {
+        use super::should_use_passive_raw_mouse;
+
+        // Neither game nor heavy CAD/3D app -> normal WH_MOUSE_LL
+        assert!(!should_use_passive_raw_mouse(false, false));
+        // Active PC game -> zero-blocking passive Raw Input for 1000-8000Hz mice
+        assert!(should_use_passive_raw_mouse(true, false));
+        // Heavy CAD/3D app only -> passive Raw Input
+        assert!(should_use_passive_raw_mouse(false, true));
+        // Both active simultaneously (e.g. during Alt-Tab grace window) -> stay passive
+        assert!(should_use_passive_raw_mouse(true, true));
     }
 }

@@ -536,8 +536,8 @@ export class FurShaderSystem {
         #ifdef CAT_BODY
           const float HEAD_CY = 1.56;
           const float BODY_H = 1.98;
-          const float W_HEAD = 0.8226517; // pow(smoothstep(0.14, 1.75, 1.56), 1.45)
-          const float S_HEAD = 0.8588995; // smoothstep(0.18, 1.98, 1.56)
+          const float W_HEAD = 0.9446710; // pow(smoothstep(0.14, 1.75, 1.56), 1.45) — exact match to catEngine3d.spineWeight(HEAD_CY)
+          const float S_HEAD = 0.8620741; // smoothstep(0.18, 1.98, 1.56) — exact match to catEngine3d.sinkWeight(HEAD_CY)
 
           float x0 = position.x;
           float y0 = position.y;
@@ -549,7 +549,7 @@ export class FurShaderSystem {
           float w = mix(wTorso, W_HEAD, headW);
           float sw = smoothstep(0.18, BODY_H, y0);
           float headSinkY = HEAD_CY * (1.0 - uBend.z * S_HEAD);
-          float swell = 1.0 + uBend.w * smoothstep(1.30, 0.65, y0) * smoothstep(0.0, 0.25, y0);
+          float swell = 1.0 + uBend.w * (1.0 - smoothstep(0.65, 1.30, y0)) * smoothstep(0.0, 0.25, y0);
 
           vec3 pDef = vec3(x0 * swell, y0, z0 * swell);
 

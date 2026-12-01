@@ -263,6 +263,8 @@ export class CatNameTag3D {
     this.collarTagRoot.visible = this.config.enabled;
     if (!this.config.enabled) {
       this.hitMeshes.length = 0;
+      this.lastBuildKey = '';
+      this.setHovered(false);
       return;
     }
 

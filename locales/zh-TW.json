@@ -60,6 +60,7 @@
     "admin_restart": "以系統管理員重啟（擷取遊戲鍵鼠）",
     "admin_ready": "✓ 已以系統管理員執行（遊戲鍵鼠就緒）",
     "mac_input_diag": "輸入監控診斷（修復按鍵無回應）",
+    "wayland_input_hint": "Wayland 全域鍵鼠授權（複製指令並重新登入）",
     "section_mcp": "AI 與 MCP 擴充",
     "section_obs": "OBS 透明直播源",
     "copy_obs_short": "複製透明源網址",
@@ -200,6 +201,10 @@
     "display_primary": "主顯示器",
     "display_nth": "顯示器 {n}"
   },
+  "privacy": {
+    "keys_hidden": "🔒 密碼輸入中 · 已隱藏按鍵",
+    "keys_hidden_dafeiyu": "🔒 非禮勿視 · 已隱藏按鍵"
+  },
   "breeds": {
     "black": "經典小黑貓",
     "ragdoll": "暖奶茶布偶貓",
@@ -225,6 +230,8 @@
     "tail_picker_done": "完成",
     "btn_admin": "管理員重啟",
     "game_admin_hint": "遊戲以管理員執行，提權後可同步鍵鼠",
+    "wayland_input_hint": "Wayland 全域鍵鼠需加入 input 群組並重新登入",
+    "wayland_copy_cmd": "複製指令",
     "treat_hint_track": "移到嘴邊按住左鍵擠肉泥 · 右鍵/Esc 收起",
     "treat_hint_licking": "抱爪舔舔中 {pct}% 😋",
     "treat_hint_impatient": "💢 快擠呀！按住左鍵",

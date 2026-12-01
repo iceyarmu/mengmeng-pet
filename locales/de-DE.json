@@ -5,6 +5,14 @@
     "code": "de-DE"
   },
   "menu": {
+    "status_bubbles_expanded": "Sprechblasen ausgeklappt",
+    "status_bubbles_collapsed": "Sprechblasen eingeklappt",
+    "collapse_bubbles": "Ausblenden",
+    "summary_waiting": "{n} wartend",
+    "summary_error": "{n} fehlgeschlagen",
+    "summary_done": "{n} abgeschlossen",
+    "summary_running": "{n} laufend",
+    "summary_join": ", ",
     "header": "🐈‍⬛ KuroCat",
     "close_title": "Menü schließen (Esc)",
     "tab_appearance": "🐱 Katze & Stil",
@@ -60,6 +68,7 @@
     "admin_restart": "Als Administrator neu starten (Spiele)",
     "admin_ready": "✓ Läuft als Administrator",
     "mac_input_diag": "Eingabeüberwachung-Diagnose",
+    "wayland_input_hint": "Wayland Globale Eingabe (Befehl kopieren & neu anmelden)",
     "section_mcp": "KI & MCP-Server",
     "section_obs": "OBS-Quelle",
     "copy_obs_short": "Quell-URL kopieren",
@@ -192,7 +201,12 @@
     "display_primary": "Hauptbildschirm",
     "display_nth": "Bildschirm {n}"
   },
+  "privacy": {
+    "keys_hidden": "🔒 Passwort · Tasten verborgen",
+    "keys_hidden_dafeiyu": "🔒 Nichts gesehen · Tasten verborgen"
+  },
   "breeds": {
+    "xiong-xiong": "🧸 Teddybär",
     "black": "Schwarze Katze",
     "ragdoll": "Ragdoll",
     "orange-tabby": "Roter Tiger",
@@ -216,12 +230,16 @@
     "tail_picker_done": "Fertig",
     "btn_admin": "Als Admin",
     "game_admin_hint": "Spiel läuft als Admin · Rechte erhöhen für Tastensync",
+    "wayland_input_hint": "Wayland benötigt Gruppe input + Neuanmeldung für globale Eingabe",
+    "wayland_copy_cmd": "Kopieren",
     "treat_hint_track": "Am Maul gedrückt halten zum Ausdrücken · Rechtsklick/Esc stopp",
     "treat_hint_licking": "Schleckt genüsslich {pct}% 😋",
     "treat_hint_impatient": "💢 Drück weiter! Linke Maustaste halten",
     "treat_hint_afterglow": "✨ Alles aufgegessen! So glücklich 💛"
   },
   "tray": {
+    "status_bubbles_expanded": "Sprechblasen ausgeklappt",
+    "status_bubbles_collapsed": "Sprechblasen eingeklappt",
     "tooltip": "KuroCat",
     "tooltip_admin": "KuroCat (Admin · Spieleingabe bereit)",
     "open_menu": "Einstellungsfenster öffnen",

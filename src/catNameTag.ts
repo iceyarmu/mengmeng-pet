@@ -5,6 +5,7 @@ export type NameTagFontStyle = 'rounded' | 'pixel' | 'serif' | 'hand';
 
 export interface CatNameTagConfig {
   enabled: boolean;
+  collarEnabled?: boolean;
   name: string;
   material: NameTagMaterial;
   strap: NameTagStrap;
@@ -15,6 +16,7 @@ export interface CatNameTagConfig {
 }
 
 export interface CatNameTagEntry {
+  hidden?: boolean;
   name: string;
   material: NameTagMaterial;
 }
@@ -321,6 +323,7 @@ export function resolveCatNameTagEntry(
       : undefined;
   if (saved) {
     return {
+      hidden: saved.hidden === true,
       name: sanitizeTagName(saved.name ?? ''),
       material: normalizeNameTagMaterial(saved.material),
     };
@@ -362,9 +365,11 @@ export function buildNameTagConfigForCat(opts: {
     opts.collarColor === 'green'
       ? opts.collarColor
       : 'none';
-  const enabled = !isDafeiyu && resolvedName.length > 0 && collar !== 'none';
+  const collarEnabled = !isDafeiyu && collar !== 'none';
+  const enabled = collarEnabled && !entry.hidden && resolvedName.length > 0;
   return {
     enabled,
+    collarEnabled,
     name: resolvedName,
     material: resolvedMat,
     strap: collar !== 'none' ? collar : 'red',

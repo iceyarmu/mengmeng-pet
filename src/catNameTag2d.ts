@@ -63,7 +63,7 @@ export class CatNameTag2D {
   }
 
   public isCollarActive(): boolean {
-    return this.config.enabled;
+    return this.config.collarEnabled ?? this.config.enabled;
   }
 
   public triggerGlint(): void {
@@ -85,7 +85,7 @@ export class CatNameTag2D {
 
   public hitTestLogical(lx: number, ly: number): boolean {
     const r = this.lastCollarRect;
-    return r !== null && lx >= r.x && lx <= r.x + r.w && ly >= r.y && ly <= r.y + r.h;
+    return this.config.enabled && r !== null && lx >= r.x && lx <= r.x + r.w && ly >= r.y && ly <= r.y + r.h;
   }
 
   public step(dtRaw: number, neckX: number, scruffSwing: number, scruffAmt: number): void {
@@ -205,6 +205,11 @@ export class CatNameTag2D {
       ctx.arc(-1.2 * scale, 3.5, 1.05 * scale, 0, Math.PI * 2);
       ctx.fill();
       ctx.restore();
+    }
+
+    if (!this.config.enabled) {
+      ctx.restore();
+      return;
     }
 
     // 3) Little Fish Charm (小鱼干猫牌 — compact petite proportion matching 3D)

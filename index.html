@@ -50,7 +50,7 @@
       </div>
     </div>
 
-    <div id="context-menu" class="context-menu hidden">
+    <template id="context-menu-tpl"><div id="context-menu" class="context-menu hidden">
       <div class="menu-header" id="menu-header">🐈‍⬛ KuroCat 小黑猫</div>
       <div class="menu-scale-row">
         <div class="card-head">
@@ -84,12 +84,13 @@
         </div>
       </div>
       <div class="menu-scale-row" id="nametag-row">
-        <span class="menu-scale-label" data-i18n="menu.nametag_short">小鱼猫牌</span>
+        <label class="menu-scale-label" for="nametag-enabled" data-i18n="menu.nametag_short">小鱼猫牌</label>
         <div class="nametag-input-wrap nametag-input-wrap-full">
           <input
             id="nametag-input"
             class="nametag-input"
             type="text"
+            size="1"
             maxlength="8"
             autocomplete="off"
             spellcheck="false"
@@ -106,6 +107,10 @@
             aria-label="Clear"
           >×</button>
         </div>
+        <span class="nametag-switch">
+          <input id="nametag-enabled" type="checkbox" role="switch" checked />
+          <span class="toggle-track" aria-hidden="true"><span class="toggle-thumb"></span></span>
+        </span>
       </div>
       <div class="menu-scale-row hidden" id="nametag-mat-row">
         <span class="menu-scale-label" data-i18n="menu.nametag_material_short">鱼牌质感</span>
@@ -381,7 +386,7 @@
       <button class="menu-item danger" data-action="quit">
         <span data-i18n="menu.quit">退出 KuroCat</span>
       </button>
-    </div>
+    </div></template>
 
     <script type="module" src="/src/main.ts"></script>
   </body>

@@ -20,6 +20,7 @@ import {
   type NameTagMaterial,
 } from './catNameTag';
 import { isKeyboardLayoutId, normalizeKeyboardLayout, type KeyboardLayoutId } from './keyboardLayout';
+import { onLocaleLoaded } from './i18n';
 import type { CollarColorId, KuroCatEngine3D } from './catEngine3d';
 import type { GamepadInputState } from './keyboard3d';
 
@@ -514,6 +515,9 @@ function applyState(): void {
     (currentSettings.language && currentSettings.language !== 'auto'
       ? currentSettings.language
       : resolvedObsLocale);
+  setActiveLocale(overrideLang || currentSettings.language, resolvedObsLocale);
+  engine3d?.syncPrivacyLabel();
+  engine.syncPrivacyLabel();
   const nameTagCfg = buildNameTagConfigForCat({
     catId: activeCat?.id ?? breedId,
     customCatName: activeCat?.name,
@@ -766,17 +770,43 @@ async function connectTauriLive(): Promise<void> {
 
 function connectStream(): void {
   if (typeof EventSource === 'undefined') return;
+  const obsToken =
+    document
+      .querySelector<HTMLMetaElement>('meta[name="kuro-obs-token"]')
+      ?.content?.trim() ?? '';
+  const eventsUrl = obsToken
+    ? `/obs/events?token=${encodeURIComponent(obsToken)}`
+    : '/obs/events';
   let es: EventSource;
   try {
-    es = new EventSource('/obs/events');
+    es = new EventSource(eventsUrl);
   } catch {
     return;
   }
 
+  let reloadScheduled = false;
   es.addEventListener('error', () => {
     // In standalone browser preview (?live=1 without OBS HTTP backend), close quietly on fatal error
     if (isLiveMode && es.readyState === EventSource.CLOSED) {
       es.close();
+      return;
+    }
+    // When KuroCat restarts the OBS server with a fresh per-session token, EventSource transitions
+    // to CLOSED on HTTP 403. Gently reload once so OBS Browser Source fetches the new token automatically.
+    if (!isLiveMode && es.readyState === EventSource.CLOSED && !reloadScheduled) {
+      reloadScheduled = true;
+      const now = Date.now();
+      let lastReload = 0;
+      try {
+        lastReload = Number(sessionStorage.getItem('kurocat_obs_token_reload') || '0');
+      } catch {}
+      const delayMs = now - lastReload < 5000 ? 5000 : 1500;
+      window.setTimeout(() => {
+        try {
+          sessionStorage.setItem('kurocat_obs_token_reload', String(Date.now()));
+        } catch {}
+        window.location.reload();
+      }, delayMs);
     }
   });
 
@@ -798,8 +828,6 @@ function connectStream(): void {
       }
       if (typeof snap.privacy === 'boolean') {
         privacyActive = snap.privacy;
-        engine.setPrivacyMode(privacyActive);
-        engine3d?.setPrivacyMode(privacyActive);
       }
       if (typeof snap.gameActive === 'boolean') {
         gameActive = snap.gameActive;
@@ -811,6 +839,11 @@ function connectStream(): void {
         gamepadActive = snap.gamepadActive;
       }
       applyState();
+      if (typeof snap.privacy === 'boolean') {
+        engine.setPrivacyMode(privacyActive);
+        engine3d?.setPrivacyMode(privacyActive);
+        obsAgentCompanion.setPrivacyMode(privacyActive);
+      }
     } catch {}
   });
 
@@ -904,6 +937,11 @@ function connectStream(): void {
     } catch {}
   });
 }
+
+onLocaleLoaded(() => {
+  engine3d?.syncPrivacyLabel();
+  engine.syncPrivacyLabel();
+});
 
 setupLiveModeUI();
 applyState();

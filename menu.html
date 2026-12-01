@@ -249,12 +249,13 @@
             </div>
 
             <div class="setting-row" id="nametag-row">
-              <span class="setting-label" data-i18n="menu.nametag_short">小鱼猫牌</span>
+              <label class="setting-label" for="nametag-enabled" data-i18n="menu.nametag_short">小鱼猫牌</label>
               <div class="nametag-input-wrap">
                 <input
                   id="nametag-input"
                   class="nametag-input"
                   type="text"
+                  size="1"
                   maxlength="8"
                   autocomplete="off"
                   spellcheck="false"
@@ -271,6 +272,10 @@
                   aria-label="Clear"
                 >×</button>
               </div>
+              <span class="nametag-switch">
+                <input id="nametag-enabled" type="checkbox" role="switch" checked />
+                <span class="toggle-track" aria-hidden="true"><span class="toggle-thumb"></span></span>
+              </span>
             </div>
 
             <div class="setting-row hidden" id="nametag-mat-row">

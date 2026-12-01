@@ -383,6 +383,8 @@ pub fn normalize_name_tag_material(raw: &str) -> String {
 #[serde(rename_all = "camelCase")]
 pub struct CatNameTagEntry {
     #[serde(default)]
+    pub hidden: bool,
+    #[serde(default)]
     pub name: String,
     #[serde(default = "default_name_tag_material")]
     pub material: String,
@@ -403,6 +405,7 @@ pub fn normalize_cat_name_tags(
         out.insert(
             id,
             CatNameTagEntry {
+                hidden: v.hidden,
                 name: normalize_name_tag_text(&v.name),
                 material: normalize_name_tag_material(&v.material),
             },
@@ -569,6 +572,12 @@ pub fn normalize_tail_key_ids(raw: &[String]) -> Vec<String> {
 pub struct AppSettings {
     pub x: Option<i32>,
     pub y: Option<i32>,
+    #[cfg(any(target_os = "macos", test))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mac_origin_x: Option<f64>,
+    #[cfg(any(target_os = "macos", test))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mac_origin_y: Option<f64>,
     #[cfg(target_os = "macos")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display_id: Option<String>,
@@ -674,6 +683,10 @@ impl Default for AppSettings {
         Self {
             x: None,
             y: None,
+            #[cfg(any(target_os = "macos", test))]
+            mac_origin_x: None,
+            #[cfg(any(target_os = "macos", test))]
+            mac_origin_y: None,
             #[cfg(target_os = "macos")]
             display_id: None,
             #[cfg(windows)]
@@ -763,6 +776,15 @@ pub fn load_settings() -> AppSettings {
     let path = config_path();
     if let Ok(content) = fs::read_to_string(&path) {
         if let Ok(mut parsed) = serde_json::from_str::<AppSettings>(&content) {
+            #[cfg(any(target_os = "macos", test))]
+            {
+                if parsed.mac_origin_x.is_some_and(|v| !v.is_finite()) {
+                    parsed.mac_origin_x = None;
+                }
+                if parsed.mac_origin_y.is_some_and(|v| !v.is_finite()) {
+                    parsed.mac_origin_y = None;
+                }
+            }
             parsed.scale = parsed.scale.clamp(0.20, 1.50);
             parsed.opacity = normalize_opacity(parsed.opacity);
             parsed.sound_volume = normalize_sound_volume(parsed.sound_volume);
@@ -1423,6 +1445,7 @@ mod tests {
         s.cat_name_tags.insert(
             "black".to_string(),
             CatNameTagEntry {
+                hidden: true,
                 name: normalize_name_tag_text(" Kuro "),
                 material: normalize_name_tag_material("silver"),
             },
@@ -1430,6 +1453,7 @@ mod tests {
         s.cat_name_tags.insert(
             "ragdoll".to_string(),
             CatNameTagEntry {
+                hidden: false,
                 name: normalize_name_tag_text(" 朵朵 "),
                 material: normalize_name_tag_material("rose"),
             },
@@ -1437,6 +1461,7 @@ mod tests {
         s.cat_name_tags.insert(
             "dafeiyu".to_string(),
             CatNameTagEntry {
+                hidden: false,
                 name: "ignored".to_string(),
                 material: "gold".to_string(),
             },
@@ -1447,6 +1472,9 @@ mod tests {
         assert_eq!(saved["catNameTags"]["black"]["name"].as_str(), Some("Kuro"));
         assert_eq!(saved["catNameTags"]["ragdoll"]["material"].as_str(), Some("rose"));
         let back: AppSettings = serde_json::from_value(saved).unwrap();
+        assert!(back.cat_name_tags["black"].hidden);
+        let legacy: CatNameTagEntry = serde_json::from_str(r#"{"name":"Kuro"}"#).unwrap();
+        assert!(!legacy.hidden);
         assert_eq!(back.cat_name_tags.get("black").unwrap().name, "Kuro");
         assert_eq!(back.cat_name_tags.get("ragdoll").unwrap().material, "rose");
     }

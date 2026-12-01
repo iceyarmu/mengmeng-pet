@@ -1,16 +1,21 @@
 import { yieldSlice } from './yieldSlice.js';
+import {
+  acquireExpandRowScratch,
+  acquirePooledCanvas,
+  acquireScratchTile,
+} from './canvasPool.js';
 
-// Paints keep their original atlas rectangles. A neighboring pose supplies
-// the base coat; the correction image restores the local pigment and light.
-function readPixels(image) {
-  const canvas = document.createElement('canvas');
-  canvas.width = image.width;
-  canvas.height = image.height;
-  const ctx = canvas.getContext('2d', {willReadFrequently: true});
-  ctx.drawImage(image, 0, 0);
-  const pixels = ctx.getImageData(0, 0, image.width, image.height).data;
-  canvas.width = canvas.height = 1;
-  return pixels;
+// Read one small tile rectangle at a time through a tiny software canvas so
+// we never allocate full 8 MB + 3 MB Large Object Space ImageData buffers per click.
+function readRegion(scratchRole, image, sx, sy, sw, sh, onFail) {
+  const { ctx } = acquirePooledCanvas(scratchRole, Math.max(440, sw), Math.max(320, sh), true);
+  ctx.drawImage(image, sx, sy, sw, sh, 0, 0, sw, sh);
+  try {
+    return ctx.getImageData(0, 0, sw, sh).data;
+  } catch (err) {
+    onFail(err);
+    return null;
+  }
 }
 
 function correction(value) {
@@ -39,17 +44,31 @@ function readFlow(steps, count, cols, rows) {
   return values;
 }
 
-export async function expandCoat(layout, keyImage, patchImage) {
+export async function expandCoat(layout, keyImage, patchImage, isCancelled) {
   const {frames, keys, patches, steps, grid} = layout.motion;
   const [cols, rows] = grid;
   const flow = readFlow(steps, layout.motion.flows ?? patches.length, cols, rows);
-  const keyPixels = readPixels(keyImage), patchPixels = readPixels(patchImage);
-  const canvas = document.createElement('canvas');
-  canvas.width = Math.max(...layout.rects.map(([x,,w]) => x + w + 1));
-  canvas.height = Math.max(...layout.rects.map(([,y,,h]) => y + h + 1));
-  const ctx = canvas.getContext('2d');
+  if (isCancelled?.()) return null;
+
+  const targetW = Math.max(...layout.rects.map(([x,,w]) => x + w + 1));
+  const targetH = Math.max(...layout.rects.map(([,y,,h]) => y + h + 1));
+  // Short-lived intermediate scratch canvas (shrunk or reused without GPU backing).
+  const { canvas, ctx } = acquirePooledCanvas(
+    'guest-expand-scratch',
+    Math.max(1536, targetW),
+    Math.max(1680, targetH),
+    true,
+  );
   const gridSize = cols * rows;
-  const keyStride = 4 * keyImage.width;
+  const shiftsX = new Float32Array(cols), shiftsY = new Float32Array(cols);
+  const keyCache = new Map();
+  let readbackFailed = false;
+  const onReadbackFail = (err) => {
+    if (!readbackFailed) {
+      readbackFailed = true;
+      console.warn('[KuroCat] expandCoat getImageData fallback:', err);
+    }
+  };
 
   let sliceStart = performance.now();
   for (let pose = 0; pose < frames.length; pose++) {
@@ -57,6 +76,10 @@ export async function expandCoat(layout, keyImage, patchImage) {
     // a frame between slices before its switch animation clock starts.
     if (performance.now() - sliceStart > 8) {
       await yieldSlice();
+      if (isCancelled?.()) {
+        keyCache.clear();
+        return null;
+      }
       sliceStart = performance.now();
     }
     const [key, patch] = frames[pose];
@@ -67,21 +90,34 @@ export async function expandCoat(layout, keyImage, patchImage) {
       continue;
     }
     const [kx, ky, kw, kh] = keys[key];
-    if (patch === undefined) {
+    if (patch === undefined || readbackFailed) {
       ctx.drawImage(keyImage, kx - 1, ky - 1, kw + 2, kh + 2, x - 1, y - 1, w + 2, h + 2);
       continue;
     }
+    let keyTile = keyCache.get(key);
+    if (keyTile === undefined) {
+      keyTile = readRegion('expand-key-read', keyImage, kx, ky, kw, kh, onReadbackFail);
+      keyCache.set(key, keyTile);
+    }
     const [px, py] = patches[patch];
-    const tile = ctx.createImageData(w + 2, h + 2);
+    const patchTile = readbackFailed
+      ? null
+      : readRegion('expand-patch-read', patchImage, px, py, w, h, onReadbackFail);
+    if (!keyTile || !patchTile) {
+      ctx.drawImage(keyImage, kx - 1, ky - 1, kw + 2, kh + 2, x - 1, y - 1, w + 2, h + 2);
+      continue;
+    }
+
+    const tile = acquireScratchTile(ctx, w + 2, h + 2);
     const pixels = tile.data, stride = 4 * (w + 2);
-    const xBase = new Float32Array(w), xCell = new Uint8Array(w), xMix = new Float32Array(w);
+    const keyStride = 4 * kw;
+    const { xBase, xCell, xMix } = acquireExpandRowScratch(w);
     for (let i = 0; i < w; i++) {
       xBase[i] = (i + .5) * kw / w - .5;
       const u = i * (cols - 1) / (w - 1);
       xCell[i] = Math.min(cols - 2, Math.floor(u));
       xMix[i] = u - xCell[i];
     }
-    const shiftsX = new Float32Array(cols), shiftsY = new Float32Array(cols);
     for (let j = 0; j < h; j++) {
       const v = j * (rows - 1) / (h - 1);
       const row = Math.min(rows - 2, Math.floor(v)), mix = v - row;
@@ -93,7 +129,7 @@ export async function expandCoat(layout, keyImage, patchImage) {
       }
       const yBase = (j + .5) * kh / h - .5;
       const kwMax = kw - 1, kwLim = kw - 2, khMax = kh - 1, khLim = kh - 2;
-      let p = 4 * (px + (py+j) * patchImage.width), dst = (1+j)*stride + 4;
+      let p = 4 * j * w, dst = (1+j)*stride + 4;
       for (let i = 0; i < w; i++, p += 4, dst += 4) {
         const k = xCell[i], a = xMix[i], b = 1-a;
         let sx = xBase[i] + shiftsX[k]*b + shiftsX[k+1]*a;
@@ -104,11 +140,11 @@ export async function expandCoat(layout, keyImage, patchImage) {
         let top = sy | 0; if (top > khLim) top = khLim;
         const fx = sx - left, invFx = 1 - fx, fy = sy - top, invFy = 1 - fy;
         const w00 = invFx * invFy, w01 = fx * invFy, w10 = invFx * fy, w11 = fx * fy;
-        const c00 = (ky + top) * keyStride + ((kx + left) << 2);
+        const c00 = top * keyStride + (left << 2);
         const c10 = c00 + keyStride;
-        pixels[dst]     = (keyPixels[c00]     * w00 + keyPixels[c00 + 4] * w01 + keyPixels[c10]     * w10 + keyPixels[c10 + 4] * w11 + 0.5 | 0) + corrections[patchPixels[p]];
-        pixels[dst + 1] = (keyPixels[c00 + 1] * w00 + keyPixels[c00 + 5] * w01 + keyPixels[c10 + 1] * w10 + keyPixels[c10 + 5] * w11 + 0.5 | 0) + corrections[patchPixels[p + 1]];
-        pixels[dst + 2] = (keyPixels[c00 + 2] * w00 + keyPixels[c00 + 6] * w01 + keyPixels[c10 + 2] * w10 + keyPixels[c10 + 6] * w11 + 0.5 | 0) + corrections[patchPixels[p + 2]];
+        pixels[dst]     = (keyTile[c00]     * w00 + keyTile[c00 + 4] * w01 + keyTile[c10]     * w10 + keyTile[c10 + 4] * w11 + 0.5 | 0) + corrections[patchTile[p]];
+        pixels[dst + 1] = (keyTile[c00 + 1] * w00 + keyTile[c00 + 5] * w01 + keyTile[c10 + 1] * w10 + keyTile[c10 + 5] * w11 + 0.5 | 0) + corrections[patchTile[p + 1]];
+        pixels[dst + 2] = (keyTile[c00 + 2] * w00 + keyTile[c00 + 6] * w01 + keyTile[c10 + 2] * w10 + keyTile[c10 + 6] * w11 + 0.5 | 0) + corrections[patchTile[p + 2]];
         pixels[dst + 3] = 255;
       }
       const start = (j+1)*stride;
@@ -119,5 +155,6 @@ export async function expandCoat(layout, keyImage, patchImage) {
     pixels.copyWithin((h+1)*stride, h*stride, (h+1)*stride);
     ctx.putImageData(tile, x-1, y-1);
   }
+  keyCache.clear();
   return canvas;
 }

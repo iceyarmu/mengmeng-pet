@@ -1,22 +1,32 @@
 import { yieldSlice } from './yieldSlice.js';
+import { acquirePooledCanvas, acquireScratchTile } from './canvasPool.js';
 
 // Take pigment from the native seated body as the visible flank turns toward
 // the viewer. The same inverse projection follows the paws, chest and tail of
 // all five colored cats. The silhouette still comes from each authored pose.
-function surface(width, height) {
+function surface(width, height, readFrequently = false) {
   const canvas = document.createElement('canvas');
   canvas.width = width;
   canvas.height = height;
-  return canvas.getContext('2d', {willReadFrequently: true});
+  return readFrequently
+    ? canvas.getContext('2d', {willReadFrequently: true})
+    : canvas.getContext('2d');
 }
 
-async function bodyPaint(native) {
+async function bodyPaint(native, isCancelled) {
   // The animated head is already a separate plate. Only sample the native
   // torso below the whiskers. Extend its color into the transparent margin.
   const x = 325, y = 293, w = native.width - x, h = native.height - y;
-  const ctx = surface(w, h);
+  const ctx = surface(w, h, true);
   ctx.drawImage(native, -x, -y);
-  const data = ctx.getImageData(0, 0, w, h).data;
+  let data;
+  try {
+    data = ctx.getImageData(0, 0, w, h).data;
+  } catch (err) {
+    console.warn('[KuroCat] registerGuestCoat getImageData fallback:', err);
+    ctx.canvas.width = ctx.canvas.height = 1;
+    return null;
+  }
   const queue = new Int32Array(w*h);
   let end = 0;
   for (let p = 0; p < w*h; p++) {
@@ -33,6 +43,10 @@ async function bodyPaint(native) {
   for (let i = 0; i < end; i++) {
     if ((i & 16383) === 16383 && performance.now() - since > 8) {
       await yieldSlice();
+      if (isCancelled?.()) {
+        ctx.canvas.width = ctx.canvas.height = 1;
+        return null;
+      }
       since = performance.now();
     }
     const p = queue[i];
@@ -48,7 +62,7 @@ async function bodyPaint(native) {
 function project(ctx, rect, frame, grid, mesh, source) {
   const [left, top, w, h] = rect;
   const [,ox,oy,width,height] = frame;
-  const paint = ctx.createImageData(w+2,h+2), out=paint.data;
+  const paint = acquireScratchTile(ctx, w+2, h+2), out=paint.data;
   const {cols,rows}=mesh;
   for (let j=-1; j<=h; j++) {
     const v=(Math.min(h-1,Math.max(0,j))+.5)/h, gy=v*(rows-1);
@@ -96,48 +110,109 @@ function shadeLegs(ctx,base,target,source,row,phase,weight) {
   ctx.restore();
 }
 
-export async function registerGuestCoat(base, rects, indices, motion, mesh, native) {
+export async function registerGuestCoat(base, rects, indices, motion, mesh, native, isCancelled) {
+  if (isCancelled?.()) return null;
   const frames=[...motion.geometry.lower,...motion.geometry.seat].filter(row=>row[0]>=mesh.first);
   const stride=2*mesh.rows*mesh.cols;
   const bytes=Uint8Array.from(atob(mesh.delta),ch=>ch.charCodeAt(0));
   const changes=new DataView(bytes.buffer), grid=new Int16Array(stride);
-  // Append reconstructed cells to this guest's own cache so the running
-  // renderer spends no time warping pigment or decoding on the animation clock.
-  const wholeWidth=Math.max(1024,base.width);
-  let x=1,y=base.height+1,line=0;
+  const source=await bodyPaint(native, isCancelled);
+  if (isCancelled?.()) return null;
+  const hasMesh=Boolean(source);
+  const meshPoseIds=new Set(hasMesh ? frames.map(row=>row[0]) : []);
+
+  // Repack only still-referenced base cells alongside shaded leg and seat-warp
+  // cells into a fixed-bucket reusable GPU canvas (1536 x 1280/2432), eliminating
+  // both dead base cells and Chromium Skia GrResourceCache texture misses.
+  const wholeWidth=Math.max(1536,base.width);
+  let x=1,y=1,line=0;
   function allocate(w,h) {
     if(x+w+1>wholeWidth){x=1;y+=line+2;line=0;}
     const tile=[x,y,w,h];x+=w+2;line=Math.max(line,h);return tile;
   }
-  const tiles=frames.map(row=>allocate(Math.round(row[3]*.48),Math.round(row[4]*.48)));
+
   const legs=[];
+  const legPoseIds=new Set();
   function shadeClip(clip,weights) {
     const poses=motion.geometry[clip];
     poses.forEach((row,i)=>{
-      const strength=weights(i,poses.length);if(!strength)return;
-      const source=rects[indices[row[0]]],target=allocate(source[2],source[3]);
-      legs.push({row,source,target,phase:clip==='walk'?i/poses.length:0,strength});
+      const strength=weights(i,poses.length);
+      if(!strength || meshPoseIds.has(row[0])) return;
+      const srcRect=rects[indices[row[0]]];
+      legs.push({row,source:srcRect,target:null,phase:clip==='walk'?i/poses.length:0,strength});
+      legPoseIds.add(row[0]);
     });
   }
   shadeClip('walk',()=>1);
   shadeClip('extend',i=>Math.max(0,1-i/5));
   shadeClip('recover',(i,n)=>Math.max(0,1-(n-1-i)/5));
   shadeClip('lower',i=>Math.max(0,1-i/5));
-  const ctx=surface(wholeWidth,y+line+1);
-  ctx.drawImage(base,0,0);
-  const source=await bodyPaint(native);
+
+  const liveBaseIndices=new Set();
+  for (const poses of Object.values(motion.geometry)) {
+    for (const row of poses) {
+      const poseId=row[0];
+      if (!meshPoseIds.has(poseId) && !legPoseIds.has(poseId)) {
+        liveBaseIndices.add(indices[poseId]);
+      }
+    }
+  }
+  const copiedBase=[];
+  for (const origIdx of liveBaseIndices) {
+    const origRect=rects[origIdx];
+    if (!origRect) continue;
+    copiedBase.push({origIdx,origRect,newRect:null});
+  }
+  const tiles=hasMesh
+    ? frames.map(row=>({w:Math.round(row[3]*.48),h:Math.round(row[4]*.48),rect:null}))
+    : [];
+
+  // Shelf-pack all active rects sorted by descending height (~95% packing density vs ~78% unsorted).
+  const packJobs=[];
+  for (const item of copiedBase) packJobs.push({w:item.origRect[2],h:item.origRect[3],assign:r=>{item.newRect=r;}});
+  for (const limb of legs) packJobs.push({w:limb.source[2],h:limb.source[3],assign:r=>{limb.target=r;}});
+  for (const t of tiles) packJobs.push({w:t.w,h:t.h,assign:r=>{t.rect=r;}});
+  packJobs.sort((a,b)=>(b.h-a.h)||(b.w-a.w));
+  for (const job of packJobs) job.assign(allocate(job.w,job.h));
+
+  const requiredH=y+line+1;
+  const bucketH=requiredH<=1280 ? 1280 : Math.max(2432, requiredH);
+  const { ctx } = acquirePooledCanvas('guest-coat', wholeWidth, bucketH, false);
+  for (const {origIdx,origRect,newRect} of copiedBase) {
+    const [sx,sy,sw,sh]=origRect;
+    const [dx,dy]=newRect;
+    const padL=sx>0?1:0, padT=sy>0?1:0;
+    const padR=sx+sw+1<=base.width?1:0, padB=sy+sh+1<=base.height?1:0;
+    ctx.drawImage(
+      base,
+      sx-padL, sy-padT, sw+padL+padR, sh+padT+padB,
+      dx-padL, dy-padT, sw+padL+padR, sh+padT+padB,
+    );
+    rects[origIdx]=newRect;
+  }
+
   let since=performance.now();
   for(const limb of legs){
-    if(performance.now()-since>8){await yieldSlice();since=performance.now();}
+    if(performance.now()-since>8){
+      await yieldSlice();
+      if (isCancelled?.()) return null;
+      since=performance.now();
+    }
     shadeLegs(ctx,base,limb.target,limb.source,limb.row,limb.phase,limb.strength);
     indices[limb.row[0]]=rects.push(limb.target)-1;
   }
-  for(const [i,row] of frames.entries()){
-    if(performance.now()-since>8){await yieldSlice();since=performance.now();}
-    for(let j=0;j<stride;j++) grid[j]+=changes.getInt16(2*(i*stride+j),true);
-    const rect=tiles[i];
-    project(ctx,rect,row,grid,mesh,source);
-    indices[row[0]]=rects.push(rect)-1;
+  if (source) {
+    for(const [i,row] of frames.entries()){
+      if(performance.now()-since>8){
+        await yieldSlice();
+        if (isCancelled?.()) return null;
+        since=performance.now();
+      }
+      for(let j=0;j<stride;j++) grid[j]+=changes.getInt16(2*(i*stride+j),true);
+      const rect=tiles[i].rect;
+      project(ctx,rect,row,grid,mesh,source);
+      indices[row[0]]=rects.push(rect)-1;
+    }
   }
   return ctx.canvas;
 }

@@ -10,6 +10,12 @@ data class KuroSkinOption(
     val accentHex: Int
 )
 
+data class KuroNameTagEntry(
+    val hidden: Boolean = false,
+    val name: String = "",
+    val material: String = "silver"
+)
+
 object KuroPrefs {
     private const val PREF_NAME = "kurocat_prefs"
 
@@ -53,18 +59,101 @@ object KuroPrefs {
         sp(ctx).edit().putString("collar_color", norm).apply()
     }
 
+    private val VALID_TAG_MATERIALS = setOf(
+        "silver", "gold", "rose", "cobalt", "obsidian", "cream", "crimson"
+    )
+
+    private fun normalizeTagName(raw: String): String {
+        val cleaned = raw.trim().replace(Regex("\\s+"), " ")
+        if (cleaned.isEmpty()) return ""
+        val sb = StringBuilder()
+        var cpCount = 0
+        var i = 0
+        while (i < cleaned.length && cpCount < 8) {
+            val cp = cleaned.codePointAt(i)
+            sb.appendCodePoint(cp)
+            i += Character.charCount(cp)
+            cpCount++
+        }
+        return sb.toString()
+    }
+
+    private fun normalizeTagMaterial(raw: String?): String {
+        val norm = raw?.trim()?.lowercase() ?: "silver"
+        return if (norm in VALID_TAG_MATERIALS) norm else "silver"
+    }
+
+    private fun loadCatNameTagsJson(ctx: Context): JSONObject {
+        val raw = sp(ctx).getString("cat_name_tags", null) ?: return JSONObject()
+        return try {
+            JSONObject(raw)
+        } catch (_: Throwable) {
+            JSONObject()
+        }
+    }
+
+    fun getCatNameTagEntry(ctx: Context, catId: String): KuroNameTagEntry {
+        val id = catId.trim().ifEmpty { "black" }
+        val map = loadCatNameTagsJson(ctx)
+        val obj = map.optJSONObject(id) ?: return KuroNameTagEntry()
+        return KuroNameTagEntry(
+            hidden = obj.optBoolean("hidden", false),
+            name = normalizeTagName(obj.optString("name", "")),
+            material = normalizeTagMaterial(obj.optString("material", "silver")),
+        )
+    }
+
+    fun isNameTagHidden(ctx: Context, catId: String): Boolean =
+        getCatNameTagEntry(ctx, catId).hidden
+
+    fun setNameTagHidden(ctx: Context, catId: String, hidden: Boolean) {
+        val id = catId.trim().ifEmpty { "black" }
+        if (id == "dafeiyu") return
+        val map = loadCatNameTagsJson(ctx)
+        val cur = map.optJSONObject(id)
+        val next = JSONObject().apply {
+            put("hidden", hidden)
+            if (cur != null && cur.has("name")) {
+                put("name", normalizeTagName(cur.optString("name", "")))
+            }
+            put("material", normalizeTagMaterial(cur?.optString("material", "silver")))
+        }
+        map.put(id, next)
+        sp(ctx).edit().putString("cat_name_tags", map.toString()).apply()
+    }
+
+    fun getCatNameTagsJsonObject(ctx: Context): JSONObject {
+        val raw = loadCatNameTagsJson(ctx)
+        val out = JSONObject()
+        val keys = raw.keys()
+        while (keys.hasNext()) {
+            val k = keys.next().trim()
+            if (k.isEmpty() || k == "dafeiyu") continue
+            val obj = raw.optJSONObject(k) ?: continue
+            val clean = JSONObject().apply {
+                put("hidden", obj.optBoolean("hidden", false))
+                if (obj.has("name")) {
+                    put("name", normalizeTagName(obj.optString("name", "")))
+                }
+                put("material", normalizeTagMaterial(obj.optString("material", "silver")))
+            }
+            out.put(k, clean)
+        }
+        return out
+    }
+
     fun isLaoWuHandoverEnabled(ctx: Context): Boolean = sp(ctx).getBoolean("lao_wu_handover", true)
     fun setLaoWuHandoverEnabled(ctx: Context, v: Boolean) =
         sp(ctx).edit().putBoolean("lao_wu_handover", v).apply()
 
     fun getTreatFlavor(ctx: Context): String =
         when (val v = sp(ctx).getString("treat_flavor", "tuna")) {
-            "salmon", "chicken" -> v
+            "salmon", "chicken", "bonito" -> v
             else -> "tuna"
         }
 
     fun setTreatFlavor(ctx: Context, v: String) {
-        val norm = if (v == "salmon" || v == "chicken") v else "tuna"
+        val norm = if (v == "salmon" || v == "chicken" || v == "bonito") v else "tuna"
         sp(ctx).edit().putString("treat_flavor", norm).apply()
     }
 
@@ -175,6 +264,7 @@ object KuroPrefs {
             put("catBreed", getBreed(ctx))
             put("renderMode", getRenderMode(ctx))
             put("collarColor", getCollarColor(ctx))
+            put("catNameTags", getCatNameTagsJsonObject(ctx))
             put("laoWuHandover", isLaoWuHandoverEnabled(ctx))
             put("treatFlavor", getTreatFlavor(ctx))
             put("keyboardLayout", getLayout(ctx))

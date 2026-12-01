@@ -1,5 +1,6 @@
 import { drawResidentLeg, residentFootstep, section } from './residentStep.js';
 import { yieldSlice } from './yieldSlice.js';
+import { acquirePooledCanvas, isPooledCanvas } from './canvasPool.js';
 
 const TOUCH = 0.72;
 const HIGH = 0.89;
@@ -63,6 +64,25 @@ function rowEdges(data, width, row, x1, x2) {
   ];
 }
 
+function shrinkOwnedCanvas(el) {
+  if (el && typeof el.getContext === 'function' && !isPooledCanvas(el)) {
+    el.width = 1;
+    el.height = 1;
+  }
+}
+
+function detachReadbackCanvas(src, poolRole, minW, minH) {
+  const { canvas: out, ctx: outCtx } = acquirePooledCanvas(
+    poolRole,
+    Math.max(minW || 0, src.width),
+    Math.max(minH || 0, src.height),
+    false,
+  );
+  outCtx.drawImage(src, 0, 0);
+  shrinkOwnedCanvas(src);
+  return out;
+}
+
 // Replace the stretched photographed far foreleg (leg 3) with a perspective-scaled
 // copy of the cleaner near foreleg (leg 2), keeping the chest armpit junction and
 // coat/sock markings seamless across all five residents.
@@ -79,10 +99,16 @@ function prepareHeldPose(sheet, held) {
   const stripH = Math.min(112, canvasHeight - (stripY - oy));
   const localX = stripX - ox, localY = stripY - oy;
   if (localX < 0 || localY < 0 || localX + stripW > w || stripH < 24) {
-    return { sheet: canvas, rect: [0, 0, w, canvasHeight, ox, oy, w, canvasHeight] };
+    return { sheet: detachReadbackCanvas(canvas, 'resident-held', 592, 452), rect: [0, 0, w, canvasHeight, ox, oy, w, canvasHeight] };
   }
 
-  const image = ctx.getImageData(localX, localY, stripW, stripH);
+  let image;
+  try {
+    image = ctx.getImageData(localX, localY, stripW, stripH);
+  } catch (err) {
+    console.warn('[KuroCat] prepareHeldPose getImageData fallback:', err);
+    return { sheet: detachReadbackCanvas(canvas, 'resident-held', 592, 452), rect: [0, 0, w, canvasHeight, ox, oy, w, canvasHeight] };
+  }
   const data = image.data;
   const divider = 592 - stripX;
   const jointRow = 464 - stripY;
@@ -200,7 +226,7 @@ function prepareHeldPose(sheet, held) {
   }
 
   ctx.putImageData(image, localX, localY);
-  return { sheet: canvas, rect: [0, 0, w, canvasHeight, ox, oy, w, canvasHeight] };
+  return { sheet: detachReadbackCanvas(canvas, 'resident-held', 592, 452), rect: [0, 0, w, canvasHeight, ox, oy, w, canvasHeight] };
 }
 
 function backstep(ctx, sheet, frame, distance) {
@@ -228,34 +254,48 @@ async function prepareCoat(id, loadArt, edits) {
   const ctx = canvas.getContext('2d', { willReadFrequently: true });
   ctx.drawImage(silhouette, 0, 0);
   if (edits.length) {
-    const pixels = ctx.getImageData(0, 0, canvas.width, canvas.height);
-    const bytes = Uint8Array.from(atob(edits), c => c.charCodeAt(0));
-    let position = 0;
-    for (let i = 0; i < bytes.length;) {
-      let byte, shift = 0;
-      do {
-        byte = bytes[i++];
-        position += (byte & 127) << shift;
-        shift += 7;
-      } while (byte & 128);
-      pixels.data[position*4+3] = bytes[i++];
+    try {
+      const pixels = ctx.getImageData(0, 0, canvas.width, canvas.height);
+      const bytes = Uint8Array.from(atob(edits), c => c.charCodeAt(0));
+      let position = 0;
+      for (let i = 0; i < bytes.length;) {
+        let byte, shift = 0;
+        do {
+          byte = bytes[i++];
+          position += (byte & 127) << shift;
+          shift += 7;
+        } while (byte & 128);
+        pixels.data[position*4+3] = bytes[i++];
+      }
+      ctx.putImageData(pixels, 0, 0);
+    } catch (err) {
+      console.warn('[KuroCat] prepareCoat getImageData fallback:', err);
     }
-    ctx.putImageData(pixels, 0, 0);
   }
   ctx.globalCompositeOperation = 'source-in';
   ctx.drawImage(paint, 0, 0);
-  return canvas;
+  return detachReadbackCanvas(canvas, 'resident-sheet', 1194, 574);
 }
 
 // The photographed profile has a lighter coat than the native black seat.
 // Grade the affected atlas rectangles once, as the resident is prepared.
-async function matchBlackCoat(image, regions, frames, times, isRuff = false) {
+async function matchBlackCoat(image, regions, frames, times, isRuff = false, isCancelled = undefined) {
+  if (isCancelled?.()) return null;
+  const poolRole = isRuff ? 'resident-fur' : 'resident-sheet';
+  const minW = isRuff ? 589 : 1194;
+  const minH = isRuff ? 303 : 574;
   const canvas = document.createElement('canvas');
   canvas.width = image.width;
   canvas.height = image.height;
   const ctx = canvas.getContext('2d', { willReadFrequently: true });
   ctx.drawImage(image, 0, 0);
-  const pixels = ctx.getImageData(0, 0, canvas.width, canvas.height);
+  let pixels;
+  try {
+    pixels = ctx.getImageData(0, 0, canvas.width, canvas.height);
+  } catch (err) {
+    console.warn('[KuroCat] matchBlackCoat getImageData fallback:', err);
+    return detachReadbackCanvas(canvas, poolRole, minW, minH);
+  }
   const rgba = pixels.data;
   const visited = new Set();
   const shade = Array.from({length:256}, (_, v) =>
@@ -273,6 +313,10 @@ async function matchBlackCoat(image, regions, frames, times, isRuff = false) {
       if (!strength) continue;
       if (performance.now() - sliceStart > 10) {
         await yieldSlice();
+        if (isCancelled?.()) {
+          shrinkOwnedCanvas(canvas);
+          return null;
+        }
         sliceStart = performance.now();
       }
       const [x,y,w,h] = regions[index];
@@ -297,33 +341,49 @@ async function matchBlackCoat(image, regions, frames, times, isRuff = false) {
     }
   }
   ctx.putImageData(pixels, 0, 0);
-  return canvas;
+  return detachReadbackCanvas(canvas, poolRole, minW, minH);
 }
 
-export async function prepareCastResident(id, loadArt, loadData, nativeBody) {
+export async function prepareCastResident(id, loadArt, loadData, nativeBody, isCancelled) {
+  if (isCancelled?.()) return null;
   const data = await loadData('cast-resident/poses.json');
-  if (!Object.hasOwn(data.cast, id)) throw new Error('Unknown resident '+id);
+  if (!Object.prototype.hasOwnProperty.call(data.cast, id)) throw new Error('Unknown resident '+id);
   const [coatImage, furImage, furLayout] = await Promise.all([
     prepareCoat(id, loadArt, data.coverageEdits[id]),
     loadArt('cast-resident/ruff.webp'), loadData('cast-resident/ruff.json')
   ]);
+  if (isCancelled?.()) {
+    shrinkOwnedCanvas(coatImage);
+    return null;
+  }
   const {regions, turn: breakdowns, head, front, side} = data.cast[id];
   await yieldSlice();
-  const sheet = id === 'black'
-    ? await matchBlackCoat(coatImage, regions, [...breakdowns,[0]], data.times)
-    : coatImage;
+  if (isCancelled?.()) {
+    shrinkOwnedCanvas(coatImage);
+    return null;
+  }
+  let sheet;
+  if (id === 'black') {
+    try {
+      sheet = await matchBlackCoat(coatImage, regions, [...breakdowns,[0]], data.times, false, isCancelled);
+    } finally {
+      shrinkOwnedCanvas(coatImage);
+    }
+  } else {
+    sheet = coatImage;
+  }
+  if (!sheet || isCancelled?.()) return null;
   const furPaint = id === 'black'
-    ? await matchBlackCoat(furImage, furLayout.regions, furLayout.cast[id].map(index => [index]), data.times, true)
+    ? await matchBlackCoat(furImage, furLayout.regions, furLayout.cast[id].map(index => [index]), data.times, true, isCancelled)
     : furImage;
+  if (!furPaint || isCancelled?.()) return null;
   await yieldSlice();
+  if (isCancelled?.()) return null;
   const held = regions[0];
   const { sheet: heldSheet, rect: heldRect } = prepareHeldPose(sheet, held);
   // Reassemble the brief turn on integer canvas rows. This prevents the
   // joining edges from showing through at fractional display scales.
-  const turnPhoto = document.createElement('canvas');
-  turnPhoto.width = 860;
-  turnPhoto.height = 572;
-  const turnContext = turnPhoto.getContext('2d');
+  const { canvas: turnPhoto, ctx: turnContext } = acquirePooledCanvas('resident-turn', 860, 572, false);
   let preparedPose = -1;
   function drawTurn(ctx, i) {
     if (i === breakdowns.length) {
@@ -385,7 +445,7 @@ export async function prepareCastResident(id, loadArt, loadData, nativeBody) {
     return [x+length*Math.cos(angle),y+length*Math.sin(angle)];
   }
 
-  return (ctx,t,behind) => {
+  const draw = (ctx,t,behind) => {
     if (t <= TOUCH) {
       const seatedHead={x:504.54, y:190.37, width:281.47, yaw:0, pitch:0, tension:0};
       behind?.(seatedHead);
@@ -421,5 +481,12 @@ export async function prepareCastResident(id, loadArt, loadData, nativeBody) {
       pose: t<HIGH?'startle':t<=RETREAT?'arch':'retreat', eyeAnger: anger, mouthOpen: 0,
       head: turnedHead};
   };
+  draw.dispose = () => {
+    shrinkOwnedCanvas(heldSheet);
+    shrinkOwnedCanvas(turnPhoto);
+    shrinkOwnedCanvas(sheet);
+    shrinkOwnedCanvas(furPaint);
+  };
+  return draw;
 }
 

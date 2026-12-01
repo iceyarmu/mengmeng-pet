@@ -60,6 +60,7 @@
     "admin_restart": "管理者として再起動（ゲーム入力用）",
     "admin_ready": "✓ 管理者権限で実行中",
     "mac_input_diag": "入力監視診断（キー無反応の修復）",
+    "wayland_input_hint": "Wayland グローバル入力設定（コマンドをコピーして再ログイン）",
     "section_mcp": "AI・MCP 連携",
     "section_obs": "OBS 透過ソース",
     "copy_obs_short": "ソース URL をコピー",
@@ -200,6 +201,10 @@
     "display_primary": "メイン",
     "display_nth": "ディスプレイ {n}"
   },
+  "privacy": {
+    "keys_hidden": "🔒 パスワード入力中 · キー非表示",
+    "keys_hidden_dafeiyu": "🔒 見ていません · キー非表示"
+  },
   "breeds": {
     "black": "黒猫",
     "ragdoll": "ラグドール",
@@ -225,6 +230,8 @@
     "tail_picker_done": "完了",
     "btn_admin": "管理者で再起動",
     "game_admin_hint": "管理者実行中のゲーム · 昇格で入力同期",
+    "wayland_input_hint": "Wayland の全体入力には input グループ追加と再ログインが必要です",
+    "wayland_copy_cmd": "コピー",
     "treat_hint_track": "口元で左長押しで押し出す・右クリック/Escで終了",
     "treat_hint_licking": "ぺろぺろ中 {pct}% 😋",
     "treat_hint_impatient": "💢 はやく出して！左長押し",

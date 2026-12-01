@@ -86,6 +86,7 @@ class CatAudio {
   private lastForcedRebuildMs = 0;
   private rebuildTimer: number | null = null;
   private idleCloseTimer: number | null = null;
+  private rareBufferSweepTimer: number | null = null;
   private typingBuffers: Map<TypingSoundSlot, AudioBuffer> | null = null;
   private typingDecodePromise: Promise<void> | null = null;
   private typingDecodeFailedCtx: AudioContext | null = null;
@@ -138,29 +139,25 @@ class CatAudio {
       typeof volume === 'number' && Number.isFinite(volume)
         ? Math.max(0, Math.min(1, volume >= 10 && volume <= 100 ? volume / 100 : volume))
         : 1.0;
-    const wasMuted = this.isEffectivelyMuted();
     this.masterVolume = normalized;
     this.syncOutputGain();
     if (this.isEffectivelyMuted()) {
       this.setPurrIntensity(0);
       this.stopTailPokeYowl();
       this.stopHandoverYowl();
-    } else if (wasMuted && this.typingSoundEnabled && !this.typingBuffers && !this.typingDecodePromise) {
-      this.prewarmTypingBuffers();
+      this.teardownIfAllSilent();
     }
   }
 
   public setMuted(muted: boolean): void {
     const next = Boolean(muted);
-    const wasMuted = this.isEffectivelyMuted();
     this.muted = next;
     this.syncOutputGain();
     if (this.isEffectivelyMuted()) {
       this.setPurrIntensity(0);
       this.stopTailPokeYowl();
       this.stopHandoverYowl();
-    } else if (wasMuted && this.typingSoundEnabled && !this.typingBuffers && !this.typingDecodePromise) {
-      this.prewarmTypingBuffers();
+      this.teardownIfAllSilent();
     }
   }
 
@@ -172,6 +169,7 @@ class CatAudio {
       }
       this.stopTailPokeYowl();
       this.stopHandoverYowl();
+      this.teardownIfAllSilent();
     }
   }
 
@@ -180,23 +178,18 @@ class CatAudio {
     if (!this.idlePurrEnabled && this.currentPurrTone === 'knead' && this.currentIntensity > 0.01) {
       this.setPurrIntensity(0, 'knead');
     }
+    this.teardownIfAllSilent();
   }
 
   public setTypingSoundEnabled(enabled: boolean): void {
     const next = Boolean(enabled);
-    if (this.typingSoundEnabled === next) {
-      if (next && !this.typingBuffers && !this.typingDecodePromise) {
-        this.prewarmTypingBuffers();
-      }
-      return;
-    }
+    if (this.typingSoundEnabled === next) return;
     this.typingSoundEnabled = next;
-    if (next) {
-      this.prewarmTypingBuffers();
-    } else {
+    if (!next) {
       this.typingBuffers = null;
       this.typingDecodePromise = null;
       this.typingDecodeFailedCtx = null;
+      this.teardownIfAllSilent();
     }
   }
 
@@ -378,6 +371,48 @@ class CatAudio {
     this.purrStopTimer = null;
   }
 
+  private clearRareBufferSweepTimer(): void {
+    if (this.rareBufferSweepTimer !== null && typeof window !== 'undefined') {
+      window.clearTimeout(this.rareBufferSweepTimer);
+    }
+    this.rareBufferSweepTimer = null;
+  }
+
+  /**
+   * Release infrequent large decoded float32 PCM buffers (purr / tail yowl / handover yowl)
+   * after 45s of non-use even while continuous typing sounds keep the AudioContext alive.
+   */
+  private scheduleRareBufferSweep(): void {
+    if (typeof window === 'undefined') return;
+    this.clearRareBufferSweepTimer();
+    this.rareBufferSweepTimer = window.setTimeout(() => {
+      this.rareBufferSweepTimer = null;
+      if (!this.purrSource && this.currentIntensity <= 0.01) {
+        this.purrBuffer = null;
+        this.purrFallbackBuffer = null;
+        this.purrDecodePromise = null;
+      }
+      if (!this.tailYowlSource) {
+        this.tailYowlBuffer = null;
+        this.tailYowlDecodePromise = null;
+      }
+      if (!this.yowlSource) {
+        this.yowlBuffer = null;
+        this.shortYowlBuffer = null;
+        this.yowlDecodePromise = null;
+      }
+    }, 45_000);
+  }
+
+  private teardownIfAllSilent(): void {
+    if (
+      this.ctx &&
+      (this.isEffectivelyMuted() || (!this.enabled && !this.idlePurrEnabled && !this.typingSoundEnabled))
+    ) {
+      this.teardownGraph();
+    }
+  }
+
   private stopPurrSource(): void {
     this.clearPurrStopTimer();
     const src = this.purrSource;
@@ -393,11 +428,13 @@ class CatAudio {
     } catch {
       // already disconnected
     }
+    this.scheduleRareBufferSweep();
   }
 
   private teardownGraph(): void {
     const ctx = this.ctx;
     this.clearIdleCloseTimer();
+    this.clearRareBufferSweepTimer();
     this.stopPurrSource();
     if (this.purrFilter) {
       try {
@@ -1163,6 +1200,7 @@ class CatAudio {
           this.tailYowlSource = null;
           this.tailYowlGain = null;
         }
+        this.scheduleRareBufferSweep();
         try {
           src.disconnect();
           gain.disconnect();
@@ -1863,6 +1901,7 @@ class CatAudio {
         this.yowlSource = null;
         this.yowlGain = null;
       }
+      this.scheduleRareBufferSweep();
       try {
         src.disconnect();
         gain.disconnect();

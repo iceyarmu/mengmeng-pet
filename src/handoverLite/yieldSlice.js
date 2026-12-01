@@ -8,8 +8,13 @@ function ensureChannel() {
   channel = new MessageChannel();
   channel.port1.onmessage = () => {
     const next = queue.shift();
+    if (queue.length === 0 && typeof channel.port1.unref === 'function') {
+      channel.port1.unref();
+    }
     if (next) next();
   };
+  if (typeof channel.port1.unref === 'function') channel.port1.unref();
+  if (typeof channel.port2.unref === 'function') channel.port2.unref();
   return channel;
 }
 
@@ -20,6 +25,7 @@ export function yieldSlice() {
   }
   return new Promise(resolve => {
     queue.push(resolve);
+    if (typeof ch.port1.ref === 'function') ch.port1.ref();
     ch.port2.postMessage(null);
   });
 }

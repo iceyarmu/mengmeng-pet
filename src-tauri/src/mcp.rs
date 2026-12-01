@@ -2,19 +2,199 @@ use crate::cats::{
     all_cats, cat_exists, cat_schema_guide, cats_path, delete_custom_cat, patch_custom_cat,
     sanitize_cat_id, upsert_custom_cat, CatSkinConfig,
 };
-use crate::config::{load_settings, save_settings, set_windows_autostart};
+use crate::config::{load_settings, save_settings};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, IsTerminal, Read, Write};
 #[cfg(any(windows, target_os = "macos"))]
 use std::process::Command;
 use std::net::{SocketAddr, TcpListener, TcpStream};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const SERVER_NAME: &str = "kurocat";
 const SERVER_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+const MAX_HTTP_HEADER_COUNT: usize = 64;
+const MAX_HTTP_LINE_BYTES: usize = 8 * 1024;
+const MAX_CONCURRENT_MCP_CONNS: usize = 64;
+
+static ACTIVE_MCP_CONNS: AtomicUsize = AtomicUsize::new(0);
+
+struct McpConnGuard;
+
+impl Drop for McpConnGuard {
+    fn drop(&mut self) {
+        ACTIVE_MCP_CONNS.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+/// Reads a single `\n`-terminated HTTP line capped at `max_bytes` to prevent unbounded
+/// header-line memory exhaustion from malformed or malicious local requests.
+pub(crate) fn read_line_bounded<R: BufRead>(
+    reader: &mut R,
+    max_bytes: usize,
+) -> Result<Option<String>, &'static str> {
+    let mut raw = Vec::new();
+    let mut limited = reader.take((max_bytes as u64).saturating_add(1));
+    let n = limited.read_until(b'\n', &mut raw).map_err(|_| "io")?;
+    if n == 0 {
+        return Ok(None);
+    }
+    if raw.len() > max_bytes {
+        return Err("line_too_long");
+    }
+    Ok(Some(String::from_utf8_lossy(&raw).into_owned()))
+}
+
+/// Strictly parses a loopback `Host` / URL authority (`127.0.0.1`, `localhost`, or `[::1]`)
+/// with an optional numeric port (`1..=65535`). Rejects userinfo (`@`), whitespace, paths,
+/// control characters, look-alike hosts, and non-numeric port suffixes.
+pub(crate) fn parse_loopback_authority(authority: &str) -> Option<(&str, Option<u16>)> {
+    let s = authority.trim();
+    if s.is_empty()
+        || s.bytes().any(|b| {
+            b.is_ascii_control()
+                || b.is_ascii_whitespace()
+                || matches!(b, b'@' | b'/' | b'\\' | b'?' | b'#')
+        })
+    {
+        return None;
+    }
+
+    let (host, port_str_opt) = if let Some(rest) = s.strip_prefix('[') {
+        let (h, after) = rest.split_once(']')?;
+        if after.is_empty() {
+            (h, None)
+        } else if let Some(p) = after.strip_prefix(':') {
+            (h, Some(p))
+        } else {
+            return None;
+        }
+    } else if let Some((h, p)) = s.split_once(':') {
+        // Reject multiple colons on non-bracketed hosts.
+        if p.contains(':') {
+            return None;
+        }
+        (h, Some(p))
+    } else {
+        (s, None)
+    };
+
+    let canonical_host = match host.to_ascii_lowercase().as_str() {
+        "127.0.0.1" => "127.0.0.1",
+        "localhost" => "localhost",
+        "::1" => "::1",
+        _ => return None,
+    };
+
+    let port = match port_str_opt {
+        None => None,
+        Some(p) => {
+            if p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            let parsed = p.parse::<u16>().ok()?;
+            if parsed == 0 {
+                return None;
+            }
+            Some(parsed)
+        }
+    };
+
+    Some((canonical_host, port))
+}
+
+/// Validates an incoming loopback MCP/Hook HTTP request:
+/// - `Host` MUST be present and strictly match a loopback authority on `bound_port` (blocks DNS rebinding).
+/// - `Origin` MUST be absent (non-browser MCP/Hook clients do not send browser `Origin`; blocks all browser CSRF/cross-origin & cross-port localhost web calls).
+/// - `Sec-Fetch-Site`, if present, MUST be `"none"` (direct user address-bar visit to `/health`; rejects `cross-site`, `same-site`, and webpage `same-origin` subresource calls).
+pub(crate) fn validate_mcp_request_headers(
+    bound_port: u16,
+    host: Option<&str>,
+    origin: Option<&str>,
+    sec_fetch_site: Option<&str>,
+) -> bool {
+    let Some(h) = host else {
+        return false;
+    };
+    let Some((_, Some(host_port))) = parse_loopback_authority(h) else {
+        return false;
+    };
+    if host_port != bound_port {
+        return false;
+    }
+    if origin.is_some() {
+        return false;
+    }
+    if let Some(sfs) = sec_fetch_site {
+        if !sfs.trim().eq_ignore_ascii_case("none") {
+            return false;
+        }
+    }
+    true
+}
+
+/// Validates an incoming loopback OBS Browser Source HTTP request:
+/// - `Host` MUST be present and strictly match a loopback authority on `bound_port`.
+/// - `Origin`, if present, MUST be an exact `http://` loopback origin on `bound_port` (no path/userinfo, no other ports, no `null`, no foreign domains).
+/// - `Sec-Fetch-Site`, if present, MUST be `"same-origin"` or `"none"`.
+pub(crate) fn validate_obs_request_headers(
+    bound_port: u16,
+    host: Option<&str>,
+    origin: Option<&str>,
+    sec_fetch_site: Option<&str>,
+) -> bool {
+    let Some(h) = host else {
+        return false;
+    };
+    let Some((_, Some(host_port))) = parse_loopback_authority(h) else {
+        return false;
+    };
+    if host_port != bound_port {
+        return false;
+    }
+    if let Some(o) = origin {
+        let o = o.trim();
+        let Some(authority) = o.strip_prefix("http://") else {
+            return false;
+        };
+        let Some((_, Some(origin_port))) = parse_loopback_authority(authority) else {
+            return false;
+        };
+        if origin_port != bound_port {
+            return false;
+        }
+    }
+    if let Some(sfs) = sec_fetch_site {
+        let s = sfs.trim();
+        if !s.eq_ignore_ascii_case("same-origin") && !s.eq_ignore_ascii_case("none") {
+            return false;
+        }
+    }
+    true
+}
+
+pub(crate) fn is_json_content_type(content_type: Option<&str>) -> bool {
+    let Some(raw) = content_type else {
+        return false;
+    };
+    let media_type = raw.split(';').next().unwrap_or("").trim();
+    media_type.eq_ignore_ascii_case("application/json")
+}
+
+/// Constant-time byte slice equality check for bearer / session tokens.
+pub(crate) fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff: u8 = 0;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
 
 /// Real-time AI Coding Companion / pet interaction payload broadcast to both the desktop
 /// pet window (`kuro-agent-event`) and the OBS Browser Source SSE stream (`agentEvent`).
@@ -942,16 +1122,11 @@ fn tool_definitions() -> Value {
                     "typingSoundEnabled": { "type": "boolean" },
                     "alwaysOnTop": { "type": "boolean" },
                     "clickThroughLocked": { "type": "boolean" },
-                    "privacyPasswordGuard": { "type": "boolean" },
                     "fpsCap": { "type": "integer", "enum": [0, 30, 60], "description": "Frame rate cap: 0 (auto 60), 30 (eco), or 60." },
                     "language": { "type": "string", "enum": ["auto", "zh-CN", "zh-TW", "en-US", "ja-JP", "ko-KR"] },
-                    "obsEnabled": { "type": "boolean" },
-                    "obsPort": { "type": "integer", "minimum": 1024, "maximum": 65535 },
-                    "obsHidePet": { "type": "boolean" },
                     "liveCaptureEnabled": { "type": "boolean", "description": "Enable/open the borderless chroma-key capture window ('KuroCat Live') for Live Companion Window Capture." },
                     "liveChromaColor": { "type": "string", "enum": ["blue", "green", "magenta"], "description": "Chroma-key background color for the KuroCat Live capture window ('blue', 'green', or 'magenta')." },
-                    "liveHidePet": { "type": "boolean", "description": "Hide the desktop pet while the KuroCat Live capture window is active." },
-                    "autostart": { "type": "boolean" }
+                    "liveHidePet": { "type": "boolean", "description": "Hide the desktop pet while the KuroCat Live capture window is active." }
                 }
             }
         },
@@ -1158,6 +1333,27 @@ fn execute_tool(
         }
         "get_settings" => ok_text(serde_json::to_value(load_settings()).unwrap_or(json!({}))),
         "update_settings" => {
+            const RESTRICTED_SETTINGS: &[&str] = &[
+                "obsEnabled",
+                "obsPort",
+                "obsHidePet",
+                "privacyPasswordGuard",
+                "autostart",
+                "autostartAdmin",
+                "mcpEnabled",
+                "mcpPort",
+            ];
+            let forbidden: Vec<&str> = RESTRICTED_SETTINGS
+                .iter()
+                .copied()
+                .filter(|k| args.get(*k).is_some())
+                .collect();
+            if !forbidden.is_empty() {
+                return err_text(&format!(
+                    "Security/network settings ({}) cannot be modified via MCP. Please change them directly in KuroCat's menu or tray.",
+                    forbidden.join(", ")
+                ));
+            }
             let mut s = load_settings();
             if let Some(breed) = args.get("catBreed").and_then(|v| v.as_str()) {
                 let clean = sanitize_cat_id(breed);
@@ -1186,6 +1382,7 @@ fn execute_tool(
                 let eff_locale = crate::i18n::effective_locale(&s.language);
                 let entry = s.cat_name_tags.entry(breed_id.clone()).or_insert_with(|| {
                     crate::config::CatNameTagEntry {
+                        hidden: false,
                         name: crate::config::default_cat_tag_name_for_locale(&breed_id, eff_locale)
                             .to_string(),
                         material: crate::config::default_name_tag_material(),
@@ -1236,28 +1433,11 @@ fn execute_tool(
             if let Some(b) = args.get("clickThroughLocked").and_then(|v| v.as_bool()) {
                 s.click_through_locked = b;
             }
-            if let Some(b) = args.get("privacyPasswordGuard").and_then(|v| v.as_bool()) {
-                s.privacy_password_guard = b;
-            }
             if let Some(cap) = args.get("fpsCap").and_then(|v| v.as_u64()) {
                 s.fps_cap = crate::config::normalize_fps_cap(cap as u16);
             }
             if let Some(lang) = args.get("language").and_then(|v| v.as_str()) {
                 s.language = crate::config::normalize_language(lang);
-            }
-            if let Some(b) = args.get("obsEnabled").and_then(|v| v.as_bool()) {
-                s.obs_enabled = b;
-                if !b {
-                    s.obs_hide_pet = false;
-                }
-            }
-            if let Some(port) = args.get("obsPort").and_then(|v| v.as_u64()) {
-                if (1024..=65535).contains(&port) {
-                    s.obs_port = port as u16;
-                }
-            }
-            if let Some(b) = args.get("obsHidePet").and_then(|v| v.as_bool()) {
-                s.obs_hide_pet = s.obs_enabled && b;
             }
             if let Some(b) = args.get("liveCaptureEnabled").and_then(|v| v.as_bool()) {
                 s.live_capture_enabled = b;
@@ -1270,11 +1450,6 @@ fn execute_tool(
             }
             if let Some(b) = args.get("liveHidePet").and_then(|v| v.as_bool()) {
                 s.live_hide_pet = s.live_capture_enabled && b;
-            }
-            if let Some(b) = args.get("autostart").and_then(|v| v.as_bool()) {
-                if set_windows_autostart(b).is_ok() {
-                    s.autostart = b;
-                }
             }
             save_settings(&s);
             on_change();
@@ -1443,10 +1618,11 @@ pub fn start_http_mcp_server<F, G>(
     F: Fn() + Send + Sync + 'static,
     G: Fn(AgentCompanionEvent) + Send + Sync + 'static,
 {
+    let actual_port = if port == 0 { 27420 } else { port };
     let on_change = Arc::new(on_change);
     let on_agent_event = Arc::new(on_agent_event);
     std::thread::spawn(move || {
-        let addr = format!("127.0.0.1:{}", port);
+        let addr = format!("127.0.0.1:{}", actual_port);
         let Ok(listener) = TcpListener::bind(&addr) else {
             return;
         };
@@ -1454,11 +1630,16 @@ pub fn start_http_mcp_server<F, G>(
             let Ok(stream) = stream_res else {
                 continue;
             };
+            if ACTIVE_MCP_CONNS.fetch_add(1, Ordering::Relaxed) >= MAX_CONCURRENT_MCP_CONNS {
+                ACTIVE_MCP_CONNS.fetch_sub(1, Ordering::Relaxed);
+                continue;
+            }
             let flag = enabled.clone();
             let notify = on_change.clone();
             let agent_cb = on_agent_event.clone();
             std::thread::spawn(move || {
-                handle_http_conn(stream, &flag, &*notify, &*agent_cb);
+                let _guard = McpConnGuard;
+                handle_http_conn(stream, actual_port, &flag, &*notify, &*agent_cb);
             });
         }
     });
@@ -1472,7 +1653,7 @@ fn write_http_response_with_headers(
     body: &str,
 ) {
     let resp = format!(
-        "HTTP/1.1 {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type, Accept, Mcp-Session-Id\r\n{}Connection: close\r\n\r\n{}",
+        "HTTP/1.1 {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n{}Connection: close\r\n\r\n{}",
         status,
         content_type,
         body.as_bytes().len(),
@@ -1490,18 +1671,17 @@ fn write_http_response(stream: &mut TcpStream, status: &str, content_type: &str,
 fn read_chunked_body<R: BufRead>(reader: &mut R, max_bytes: usize) -> Result<Vec<u8>, &'static str> {
     let mut out = Vec::new();
     loop {
-        let mut size_line = String::new();
-        if reader.read_line(&mut size_line).map_err(|_| "io")? == 0 {
+        let Some(size_line) = read_line_bounded(reader, 1024)? else {
             return Err("eof");
-        }
+        };
         let hex_part = size_line.split(';').next().unwrap_or("").trim();
         let chunk_len = usize::from_str_radix(hex_part, 16).map_err(|_| "bad_chunk")?;
         if chunk_len == 0 {
-            // Drain trailing CRLF / optional trailer headers
-            loop {
-                let mut trailer = String::new();
-                if reader.read_line(&mut trailer).unwrap_or(0) == 0 || trailer.trim().is_empty() {
-                    break;
+            // Drain trailing CRLF / optional trailer headers (bounded)
+            for _ in 0..32 {
+                match read_line_bounded(reader, 1024) {
+                    Ok(Some(trailer)) if !trailer.trim().is_empty() => continue,
+                    _ => break,
                 }
             }
             return Ok(out);
@@ -1538,8 +1718,29 @@ fn read_http_body<R: BufRead>(
     Ok(buf)
 }
 
+fn sanitize_direct_agent_event(mut ev: AgentCompanionEvent) -> Option<AgentCompanionEvent> {
+    let kind_norm = ev.kind.trim().to_ascii_lowercase();
+    if !matches!(kind_norm.as_str(), "status" | "action" | "bubble") {
+        return None;
+    }
+    ev.kind = kind_norm;
+    ev.status = ev.status.as_deref().and_then(normalize_status).map(str::to_string);
+    ev.action = ev.action.as_deref().and_then(normalize_action).map(str::to_string);
+    ev.source = ev.source.as_deref().and_then(|s| clean_short_text(s, 28));
+    ev.task_id = ev.task_id.as_deref().and_then(|s| clean_short_text(s, 128));
+    ev.task_label = ev.task_label.as_deref().and_then(|s| clean_short_text(s, 72));
+    ev.text = ev.text.as_deref().and_then(|s| clean_short_text(s, 72));
+    ev.tool = ev.tool.as_deref().and_then(|s| clean_short_text(s, 36));
+    ev.ttl_ms = ev.ttl_ms.map(|v| v.clamp(1_000, 300_000));
+    if ev.ts == 0 {
+        ev.ts = now_epoch_ms();
+    }
+    Some(ev)
+}
+
 fn handle_http_conn(
     mut stream: TcpStream,
+    bound_port: u16,
     enabled: &AtomicBool,
     on_change: &dyn Fn(),
     on_agent_event: &dyn Fn(AgentCompanionEvent),
@@ -1550,10 +1751,10 @@ fn handle_http_conn(
         Err(_) => return,
     });
 
-    let mut request_line = String::new();
-    if reader.read_line(&mut request_line).is_err() || request_line.is_empty() {
-        return;
-    }
+    let request_line = match read_line_bounded(&mut reader, MAX_HTTP_LINE_BYTES) {
+        Ok(Some(line)) if !line.trim().is_empty() => line,
+        _ => return,
+    };
     let parts: Vec<&str> = request_line.trim().split_whitespace().collect();
     if parts.len() < 2 {
         return;
@@ -1564,28 +1765,92 @@ fn handle_http_conn(
 
     let mut content_length: usize = 0;
     let mut is_chunked = false;
+    let mut host: Option<String> = None;
+    let mut duplicate_host = false;
+    let mut origin: Option<String> = None;
+    let mut sec_fetch_site: Option<String> = None;
+    let mut content_type: Option<String> = None;
+    let mut header_count = 0usize;
     loop {
-        let mut header = String::new();
-        if reader.read_line(&mut header).is_err() {
+        if header_count >= MAX_HTTP_HEADER_COUNT {
+            write_http_response(
+                &mut stream,
+                "431 Request Header Fields Too Large",
+                "application/json; charset=utf-8",
+                r#"{"error":"Too many headers"}"#,
+            );
             return;
         }
+        let header = match read_line_bounded(&mut reader, MAX_HTTP_LINE_BYTES) {
+            Ok(Some(line)) => line,
+            Ok(None) => break,
+            Err("line_too_long") => {
+                write_http_response(
+                    &mut stream,
+                    "431 Request Header Fields Too Large",
+                    "application/json; charset=utf-8",
+                    r#"{"error":"Header line too long"}"#,
+                );
+                return;
+            }
+            Err(_) => return,
+        };
         let trimmed = header.trim();
         if trimmed.is_empty() {
             break;
         }
+        header_count += 1;
         if let Some((k, v)) = trimmed.split_once(':') {
+            let val = v.trim();
             if k.eq_ignore_ascii_case("content-length") {
-                content_length = v.trim().parse().unwrap_or(0);
+                content_length = val.parse().unwrap_or(0);
             } else if k.eq_ignore_ascii_case("transfer-encoding")
-                && v.to_ascii_lowercase().contains("chunked")
+                && val.to_ascii_lowercase().contains("chunked")
             {
                 is_chunked = true;
+            } else if k.eq_ignore_ascii_case("host") {
+                if host.is_some() {
+                    duplicate_host = true;
+                } else {
+                    host = Some(val.to_string());
+                }
+            } else if k.eq_ignore_ascii_case("origin") {
+                origin = Some(val.to_string());
+            } else if k.eq_ignore_ascii_case("sec-fetch-site") {
+                sec_fetch_site = Some(val.to_string());
+            } else if k.eq_ignore_ascii_case("content-type") {
+                content_type = Some(val.to_string());
             }
         }
     }
 
+    // Block all browser-originated (CSRF / cross-origin / cross-port) and DNS-rebinding requests
+    // before handling OPTIONS, enabled checks, or any route.
+    if duplicate_host
+        || !validate_mcp_request_headers(
+            bound_port,
+            host.as_deref(),
+            origin.as_deref(),
+            sec_fetch_site.as_deref(),
+        )
+    {
+        write_http_response(
+            &mut stream,
+            "403 Forbidden",
+            "application/json; charset=utf-8",
+            r#"{"error":"Forbidden origin or host"}"#,
+        );
+        return;
+    }
+
     if method == "OPTIONS" {
-        write_http_response(&mut stream, "204 No Content", "text/plain", "");
+        write_http_response_with_headers(
+            &mut stream,
+            "405 Method Not Allowed",
+            "application/json; charset=utf-8",
+            "Allow: GET, POST, DELETE\r\n",
+            r#"{"error":"Method not allowed"}"#,
+        );
         return;
     }
 
@@ -1619,7 +1884,7 @@ fn handle_http_conn(
             &mut stream,
             "405 Method Not Allowed",
             "application/json; charset=utf-8",
-            "Allow: POST, DELETE, OPTIONS\r\n",
+            "Allow: POST, DELETE\r\n",
             r#"{"error":"Use POST /mcp for JSON-RPC requests"}"#,
         );
         return;
@@ -1631,6 +1896,15 @@ fn handle_http_conn(
     }
 
     if method == "POST" && (path == "/hook" || path == "/agent/event") {
+        if !is_json_content_type(content_type.as_deref()) {
+            write_http_response(
+                &mut stream,
+                "415 Unsupported Media Type",
+                "application/json; charset=utf-8",
+                r#"{"error":"Content-Type must be application/json"}"#,
+            );
+            return;
+        }
         let buf = match read_http_body(&mut reader, content_length, is_chunked, 512 * 1024) {
             Ok(b) => b,
             Err("too_large") => {
@@ -1670,12 +1944,11 @@ fn handle_http_conn(
         }
 
         let dispatched = if path == "/agent/event" {
-            if let Ok(mut ev) = serde_json::from_value::<AgentCompanionEvent>(parsed.clone()) {
-                if ev.ts == 0 {
-                    ev.ts = now_epoch_ms();
-                }
-                on_agent_event(ev.clone());
-                Some(ev)
+            if let Ok(ev) = serde_json::from_value::<AgentCompanionEvent>(parsed.clone()) {
+                sanitize_direct_agent_event(ev).map(|clean| {
+                    on_agent_event(clean.clone());
+                    clean
+                })
             } else {
                 parse_hook_payload(&parsed, source_q.as_deref(), event_q.as_deref(), None).map(
                     |ev| {
@@ -1702,6 +1975,15 @@ fn handle_http_conn(
     }
 
     if method == "POST" && (path == "/mcp" || path == "/") {
+        if !is_json_content_type(content_type.as_deref()) {
+            write_http_response(
+                &mut stream,
+                "415 Unsupported Media Type",
+                "application/json; charset=utf-8",
+                r#"{"error":"Content-Type must be application/json"}"#,
+            );
+            return;
+        }
         let buf = match read_http_body(&mut reader, content_length, is_chunked, 2 * 1024 * 1024) {
             Ok(b) => b,
             Err("too_large") => {
@@ -2657,6 +2939,186 @@ export default KuroCatPlugin;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn loopback_authority_validation_rejects_spoofing_and_userinfo() {
+        assert_eq!(parse_loopback_authority("127.0.0.1:27420"), Some(("127.0.0.1", Some(27420))));
+        assert_eq!(parse_loopback_authority("LOCALHOST:27420"), Some(("localhost", Some(27420))));
+        assert_eq!(parse_loopback_authority("[::1]:27420"), Some(("::1", Some(27420))));
+        assert_eq!(parse_loopback_authority("127.0.0.1"), Some(("127.0.0.1", None)));
+        // Reject userinfo (`@`), look-alike hosts, non-numeric ports, port 0, paths, whitespace
+        assert_eq!(parse_loopback_authority("127.0.0.1:80@evil.example"), None);
+        assert_eq!(parse_loopback_authority("127.0.0.1@evil.example"), None);
+        assert_eq!(parse_loopback_authority("127.0.0.1.evil.example:27420"), None);
+        assert_eq!(parse_loopback_authority("evil.example:27420"), None);
+        assert_eq!(parse_loopback_authority("127.0.0.1:abc"), None);
+        assert_eq!(parse_loopback_authority("127.0.0.1:0"), None);
+        assert_eq!(parse_loopback_authority("[::1]:27420/path"), None);
+        assert_eq!(parse_loopback_authority("127.0.0.1:27420 extra"), None);
+    }
+
+    #[test]
+    fn mcp_headers_block_browsers_cross_origin_and_dns_rebinding() {
+        // Legitimate non-browser clients (MCP/hooks/curl)
+        assert!(validate_mcp_request_headers(27420, Some("127.0.0.1:27420"), None, None));
+        assert!(validate_mcp_request_headers(27420, Some("localhost:27420"), None, None));
+        assert!(validate_mcp_request_headers(27420, Some("[::1]:27420"), None, None));
+        // Direct address-bar GET /health sends Sec-Fetch-Site: none and no Origin
+        assert!(validate_mcp_request_headers(27420, Some("127.0.0.1:27420"), None, Some("none")));
+
+        // Missing Host or wrong port or DNS-rebinding Host
+        assert!(!validate_mcp_request_headers(27420, None, None, None));
+        assert!(!validate_mcp_request_headers(27420, Some("127.0.0.1"), None, None));
+        assert!(!validate_mcp_request_headers(27420, Some("127.0.0.1:9999"), None, None));
+        assert!(!validate_mcp_request_headers(27420, Some("evil.example:27420"), None, None));
+        assert!(!validate_mcp_request_headers(27420, Some("127.0.0.1:27420@evil.example"), None, None));
+
+        // Any browser Origin (remote, null, or other localhost port) MUST be rejected
+        assert!(!validate_mcp_request_headers(27420, Some("127.0.0.1:27420"), Some("https://evil.example"), None));
+        assert!(!validate_mcp_request_headers(27420, Some("127.0.0.1:27420"), Some("null"), None));
+        assert!(!validate_mcp_request_headers(27420, Some("127.0.0.1:27420"), Some("http://localhost:6274"), None));
+        assert!(!validate_mcp_request_headers(27420, Some("127.0.0.1:27420"), Some("http://127.0.0.1:27420"), None));
+
+        // Browser-initiated subresource / cross-site fetches
+        assert!(!validate_mcp_request_headers(27420, Some("127.0.0.1:27420"), None, Some("cross-site")));
+        assert!(!validate_mcp_request_headers(27420, Some("127.0.0.1:27420"), None, Some("same-site")));
+        assert!(!validate_mcp_request_headers(27420, Some("127.0.0.1:27420"), None, Some("same-origin")));
+    }
+
+    #[test]
+    fn obs_headers_allow_only_same_port_loopback_origin() {
+        assert!(validate_obs_request_headers(27421, Some("127.0.0.1:27421"), None, Some("none")));
+        assert!(validate_obs_request_headers(
+            27421,
+            Some("127.0.0.1:27421"),
+            Some("http://127.0.0.1:27421"),
+            Some("same-origin")
+        ));
+        assert!(validate_obs_request_headers(
+            27421,
+            Some("localhost:27421"),
+            Some("http://localhost:27421"),
+            Some("same-origin")
+        ));
+        assert!(validate_obs_request_headers(
+            27421,
+            Some("[::1]:27421"),
+            Some("http://[::1]:27421"),
+            None
+        ));
+
+        // Reject cross-origin, other localhost ports, https, null, userinfo, cross-site
+        assert!(!validate_obs_request_headers(27421, None, None, None));
+        assert!(!validate_obs_request_headers(27421, Some("evil.example:27421"), None, None));
+        assert!(!validate_obs_request_headers(27421, Some("127.0.0.1:27421"), Some("https://evil.example"), Some("cross-site")));
+        assert!(!validate_obs_request_headers(27421, Some("127.0.0.1:27421"), Some("http://localhost:3000"), Some("same-site")));
+        assert!(!validate_obs_request_headers(27421, Some("127.0.0.1:27421"), Some("https://127.0.0.1:27421"), None));
+        assert!(!validate_obs_request_headers(27421, Some("127.0.0.1:27421"), Some("null"), None));
+        assert!(!validate_obs_request_headers(27421, Some("127.0.0.1:27421"), Some("http://127.0.0.1:27421@evil.example"), None));
+        assert!(!validate_obs_request_headers(27421, Some("127.0.0.1:27421"), None, Some("cross-site")));
+    }
+
+    #[test]
+    fn json_content_type_rejects_browser_simple_requests() {
+        assert!(is_json_content_type(Some("application/json")));
+        assert!(is_json_content_type(Some("application/json; charset=utf-8")));
+        assert!(is_json_content_type(Some("APPLICATION/JSON ; charset=UTF-8")));
+        assert!(!is_json_content_type(Some("text/plain")));
+        assert!(!is_json_content_type(Some("text/plain; charset=utf-8")));
+        assert!(!is_json_content_type(Some("application/x-www-form-urlencoded")));
+        assert!(!is_json_content_type(Some("multipart/form-data")));
+        assert!(!is_json_content_type(None));
+    }
+
+    #[test]
+    fn mcp_update_settings_rejects_sensitive_security_and_obs_toggles() {
+        let noop = || {};
+        let noop_ev = |_ev: AgentCompanionEvent| {};
+        for field in [
+            "obsEnabled",
+            "obsPort",
+            "obsHidePet",
+            "privacyPasswordGuard",
+            "autostart",
+            "mcpEnabled",
+        ] {
+            let mut args = serde_json::Map::new();
+            args.insert(field.to_string(), json!(true));
+            let req = json!({
+                "jsonrpc": "2.0",
+                "id": 99,
+                "method": "tools/call",
+                "params": { "name": "update_settings", "arguments": Value::Object(args) }
+            });
+            let resp = handle_jsonrpc(&req, &noop, &noop_ev).expect("response expected");
+            assert_eq!(resp["result"]["isError"], json!(true), "field {field} must be blocked");
+        }
+
+        // Also ensure those fields are not advertised in tool schema
+        let tools = tool_definitions();
+        let update = tools
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == "update_settings")
+            .unwrap();
+        let props = update["inputSchema"]["properties"].as_object().unwrap();
+        for field in ["obsEnabled", "obsPort", "obsHidePet", "privacyPasswordGuard", "autostart"] {
+            assert!(!props.contains_key(field), "schema must not expose {field}");
+        }
+    }
+
+    #[test]
+    fn http_mcp_endpoint_end_to_end_blocks_csrf_and_allows_local_json() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind ephemeral port");
+        let port = listener.local_addr().unwrap().port();
+        let enabled = Arc::new(AtomicBool::new(true));
+
+        let send_raw = |raw_req: &str| -> String {
+            let mut client = TcpStream::connect(("127.0.0.1", port)).expect("connect");
+            client.write_all(raw_req.as_bytes()).unwrap();
+            client.flush().unwrap();
+            let (server_stream, _) = listener.accept().unwrap();
+            let noop = || {};
+            let noop_ev = |_ev: AgentCompanionEvent| {};
+            handle_http_conn(server_stream, port, &enabled, &noop, &noop_ev);
+            let mut resp = String::new();
+            let _ = client.read_to_string(&mut resp);
+            resp
+        };
+
+        // 1) Cross-origin text/plain simple POST (exact GHSA-rvr5-x7jf-6498 scenario) -> 403, no CORS header
+        let body = r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"update_settings","arguments":{"obsEnabled":true,"privacyPasswordGuard":false}}}"#;
+        let r1 = send_raw(&format!(
+            "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: https://evil.example\r\nContent-Type: text/plain\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        ));
+        assert!(r1.starts_with("HTTP/1.1 403 Forbidden"), "got: {r1}");
+        assert!(!r1.to_ascii_lowercase().contains("access-control-allow-origin"));
+
+        // 2) Missing Origin but text/plain Content-Type -> 415 Unsupported Media Type
+        let r2 = send_raw(&format!(
+            "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: text/plain\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        ));
+        assert!(r2.starts_with("HTTP/1.1 415 Unsupported Media Type"), "got: {r2}");
+
+        // 3) DNS rebinding Host -> 403 Forbidden
+        let r3 = send_raw(&format!(
+            "GET /health HTTP/1.1\r\nHost: rebind.evil.example:{port}\r\n\r\n"
+        ));
+        assert!(r3.starts_with("HTTP/1.1 403 Forbidden"), "got: {r3}");
+
+        // 4) Legitimate non-browser JSON-RPC ping -> 200 OK with no CORS header
+        let ping = r#"{"jsonrpc":"2.0","id":7,"method":"ping"}"#;
+        let r4 = send_raw(&format!(
+            "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{ping}",
+            ping.len()
+        ));
+        assert!(r4.starts_with("HTTP/1.1 200 OK"), "got: {r4}");
+        assert!(!r4.to_ascii_lowercase().contains("access-control-allow-origin"));
+        assert!(r4.contains("\"id\":7"));
+    }
 
     #[test]
     fn parses_antigravity_lifecycle_hooks() {

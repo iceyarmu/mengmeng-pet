@@ -16,7 +16,13 @@ let lastStageId = 0;
 
 /** Keeps a pet's normal client coordinates valid through asynchronous native resizes. */
 export class HandoverStage {
-  private active: { id: number; geometry: HandoverStageGeometry; closing: boolean } | null = null;
+  private active: {
+    id: number;
+    geometry: HandoverStageGeometry;
+    closing: boolean;
+    ready: boolean;
+    beginPromise?: Promise<boolean>;
+  } | null = null;
 
   constructor(
     private readonly host: HandoverStageHost,
@@ -33,34 +39,47 @@ export class HandoverStage {
   }
 
   public async begin(): Promise<boolean> {
+    // Reuse an already-expanded (or currently expanding) stage across rapid consecutive
+    // cat switches so Win32 window resize + DXGI SwapChain reallocation never thrash.
+    if (this.active && !this.active.closing) {
+      if (this.active.ready) return true;
+      if (this.active.beginPromise) return this.active.beginPromise;
+    }
     const previous = this.geometry;
     const rect = this.canvas.getBoundingClientRect();
     const width = previous?.baseWidth ?? rect.width;
     const height = previous?.baseHeight ?? rect.height;
     const id = lastStageId = Math.max(Date.now() * 1000, lastStageId + 1);
-    const stage = this.active = {
-      id, closing: false,
+    const stage: NonNullable<HandoverStage['active']> = this.active = {
+      id, closing: false, ready: false,
       geometry: { baseWidth: width, baseHeight: height, width, height, offsetX: 0, offsetY: 0 },
     };
     this.onGeometry(stage.geometry);
-    try {
-      const geometry = await this.host.begin(id);
-      if (!this.owns(id)) return false;
-      if (!geometry || ![geometry.baseWidth, geometry.baseHeight, geometry.width, geometry.height].every(n => Number.isFinite(n) && n > 0) ||
-          !Number.isFinite(geometry.offsetX) || !Number.isFinite(geometry.offsetY)) throw new Error('Invalid stage geometry');
-      stage.geometry = geometry;
-      this.onGeometry(geometry);
-      // Native IPC can resolve before the webview has applied its new client area.
-      for (let i = 0; i < 30 && this.owns(id); i++) {
-        const bounds = this.canvas.getBoundingClientRect();
-        if (Math.abs(bounds.width - geometry.width) <= 1 && Math.abs(bounds.height - geometry.height) <= 1) return true;
-        await new Promise<void>(resolve => window.setTimeout(resolve, 16));
+    const task = (async () => {
+      try {
+        const geometry = await this.host.begin(id);
+        if (!this.owns(id)) return false;
+        if (!geometry || ![geometry.baseWidth, geometry.baseHeight, geometry.width, geometry.height].every(n => Number.isFinite(n) && n > 0) ||
+            !Number.isFinite(geometry.offsetX) || !Number.isFinite(geometry.offsetY)) throw new Error('Invalid stage geometry');
+        stage.geometry = geometry;
+        this.onGeometry(geometry);
+        // Native IPC can resolve before the webview has applied its new client area.
+        for (let i = 0; i < 30 && this.owns(id); i++) {
+          const bounds = this.canvas.getBoundingClientRect();
+          if (Math.abs(bounds.width - geometry.width) <= 1 && Math.abs(bounds.height - geometry.height) <= 1) {
+            stage.ready = true;
+            return true;
+          }
+          await new Promise<void>(resolve => window.setTimeout(resolve, 16));
+        }
+      } catch {
+        // Continue the choreography in the original window if expansion was refused.
       }
-    } catch {
-      // Continue the choreography in the original window if expansion was refused.
-    }
-    if (this.owns(id)) await this.end();
-    return false;
+      if (this.owns(id)) await this.end();
+      return false;
+    })();
+    stage.beginPromise = task;
+    return task;
   }
 
   public async end(): Promise<void> {

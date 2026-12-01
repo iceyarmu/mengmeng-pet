@@ -4,14 +4,26 @@
 //! WebGL, AudioContext, and HTTP Range audio playback work seamlessly even on older WebKitGTK 2.28.1
 //! shipped in KylinOS V10 SP1, without any custom URI scheme or libsoup3 dependency.
 
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::path::{Component, Path};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 const MAX_IPC_BODY_BYTES: usize = 8 * 1024 * 1024;
+const MAX_BRIDGE_CONNS: usize = 64;
+const MAX_BRIDGE_HEADER_COUNT: usize = 96;
+const MAX_BRIDGE_LINE_BYTES: usize = 8 * 1024;
 const SSE_QUEUE_CAP: usize = 512;
+
+struct BridgeConnGuard(Arc<AtomicUsize>);
+
+impl Drop for BridgeConnGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
 
 pub enum IpcReply {
     Json(String),
@@ -31,25 +43,29 @@ pub struct BridgeServer {
     port: u16,
     token: String,
     running: Arc<AtomicBool>,
+    active_conns: Arc<AtomicUsize>,
     clients: Arc<Mutex<Vec<SseClient>>>,
 }
 
 impl BridgeServer {
     pub fn start(dispatcher: IpcDispatcher) -> Result<Arc<Self>, String> {
+        let token = generate_session_token()
+            .ok_or_else(|| "Failed to generate CSPRNG session token".to_string())?;
         let listener = TcpListener::bind(("127.0.0.1", 0))
             .map_err(|e| format!("Failed to bind local bridge port: {}", e))?;
         let port = listener
             .local_addr()
             .map_err(|e| format!("Failed to read bridge address: {}", e))?
             .port();
-        let token = generate_session_token();
         let running = Arc::new(AtomicBool::new(true));
+        let active_conns = Arc::new(AtomicUsize::new(0));
         let clients: Arc<Mutex<Vec<SseClient>>> = Arc::new(Mutex::new(Vec::new()));
 
         let server = Arc::new(Self {
             port,
             token,
             running,
+            active_conns,
             clients,
         });
 
@@ -67,11 +83,23 @@ impl BridgeServer {
                     if !srv.running.load(Ordering::SeqCst) {
                         break;
                     }
+                    if srv.active_conns.fetch_add(1, Ordering::Relaxed) >= MAX_BRIDGE_CONNS {
+                        srv.active_conns.fetch_sub(1, Ordering::Relaxed);
+                        continue;
+                    }
                     let s = srv.clone();
                     let d = dispatcher.clone();
-                    std::thread::spawn(move || {
-                        handle_http_connection(stream, &s, &d);
-                    });
+                    let counter = srv.active_conns.clone();
+                    if std::thread::Builder::new()
+                        .name("kuro-kylin-http".to_string())
+                        .spawn(move || {
+                            let _guard = BridgeConnGuard(counter);
+                            handle_http_connection(stream, &s, &d);
+                        })
+                        .is_err()
+                    {
+                        srv.active_conns.fetch_sub(1, Ordering::Relaxed);
+                    }
                 }
             })
             .map_err(|e| format!("Failed to spawn bridge thread: {}", e))?;
@@ -129,25 +157,34 @@ impl BridgeServer {
     }
 }
 
-fn generate_session_token() -> String {
-    let mut buf = [0u8; 16];
-    let filled = std::fs::File::open("/dev/urandom")
-        .and_then(|mut f| f.read_exact(&mut buf))
-        .is_ok();
-    if !filled {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0xCAFE_BABE);
-        let pid = std::process::id() as u128;
-        let mix = nanos ^ (pid.wrapping_mul(0x9E37_79B9_7F4A_7C15));
-        buf.copy_from_slice(&mix.to_le_bytes());
+#[cfg(windows)]
+fn fill_os_random(buf: &mut [u8]) -> bool {
+    #[link(name = "advapi32")]
+    extern "system" {
+        fn SystemFunction036(random_buffer: *mut u8, random_buffer_length: u32) -> u8;
     }
+    unsafe { SystemFunction036(buf.as_mut_ptr(), buf.len() as u32) != 0 }
+}
+
+#[cfg(not(windows))]
+fn fill_os_random(buf: &mut [u8]) -> bool {
+    std::fs::File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(buf))
+        .is_ok()
+}
+
+fn generate_session_token() -> Option<String> {
+    let mut buf = [0u8; 16];
+    if !fill_os_random(&mut buf) {
+        return None;
+    }
+    const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut out = String::with_capacity(32);
     for b in buf {
-        out.push_str(&format!("{:02x}", b));
+        out.push(HEX[(b >> 4) as usize] as char);
+        out.push(HEX[(b & 0x0f) as usize] as char);
     }
-    out
+    Some(out)
 }
 
 /// Builds the DocumentStart JS shim injected into each WebKitGTK 4.0 WebView.
@@ -194,9 +231,87 @@ pub fn build_tauri_shim_js(label: &str, token: &str) -> String {
   if (typeof window.queueMicrotask !== 'function') {{
     window.queueMicrotask = function(fn) {{ Promise.resolve().then(fn); }};
   }}
+  if (typeof window.WeakRef !== 'function') {{
+    window.WeakRef = function(target) {{ this._t = target; }};
+    window.WeakRef.prototype.deref = function() {{ return this._t; }};
+  }}
+  if (typeof window.FinalizationRegistry !== 'function') {{
+    window.FinalizationRegistry = function() {{}};
+    window.FinalizationRegistry.prototype.register = function() {{}};
+    window.FinalizationRegistry.prototype.unregister = function() {{ return false; }};
+  }}
+  if (
+    typeof CanvasRenderingContext2D !== 'undefined' &&
+    typeof CanvasRenderingContext2D.prototype.roundRect !== 'function'
+  ) {{
+    CanvasRenderingContext2D.prototype.roundRect = function(x, y, w, h, radii) {{
+      var r = [0, 0, 0, 0];
+      function toNum(v) {{
+        if (v && typeof v === 'object') v = typeof v.x === 'number' ? v.x : 0;
+        v = Number(v);
+        return isFinite(v) && v > 0 ? v : 0;
+      }}
+      if (typeof radii === 'number') {{
+        var rv = toNum(radii);
+        r = [rv, rv, rv, rv];
+      }} else if (Array.isArray(radii)) {{
+        if (radii.length === 1) {{
+          var v0 = toNum(radii[0]);
+          r = [v0, v0, v0, v0];
+        }} else if (radii.length === 2) {{
+          var v0 = toNum(radii[0]), v1 = toNum(radii[1]);
+          r = [v0, v1, v0, v1];
+        }} else if (radii.length === 3) {{
+          var v0 = toNum(radii[0]), v1 = toNum(radii[1]), v2 = toNum(radii[2]);
+          r = [v0, v1, v2, v1];
+        }} else if (radii.length >= 4) {{
+          r = [toNum(radii[0]), toNum(radii[1]), toNum(radii[2]), toNum(radii[3])];
+        }}
+      }} else if (radii && typeof radii === 'object') {{
+        var vo = toNum(radii);
+        r = [vo, vo, vo, vo];
+      }}
+      if (w < 0) {{ x += w; w = -w; }}
+      if (h < 0) {{ y += h; h = -h; }}
+      var scale = Math.min(
+        1,
+        w / Math.max(1e-6, r[0] + r[1]),
+        h / Math.max(1e-6, r[1] + r[2]),
+        w / Math.max(1e-6, r[2] + r[3]),
+        h / Math.max(1e-6, r[3] + r[0])
+      );
+      if (scale < 1) {{
+        r = [r[0] * scale, r[1] * scale, r[2] * scale, r[3] * scale];
+      }}
+      this.moveTo(x + r[0], y);
+      this.lineTo(x + w - r[1], y);
+      if (r[1] > 0) this.arcTo(x + w, y, x + w, y + r[1], r[1]);
+      this.lineTo(x + w, y + h - r[2]);
+      if (r[2] > 0) this.arcTo(x + w, y + h, x + w - r[2], y + h, r[2]);
+      this.lineTo(x + r[3], y + h);
+      if (r[3] > 0) this.arcTo(x, y + h, x, y + h - r[3], r[3]);
+      this.lineTo(x, y + r[0]);
+      if (r[0] > 0) this.arcTo(x, y, x + r[0], y, r[0]);
+      this.closePath();
+    }};
+  }}
 
   var LABEL = {label_js};
   var TOKEN = {token_js};
+
+  if (LABEL !== 'menu') {{
+    window.addEventListener('keydown', function(e) {{
+      var k = String(e.key || '').toLowerCase();
+      var mod = !!(e.ctrlKey || e.metaKey);
+      var isReload = e.key === 'F5' || (mod && k === 'r');
+      var isChrome = mod && (k === 'p' || k === 'f' || k === 'g' || k === '+' || k === '-' || k === '=' || k === '0');
+      var isNav = !!e.altKey && !mod && (e.key === 'ArrowLeft' || e.key === 'ArrowRight');
+      if (isReload || isChrome || isNav) {{
+        e.preventDefault();
+      }}
+    }}, true);
+  }}
+
   var nextCbId = 1;
   var nextEventId = 1;
   var callbacks = Object.create(null);
@@ -311,6 +426,46 @@ pub fn build_tauri_shim_js(label: &str, token: &str) -> String {
     }});
   }}
 
+  var diagCount = 0;
+  function sendDiag(level, parts) {{
+    if (diagCount >= 24) return;
+    diagCount++;
+    try {{
+      var text = '';
+      for (var i = 0; i < parts.length; i++) {{
+        var p = parts[i];
+        if (i > 0) text += ' ';
+        if (p instanceof Error) {{
+          text += (p.message || String(p));
+        }} else if (typeof p === 'string') {{
+          text += p;
+        }} else {{
+          try {{ text += String(p); }} catch (_) {{ text += '[obj]'; }}
+        }}
+      }}
+      if (!text) return;
+      invoke('__kuro_diag', {{ level: level, msg: text.slice(0, 480) }}).catch(function() {{}});
+    }} catch (_) {{}}
+  }}
+  ['info', 'warn', 'error'].forEach(function(level) {{
+    var orig = console && typeof console[level] === 'function' ? console[level].bind(console) : null;
+    if (!orig) return;
+    console[level] = function() {{
+      orig.apply(console, arguments);
+      var first = arguments.length > 0 ? String(arguments[0] || '') : '';
+      if (
+        first.indexOf('[KuroCat-3D]') !== -1 ||
+        first.indexOf('THREE.WebGLProgram') !== -1 ||
+        first.indexOf('THREE.WebGLRenderer') !== -1
+      ) {{
+        sendDiag(level, arguments);
+      }}
+    }};
+  }});
+  window.addEventListener('error', function(ev) {{
+    sendDiag('error', ['uncaught:', ev && ev.message ? ev.message : 'unknown']);
+  }});
+
   window.isTauri = true;
   window.__KUROCAT_KYLIN_V10__ = true;
   window.__TAURI_EVENT_PLUGIN_INTERNALS__ = {{
@@ -335,22 +490,39 @@ pub fn build_tauri_shim_js(label: &str, token: &str) -> String {
 fn sanitize_path(raw_path: &str) -> Option<String> {
     let no_query = raw_path.split('?').next().unwrap_or("/");
     let trimmed = no_query.trim_start_matches('/');
-    if trimmed.contains("..") || trimmed.contains('\\') || trimmed.contains('\0') {
+    if trimmed.is_empty() {
+        return Some("index.html".to_string());
+    }
+    if trimmed.contains("..")
+        || trimmed.contains('\\')
+        || trimmed.contains('\0')
+        || trimmed.contains(':')
+        || trimmed.contains('%')
+        || trimmed.chars().any(|c| c.is_control())
+        || trimmed.split('/').any(|seg| seg == "." || seg == "..")
+    {
         return None;
     }
-    if trimmed.is_empty() {
-        Some("index.html".to_string())
-    } else {
-        Some(trimmed.to_string())
+    let mut saw_component = false;
+    for comp in Path::new(trimmed).components() {
+        match comp {
+            Component::Normal(_) => saw_component = true,
+            _ => return None,
+        }
     }
+    if !saw_component {
+        return None;
+    }
+    Some(trimmed.to_string())
 }
 
 fn parse_query_param<'a>(raw_path: &'a str, key: &str) -> Option<&'a str> {
     let query = raw_path.split_once('?')?.1;
     for pair in query.split('&') {
-        let (k, v) = pair.split_once('=')?;
-        if k == key {
-            return Some(v);
+        if let Some((k, v)) = pair.split_once('=') {
+            if k == key {
+                return Some(v);
+            }
         }
     }
     None
@@ -392,7 +564,7 @@ fn write_http_response(
     head_only: bool,
 ) {
     let header = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\n{extra_headers}Connection: close\r\n\r\n",
+        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nCross-Origin-Resource-Policy: same-origin\r\n{extra_headers}Connection: close\r\n\r\n",
         body.len()
     );
     let _ = stream.write_all(header.as_bytes());
@@ -410,31 +582,89 @@ fn handle_http_connection(
     let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
     let _ = stream.set_nodelay(true);
 
-    let mut reader = BufReader::new(stream.try_clone().unwrap_or_else(|_| {
-        // Fallback unreachable on normal TCP sockets
-        panic!("clone tcp stream")
-    }));
-    let mut request_line = String::new();
-    if reader.read_line(&mut request_line).unwrap_or(0) == 0 {
+    let Ok(read_stream) = stream.try_clone() else {
         return;
-    }
+    };
+    let mut reader = BufReader::new(read_stream);
+    let request_line = match crate::mcp::read_line_bounded(&mut reader, MAX_BRIDGE_LINE_BYTES) {
+        Ok(Some(line)) if !line.trim().is_empty() => line,
+        Err("line_too_long") => {
+            drop(reader);
+            write_http_response(
+                &mut stream,
+                "431 Request Header Fields Too Large",
+                "text/plain; charset=utf-8",
+                "Cache-Control: no-store\r\n",
+                b"Request Line Too Long",
+                false,
+            );
+            return;
+        }
+        _ => return,
+    };
 
     let mut content_length: usize = 0;
+    let mut host: Option<String> = None;
+    let mut duplicate_host = false;
+    let mut origin: Option<String> = None;
+    let mut sec_fetch_site: Option<String> = None;
     let mut header_token = String::new();
     let mut header_label = String::new();
     let mut range_header: Option<String> = None;
 
-    let mut line = String::new();
-    for _ in 0..96 {
-        line.clear();
-        let n = reader.read_line(&mut line).unwrap_or(0);
-        if n == 0 || line == "\r\n" || line == "\n" {
+    let mut header_count = 0usize;
+    loop {
+        if header_count >= MAX_BRIDGE_HEADER_COUNT {
+            drop(reader);
+            write_http_response(
+                &mut stream,
+                "431 Request Header Fields Too Large",
+                "text/plain; charset=utf-8",
+                "Cache-Control: no-store\r\n",
+                b"Too Many Headers",
+                false,
+            );
+            return;
+        }
+        let line = match crate::mcp::read_line_bounded(&mut reader, MAX_BRIDGE_LINE_BYTES) {
+            Ok(Some(l)) => l,
+            Ok(None) => break,
+            Err("line_too_long") => {
+                drop(reader);
+                write_http_response(
+                    &mut stream,
+                    "431 Request Header Fields Too Large",
+                    "text/plain; charset=utf-8",
+                    "Cache-Control: no-store\r\n",
+                    b"Header Too Long",
+                    false,
+                );
+                return;
+            }
+            Err(_) => return,
+        };
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
             break;
         }
-        if let Some((k, v)) = line.split_once(':') {
+        header_count += 1;
+        if let Some((k, v)) = trimmed.split_once(':') {
             let k_low = k.trim().to_ascii_lowercase();
             let v_trim = v.trim();
             match k_low.as_str() {
+                "host" => {
+                    if host.is_some() {
+                        duplicate_host = true;
+                    } else {
+                        host = Some(v_trim.to_string());
+                    }
+                }
+                "origin" => {
+                    origin = Some(v_trim.to_string());
+                }
+                "sec-fetch-site" => {
+                    sec_fetch_site = Some(v_trim.to_string());
+                }
                 "content-length" => {
                     content_length = v_trim.parse::<usize>().unwrap_or(0);
                 }
@@ -452,6 +682,27 @@ fn handle_http_connection(
         }
     }
 
+    // Reject cross-origin browser requests, cross-port localhost web calls, and DNS-rebinding attempts.
+    if duplicate_host
+        || !crate::mcp::validate_obs_request_headers(
+            server.port,
+            host.as_deref(),
+            origin.as_deref(),
+            sec_fetch_site.as_deref(),
+        )
+    {
+        drop(reader);
+        write_http_response(
+            &mut stream,
+            "403 Forbidden",
+            "text/plain; charset=utf-8",
+            "Cache-Control: no-store\r\n",
+            b"Forbidden",
+            false,
+        );
+        return;
+    }
+
     let mut parts = request_line.split_whitespace();
     let method = parts.next().unwrap_or("");
     let raw_path = parts.next().unwrap_or("/");
@@ -459,12 +710,13 @@ fn handle_http_connection(
 
     if method == "GET" && clean_route == "/__kuro_events" {
         let tok = parse_query_param(raw_path, "token").unwrap_or("");
-        if tok != server.token {
+        if !crate::mcp::constant_time_eq(tok.as_bytes(), server.token.as_bytes()) {
+            drop(reader);
             write_http_response(
                 &mut stream,
                 "403 Forbidden",
                 "text/plain; charset=utf-8",
-                "",
+                "Cache-Control: no-store\r\n",
                 b"Forbidden",
                 false,
             );
@@ -479,23 +731,25 @@ fn handle_http_connection(
     }
 
     if method == "POST" && clean_route == "/__kuro_ipc" {
-        if header_token != server.token {
+        if !crate::mcp::constant_time_eq(header_token.as_bytes(), server.token.as_bytes()) {
+            drop(reader);
             write_http_response(
                 &mut stream,
                 "403 Forbidden",
                 "text/plain; charset=utf-8",
-                "",
+                "Cache-Control: no-store\r\n",
                 b"Forbidden",
                 false,
             );
             return;
         }
         if content_length > MAX_IPC_BODY_BYTES {
+            drop(reader);
             write_http_response(
                 &mut stream,
                 "413 Payload Too Large",
                 "text/plain; charset=utf-8",
-                "",
+                "Cache-Control: no-store\r\n",
                 b"Payload too large",
                 false,
             );
@@ -503,11 +757,12 @@ fn handle_http_connection(
         }
         let mut body = vec![0u8; content_length];
         if content_length > 0 && reader.read_exact(&mut body).is_err() {
+            drop(reader);
             write_http_response(
                 &mut stream,
                 "400 Bad Request",
                 "text/plain; charset=utf-8",
-                "",
+                "Cache-Control: no-store\r\n",
                 b"Incomplete body",
                 false,
             );
@@ -522,7 +777,7 @@ fn handle_http_connection(
                     &mut stream,
                     "400 Bad Request",
                     "text/plain; charset=utf-8",
-                    "",
+                    "Cache-Control: no-store\r\n",
                     format!("Invalid JSON: {}", e).as_bytes(),
                     false,
                 );
@@ -543,6 +798,31 @@ fn handle_http_connection(
             .get("args")
             .cloned()
             .unwrap_or_else(|| serde_json::json!({}));
+
+        if cmd == "__kuro_diag" {
+            let level = args
+                .get("level")
+                .and_then(|v| v.as_str())
+                .unwrap_or("info");
+            let raw_msg = args.get("msg").and_then(|v| v.as_str()).unwrap_or("");
+            let sanitized: String = raw_msg
+                .chars()
+                .take(480)
+                .map(|c| if c.is_control() { ' ' } else { c })
+                .collect();
+            if !sanitized.is_empty() {
+                eprintln!("[kurocat-kylin] [js:{}:{}] {}", label, level, sanitized);
+            }
+            write_http_response(
+                &mut stream,
+                "204 No Content",
+                "text/plain; charset=utf-8",
+                "Cache-Control: no-store\r\n",
+                b"",
+                false,
+            );
+            return;
+        }
 
         match dispatcher(label, cmd, args) {
             IpcReply::Json(json) => write_http_response(
@@ -579,7 +859,7 @@ fn handle_http_connection(
             &mut stream,
             "405 Method Not Allowed",
             "text/plain; charset=utf-8",
-            "",
+            "Cache-Control: no-store\r\n",
             b"Method Not Allowed",
             false,
         );
@@ -592,7 +872,7 @@ fn handle_http_connection(
             &mut stream,
             "400 Bad Request",
             "text/plain; charset=utf-8",
-            "",
+            "Cache-Control: no-store\r\n",
             b"Bad path",
             head_only,
         );
@@ -656,6 +936,9 @@ fn handle_sse_stream(mut stream: TcpStream, server: &Arc<BridgeServer>, label: S
         "HTTP/1.1 200 OK\r\n",
         "Content-Type: text/event-stream; charset=utf-8\r\n",
         "Cache-Control: no-cache, no-transform\r\n",
+        "X-Content-Type-Options: nosniff\r\n",
+        "X-Frame-Options: DENY\r\n",
+        "Cross-Origin-Resource-Policy: same-origin\r\n",
         "Connection: keep-alive\r\n",
         "X-Accel-Buffering: no\r\n\r\n",
         ": connected\n\n"
@@ -711,6 +994,21 @@ mod tests {
         assert_eq!(sanitize_path("/menu.html?v=1"), Some("menu.html".to_string()));
         assert_eq!(sanitize_path("/../etc/passwd"), None);
         assert_eq!(sanitize_path("/assets\\foo"), None);
+        assert_eq!(sanitize_path("/%2e%2e/etc/passwd"), None);
+        assert_eq!(sanitize_path("/C:/Windows/win.ini"), None);
+        assert_eq!(sanitize_path("/./index.html"), None);
+        assert_eq!(sanitize_path("/assets/./a.js"), None);
+        assert_eq!(sanitize_path("/foo\nbar"), None);
+    }
+
+    #[test]
+    fn parses_query_params_past_valueless_flags() {
+        assert_eq!(parse_query_param("/__kuro_events?foo&token=bar", "token"), Some("bar"));
+        assert_eq!(
+            parse_query_param("/__kuro_events?label=main&debug&token=abc123", "token"),
+            Some("abc123")
+        );
+        assert_eq!(parse_query_param("/__kuro_events?foo&bar", "token"), None);
     }
 
     #[test]
@@ -718,7 +1016,15 @@ mod tests {
         let js = build_tauri_shim_js("menu", "deadbeef");
         assert!(js.contains("window.__TAURI_INTERNALS__"));
         assert!(js.contains("window.__TAURI_EVENT_PLUGIN_INTERNALS__"));
+        assert!(js.contains("CanvasRenderingContext2D.prototype.roundRect"));
         assert!(js.contains("\"menu\""));
         assert!(js.contains("\"deadbeef\""));
+    }
+
+    #[test]
+    fn generates_32_char_hex_csprng_token() {
+        let tok = generate_session_token().expect("OS entropy available");
+        assert_eq!(tok.len(), 32);
+        assert!(tok.bytes().all(|b| b.is_ascii_hexdigit()));
     }
 }

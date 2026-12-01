@@ -19,6 +19,7 @@ import {
 import type { KeyboardOrientation } from './tailKeyTypes';
 export { GAMEPAD_BTN, type GamepadInputState } from './gamepadTypes';
 import { GAMEPAD_BTN, type GamepadInputState } from './gamepadTypes';
+import { t } from './i18n';
 
 export class Spring1D {
   public x: number;
@@ -306,9 +307,14 @@ function getKeycapAtlas(
   const cached = keyAtlasCache.get(cacheKey);
   if (cached) return cached;
 
-  // Evict previously cached layout atlases so switching 65%/98%/108%/MacBook never leaks GPU VRAM!
+  // Evict previously cached layout atlases so switching 65%/98%/108%/MacBook never leaks GPU VRAM or backing canvas RAM!
   for (const [oldKey, oldEntry] of keyAtlasCache) {
     if (oldKey !== cacheKey) {
+      const img = oldEntry.tex.image as HTMLCanvasElement | undefined;
+      if (img && typeof img.width === 'number') {
+        img.width = 1;
+        img.height = 1;
+      }
       oldEntry.tex.dispose();
       keyAtlasCache.delete(oldKey);
     }
@@ -480,8 +486,9 @@ function makeSoftShadowTexture(): THREE.CanvasTexture {
   return tex;
 }
 
-function makePrivacyTexture(): THREE.CanvasTexture {
-  const hit = miscTextureCache.get('privacy:shield');
+function makePrivacyTexture(label: string): THREE.CanvasTexture {
+  const key = `privacy:shield:${label}`;
+  const hit = miscTextureCache.get(key);
   if (hit) return hit;
   const pCanvas = document.createElement('canvas');
   pCanvas.width = 512;
@@ -492,14 +499,22 @@ function makePrivacyTexture(): THREE.CanvasTexture {
   pg.strokeStyle = 'rgba(244, 114, 182, 0.65)';
   pg.lineWidth = 6;
   pg.strokeRect(6, 6, 500, 148);
-  pg.font = 'bold 34px "Segoe UI", "PingFang SC", sans-serif';
+  const maxTextWidth = 468;
+  let fontSize = 34;
+  const fontStack = '"Segoe UI", "PingFang SC", "Microsoft YaHei", "Yu Gothic UI", "Malgun Gothic", "Noto Sans", sans-serif';
+  pg.font = `bold ${fontSize}px ${fontStack}`;
+  const measured = pg.measureText(label).width;
+  if (measured > maxTextWidth && measured > 0) {
+    fontSize = Math.max(18, Math.floor((fontSize * maxTextWidth) / measured));
+    pg.font = `bold ${fontSize}px ${fontStack}`;
+  }
   pg.fillStyle = '#fbcfe8';
   pg.textAlign = 'center';
   pg.textBaseline = 'middle';
-  pg.fillText('🔒 密码防偷窥 · 已隐藏按键', 256, 80);
+  pg.fillText(label, 256, 80, maxTextWidth);
   const pTex = new THREE.CanvasTexture(pCanvas);
   pTex.colorSpace = THREE.SRGBColorSpace;
-  miscTextureCache.set('privacy:shield', pTex);
+  miscTextureCache.set(key, pTex);
   return pTex;
 }
 
@@ -925,6 +940,7 @@ export class KeyboardAndMouse3D {
 
   private privacyPlate: THREE.Mesh | null = null;
   private privacyMat: THREE.MeshBasicMaterial;
+  private privacyLabelText = '';
 
   constructor(scene: THREE.Scene) {
     // Open-ended 4-sided beveled keycap frustum (no invisible underside!)
@@ -943,8 +959,10 @@ export class KeyboardAndMouse3D {
       depthWrite: false,
       opacity: 0.72,
     });
+    const initPrivacyLabel = t('privacy.keys_hidden');
+    this.privacyLabelText = initPrivacyLabel;
     this.privacyMat = new THREE.MeshBasicMaterial({
-      map: makePrivacyTexture(),
+      map: makePrivacyTexture(initPrivacyLabel),
       transparent: true,
       opacity: 0,
       depthTest: false,
@@ -2283,6 +2301,17 @@ export class KeyboardAndMouse3D {
     }
     this.mouseShape.updateMatrixWorld(false);
     return out.set(0, 0.115, -0.05).applyMatrix4(this.mouseShape.matrixWorld);
+  }
+
+  public syncPrivacyLabel(isDaFeiYu: boolean): boolean {
+    const nextLabel = t(isDaFeiYu ? 'privacy.keys_hidden_dafeiyu' : 'privacy.keys_hidden');
+    if (nextLabel === this.privacyLabelText) return false;
+    this.privacyLabelText = nextLabel;
+    const nextTex = makePrivacyTexture(nextLabel);
+    nextTex.needsUpdate = true;
+    this.privacyMat.map = nextTex;
+    this.privacyMat.needsUpdate = true;
+    return true;
   }
 
   public update(

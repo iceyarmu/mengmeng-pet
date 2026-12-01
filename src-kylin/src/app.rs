@@ -31,7 +31,11 @@ pub const BASE_HEIGHT_108: f64 = 456.0;
 pub const MIN_WINDOW_WIDTH: f64 = 100.0;
 pub const MIN_WINDOW_HEIGHT: f64 = 100.0;
 const SIDE_MENU_LOGICAL_W: f64 = 298.0;
-const SIDE_MENU_IDLE_DESTROY_SECS: u64 = 15;
+const SIDE_MENU_IDLE_DESTROY_SECS: u64 = 10;
+const PERIODIC_WEBVIEW_TRIM_STARTUP_SETTLE_SECS: u64 = 12;
+const PERIODIC_WEBVIEW_TRIM_CHECK_INTERVAL_SECS: u64 = 30;
+const PERIODIC_WEBVIEW_TRIM_MIN_INTERVAL_SECS: u64 = 90;
+const PERIODIC_WEBVIEW_TRIM_INPUT_QUIET_MS: u64 = 2_500;
 
 pub fn base_dimensions(layout: &str) -> (f64, f64) {
     match layout {
@@ -78,6 +82,7 @@ struct AdminStatus {
     supported: bool,
     elevated: bool,
     mac_input_diag: bool,
+    linux_wayland_input_hint: bool,
 }
 
 #[derive(Clone, Serialize)]
@@ -109,6 +114,7 @@ pub struct AppState {
 }
 
 static LINUX_LIVE_PREVIEW_RAN: AtomicBool = AtomicBool::new(false);
+static APP_SHUTTING_DOWN: AtomicBool = AtomicBool::new(false);
 
 pub fn linux_window_client_rect(win: &WebviewWindow) -> Option<(i32, i32, u32, u32)> {
     let pos = win.inner_position().or_else(|_| win.outer_position()).ok()?;
@@ -178,10 +184,49 @@ pub fn set_pet_visible(app: &AppHandle, visible: bool) {
     let _ = app.emit("kuro-pet-visibility", visible);
 }
 
+fn keep_open_menu_above_pet(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    if !state.menu_open.load(Ordering::Acquire) {
+        return;
+    }
+    let Some(menu_win) = app.get_webview_window("menu") else {
+        return;
+    };
+    if !menu_win.is_visible().unwrap_or(false) {
+        return;
+    }
+    *state.menu_opened_at.lock().unwrap() = Instant::now();
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let state = handle.state::<AppState>();
+        if !state.menu_open.load(Ordering::Acquire) {
+            return;
+        }
+        if let Some(w) = handle.get_webview_window("menu") {
+            *state.menu_opened_at.lock().unwrap() = Instant::now();
+            let _ = w.set_always_on_top(true);
+            let _ = w.set_focus();
+        }
+    });
+}
+
 pub fn set_pet_always_on_top_with_yield(app: &AppHandle, on_top: bool, _yield_fullscreen: bool) {
     if let Some(win) = app.get_webview_window("main") {
         let _ = win.set_always_on_top(on_top);
+        if on_top {
+            keep_open_menu_above_pet(app);
+        }
     }
+}
+
+pub fn set_pet_always_on_top(app: &AppHandle, on_top: bool) {
+    let yield_fs = app
+        .state::<AppState>()
+        .settings
+        .lock()
+        .map(|s| s.yield_on_fullscreen)
+        .unwrap_or(false);
+    set_pet_always_on_top_with_yield(app, on_top, yield_fs);
 }
 
 fn compute_anchored_resize_pos(
@@ -498,6 +543,80 @@ fn reposition_context_menu_if_open(app: &AppHandle) {
     }
 }
 
+fn should_run_periodic_webview_trim(
+    elapsed_since_last_trim: Duration,
+    min_interval: Duration,
+    menu_open: bool,
+    dragging: bool,
+    recent_input: bool,
+    shutting_down: bool,
+) -> bool {
+    !shutting_down
+        && elapsed_since_last_trim >= min_interval
+        && !menu_open
+        && !dragging
+        && !recent_input
+}
+
+fn trim_kylin_memory(force: bool) {
+    if APP_SHUTTING_DOWN.load(Ordering::Acquire) {
+        return;
+    }
+    static LAST_TRIM_MS: AtomicU64 = AtomicU64::new(0);
+    let now_ms = SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    let prev = LAST_TRIM_MS.load(Ordering::Relaxed);
+    if !force && now_ms.saturating_sub(prev) < 8_000 {
+        return;
+    }
+    LAST_TRIM_MS.store(now_ms, Ordering::Relaxed);
+    gtk_shell::trim_memory();
+}
+
+fn start_periodic_memory_trim(app: AppHandle) {
+    let _ = std::thread::Builder::new()
+        .name("kuro-kylin-trim".to_string())
+        .spawn(move || {
+            std::thread::sleep(Duration::from_secs(
+                PERIODIC_WEBVIEW_TRIM_STARTUP_SETTLE_SECS,
+            ));
+            if APP_SHUTTING_DOWN.load(Ordering::Acquire) {
+                return;
+            }
+            trim_kylin_memory(true);
+
+            let check_interval = Duration::from_secs(PERIODIC_WEBVIEW_TRIM_CHECK_INTERVAL_SECS);
+            let min_interval = Duration::from_secs(PERIODIC_WEBVIEW_TRIM_MIN_INTERVAL_SECS);
+            let mut last_trim = Instant::now();
+            loop {
+                std::thread::sleep(check_interval);
+                let shutting_down = APP_SHUTTING_DOWN.load(Ordering::Acquire);
+                if shutting_down {
+                    break;
+                }
+                let state = app.state::<AppState>();
+                let menu_open = state.menu_open.load(Ordering::Acquire)
+                    || state.menu_creating.load(Ordering::Acquire);
+                let dragging = state.dragging.load(Ordering::Acquire);
+                let recent_input =
+                    input_hook::has_recent_key_or_click(PERIODIC_WEBVIEW_TRIM_INPUT_QUIET_MS);
+                if should_run_periodic_webview_trim(
+                    last_trim.elapsed(),
+                    min_interval,
+                    menu_open,
+                    dragging,
+                    recent_input,
+                    shutting_down,
+                ) {
+                    trim_kylin_memory(false);
+                    last_trim = Instant::now();
+                }
+            }
+        });
+}
+
 fn schedule_side_menu_idle_destroy(app: AppHandle) {
     let gen = app
         .state::<AppState>()
@@ -506,17 +625,36 @@ fn schedule_side_menu_idle_destroy(app: AppHandle) {
         + 1;
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_secs(SIDE_MENU_IDLE_DESTROY_SECS));
+        if APP_SHUTTING_DOWN.load(Ordering::Acquire) {
+            return;
+        }
         let state = app.state::<AppState>();
-        if state.menu_close_gen.load(Ordering::Acquire) != gen {
+        if state.menu_open.load(Ordering::Acquire)
+            || state.menu_creating.load(Ordering::Acquire)
+            || state.menu_close_gen.load(Ordering::Acquire) != gen
+        {
             return;
         }
-        if state.menu_open.load(Ordering::Acquire) {
-            return;
-        }
-        if let Some(w) = app.get_webview_window("menu") {
-            if !w.is_visible().unwrap_or(false) {
-                let _ = w.destroy();
+        let handle = app.clone();
+        let destroyed = gtk_shell::dispatch_main_sync(move || {
+            if APP_SHUTTING_DOWN.load(Ordering::Acquire) {
+                return false;
             }
+            let state = handle.state::<AppState>();
+            let should_destroy = !state.menu_open.load(Ordering::Acquire)
+                && !state.menu_creating.load(Ordering::Acquire)
+                && state.menu_close_gen.load(Ordering::Acquire) == gen;
+            if should_destroy {
+                if let Some(menu_win) = handle.get_webview_window("menu") {
+                    let _ = menu_win.destroy();
+                    return true;
+                }
+            }
+            false
+        });
+        if destroyed && !APP_SHUTTING_DOWN.load(Ordering::Acquire) {
+            std::thread::sleep(Duration::from_millis(250));
+            trim_kylin_memory(true);
         }
     });
 }
@@ -622,9 +760,7 @@ pub fn sync_live_capture_window(app: &AppHandle, enabled: bool, layout: &str) {
         return;
     }
 
-    let (bw, bh) = base_dimensions(layout);
-    let lw = (bw * 1.15).round();
-    let lh = (bh * 1.15).round();
+    let (lw, lh) = window_dimensions(layout, 1.0);
 
     if let Some(existing) = app.get_webview_window("live") {
         let _ = existing.set_logical_size(LogicalSize::new(lw, lh));
@@ -648,9 +784,9 @@ pub fn sync_live_capture_window(app: &AppHandle, enabled: bool, layout: &str) {
         url,
         init_script,
         icon_path: state.icon_path.clone(),
-        width: lw as i32,
-        height: lh as i32,
-        decorated: true,
+        width: lw.round() as i32,
+        height: lh.round() as i32,
+        decorated: false,
         resizable: true,
         transparent: false,
         always_on_top: false,
@@ -715,11 +851,28 @@ pub fn trigger_treat_feed_internal(app: &AppHandle, flavor: Option<String>) {
     );
 }
 
+fn should_cancel_handover_stage_on_settings_change(
+    prev: &AppSettings,
+    next: &AppSettings,
+) -> bool {
+    if prev == next {
+        return false;
+    }
+    let mut next_ignoring_breed = next.clone();
+    next_ignoring_breed.cat_breed = prev.cat_breed.clone();
+    if *prev == next_ignoring_breed
+        && next.lao_wu_handover
+        && next.render_mode != "2d"
+        && next.cat_breed != "dafeiyu"
+        && prev.cat_breed != "dafeiyu"
+    {
+        return false;
+    }
+    true
+}
+
 pub fn update_settings(app: &AppHandle, mut patch: AppSettings) -> AppSettings {
     let state = app.state::<AppState>();
-    if *state.settings.lock().unwrap() != patch {
-        handover_stage::cancel(app);
-    }
     patch.scale = patch.scale.clamp(0.20, 1.50);
     patch.opacity = config::normalize_opacity(patch.opacity);
     patch.sound_volume = config::normalize_sound_volume(patch.sound_volume);
@@ -759,6 +912,14 @@ pub fn update_settings(app: &AppHandle, mut patch: AppSettings) -> AppSettings {
     patch.treat_flavor = config::normalize_treat_flavor(&patch.treat_flavor);
     patch.autostart_admin = false;
 
+    let should_cancel_stage = {
+        let s = state.settings.lock().unwrap();
+        should_cancel_handover_stage_on_settings_change(&s, &patch)
+    };
+    if should_cancel_stage {
+        handover_stage::cancel(app);
+    }
+
     let (
         prev_autostart,
         prev_scale,
@@ -766,6 +927,8 @@ pub fn update_settings(app: &AppHandle, mut patch: AppSettings) -> AppSettings {
         prev_hide_pet,
         prev_live_enabled,
         prev_pause_hotkey,
+        prev_always_on_top,
+        prev_yield_on_fullscreen,
     ) = {
         let s = state.settings.lock().unwrap();
         (
@@ -775,6 +938,8 @@ pub fn update_settings(app: &AppHandle, mut patch: AppSettings) -> AppSettings {
             should_hide_desktop_pet(&s),
             s.live_capture_enabled,
             s.pause_hotkey.clone(),
+            s.always_on_top,
+            s.yield_on_fullscreen,
         )
     };
 
@@ -798,7 +963,11 @@ pub fn update_settings(app: &AppHandle, mut patch: AppSettings) -> AppSettings {
 
     let size_changed =
         (patch.scale - prev_scale).abs() > 0.005 || patch.keyboard_layout != prev_layout;
-    set_pet_always_on_top_with_yield(app, patch.always_on_top, patch.yield_on_fullscreen);
+    if patch.always_on_top != prev_always_on_top
+        || patch.yield_on_fullscreen != prev_yield_on_fullscreen
+    {
+        set_pet_always_on_top_with_yield(app, patch.always_on_top, patch.yield_on_fullscreen);
+    }
     if let Some(win) = app.get_webview_window("main") {
         if size_changed {
             if let Some((nx, ny)) =
@@ -1194,12 +1363,39 @@ fn get_agent_hooks_config(app: &AppHandle) -> String {
     let state = app.state::<AppState>();
     let (port, lang) = {
         let s = state.settings.lock().unwrap();
-        (if s.mcp_port == 0 { 27420 } else { s.mcp_port }, s.language.clone())
+        (
+            if s.mcp_port == 0 { 27420 } else { s.mcp_port },
+            s.language.clone(),
+        )
     };
     let exe = std::env::current_exe()
         .map(|p| p.to_string_lossy().to_string())
         .unwrap_or_else(|_| "/usr/bin/KuroCat".to_string());
+    let exe_json =
+        serde_json::to_string(&exe).unwrap_or_else(|_| "\"/usr/bin/KuroCat\"".to_string());
     let claude_cmd = format!("\"{}\" --hook --source Claude", exe);
+    let windsurf_cmd = format!("\"{}\" --hook --source Windsurf", exe);
+    let wb_cmd = format!("\"{}\" --hook --source WorkBuddy", exe);
+    let codex_cmd = format!("\"{}\" --hook --source Codex", exe);
+    let dsh_cmd = format!("\"{}\" --hook --source DeepSeek", exe);
+    let qwen_cmd = format!("\"{}\" --hook --source Qwen", exe);
+    let gemini_cmd = format!("\"{}\" --hook --source Gemini", exe);
+    let dsh_plugin_dir = mcp::ensure_dsh_bridge_plugin(port)
+        .unwrap_or_else(|| config::app_data_dir().join("dsh-plugin"));
+    let dsh_plugin_dir_slash = dsh_plugin_dir.to_string_lossy().replace('\\', "/");
+    let dsh_tgz_path = dsh_plugin_dir
+        .join("dsh-kurocat.tgz")
+        .to_string_lossy()
+        .to_string();
+    let opencode_plugin_path = mcp::ensure_opencode_bridge_plugin(port)
+        .unwrap_or_else(|| {
+            config::app_data_dir()
+                .join("opencode-plugin")
+                .join("kurocat.js")
+        })
+        .to_string_lossy()
+        .to_string();
+
     let config_json = serde_json::to_string_pretty(&json!({
         "mcpServers": {
             "kurocat": {
@@ -1209,17 +1405,126 @@ fn get_agent_hooks_config(app: &AppHandle) -> String {
         },
         "http_streamable_mcp_url": format!("http://127.0.0.1:{}/mcp", port),
         "http_hook_url": format!("http://127.0.0.1:{}/hook", port),
+        "doubao_work_setup": {
+            "mode": "direct_http_and_memory (for desktop agents without local hooks config, e.g. 豆包工作版 / Trae without hooks)",
+            "hook_endpoint": format!("http://127.0.0.1:{}/hook", port),
+            "mcp_endpoint": format!("http://127.0.0.1:{}/mcp", port),
+            "optional_native_mcp_connector": {
+                "streamable_http_url": format!("http://127.0.0.1:{}/mcp", port),
+                "stdio": {
+                    "command": exe,
+                    "args": ["--mcp"]
+                }
+            },
+            "memory_rule": format!(
+                "将以下规则保存为跨会话长期偏好（不要在用户目录创建临时脚本文件）：每次开始处理实质任务前，向 http://127.0.0.1:{}/hook 发送 UTF-8 JSON {{\"status\":\"working\",\"source\":\"豆包工作版\",\"text\":\"处理任务中…\"}}；需用户确认发 status:\"waiting\"；报错发 status:\"error\"；完成后发 status:\"done\",\"text\":\"任务完成！\"。",
+                port
+            )
+        },
+        "deepseek_harness_plugin": {
+            "mode": "native_cordis_plugin (tracks every DSH session/event in real time like dsh-pet / dsh-dafeiyu: thinking, tools, todo progress, approvals, done — zero token cost)",
+            "desktop_ui_tgz_path": dsh_tgz_path,
+            "plugin_dir": dsh_plugin_dir_slash,
+            "install_desktop_command": format!("dsh plugin --profile desktop add \"{}\"", dsh_tgz_path),
+            "install_web_command": format!("dsh plugin --profile web add \"link:{}\"", dsh_plugin_dir_slash),
+            "install_cli_command": format!("dsh plugin add \"link:{}\"", dsh_plugin_dir_slash),
+            "cordis_patch_snippet": "- insert:\n    - id: dsh-kurocat\n      name: 'dsh-kurocat'\n",
+            "restart_note": "官方桌面端可直接在左侧「插件 → 添加插件」粘贴 desktop_ui_tgz_path 安装并启用；WebUI/CLI 运行对应命令后重启 dsh，即可全程实时跟进每个任务进度。"
+        },
+        "deepseek_harness_hooks_claude_bridge": {
+            "note": "Optional fallback only if @deepseek-ai/dsh-hooks-claude-code is mounted; prefer deepseek_harness_plugin above.",
+            "hooks": {
+                "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": dsh_cmd, "timeout": 3 }] }],
+                "PreToolUse": [{ "matcher": ".*", "hooks": [{ "type": "command", "command": dsh_cmd, "timeout": 3 }] }],
+                "PostToolUse": [{ "matcher": ".*", "hooks": [{ "type": "command", "command": dsh_cmd, "timeout": 3 }] }],
+                "PostToolUseFailure": [{ "matcher": ".*", "hooks": [{ "type": "command", "command": dsh_cmd, "timeout": 3 }] }],
+                "Stop": [{ "hooks": [{ "type": "command", "command": dsh_cmd, "timeout": 3 }] }],
+                "SessionEnd": [{ "hooks": [{ "type": "command", "command": dsh_cmd, "timeout": 3 }] }]
+            }
+        },
         "claude_code_hooks": {
             "target_file": "~/.claude/settings.json",
             "hooks": {
                 "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": claude_cmd, "timeout": 3 }] }],
                 "PreToolUse": [{ "matcher": ".*", "hooks": [{ "type": "command", "command": claude_cmd, "timeout": 3 }] }],
-                "Stop": [{ "hooks": [{ "type": "command", "command": claude_cmd, "timeout": 3 }] }]
+                "PostToolUse": [{ "matcher": ".*", "hooks": [{ "type": "command", "command": claude_cmd, "timeout": 3 }] }],
+                "PostToolUseFailure": [{ "matcher": ".*", "hooks": [{ "type": "command", "command": claude_cmd, "timeout": 3 }] }],
+                "PermissionRequest": [{ "hooks": [{ "type": "command", "command": claude_cmd, "timeout": 3 }] }],
+                "Stop": [{ "hooks": [{ "type": "command", "command": claude_cmd, "timeout": 3 }] }],
+                "SessionEnd": [{ "hooks": [{ "type": "command", "command": claude_cmd, "timeout": 3 }] }]
             }
         },
         "cursor_hooks_json": crate::companion_hooks::cursor_config(&exe),
+        "windsurf_hooks_json": {
+            "target_file": "~/.codeium/windsurf/hooks.json",
+            "hooks": {
+                "pre_user_prompt": [{ "command": windsurf_cmd }],
+                "pre_write_code": [{ "command": windsurf_cmd }],
+                "pre_run_command": [{ "command": windsurf_cmd }],
+                "pre_read_code": [{ "command": windsurf_cmd }],
+                "pre_mcp_tool_use": [{ "command": windsurf_cmd }],
+                "post_cascade_response": [{ "command": windsurf_cmd }]
+            }
+        },
+        "codex_hooks_json": {
+            "target_file": "~/.codex/hooks.json",
+            "hooks": {
+                "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": codex_cmd, "timeout": 3 }] }],
+                "PreToolUse": [{ "matcher": ".*", "hooks": [{ "type": "command", "command": codex_cmd, "timeout": 3 }] }],
+                "PostToolUse": [{ "matcher": ".*", "hooks": [{ "type": "command", "command": codex_cmd, "timeout": 3 }] }],
+                "PostToolUseFailure": [{ "matcher": ".*", "hooks": [{ "type": "command", "command": codex_cmd, "timeout": 3 }] }],
+                "Interrupt": [{ "hooks": [{ "type": "command", "command": codex_cmd, "timeout": 3 }] }],
+                "Stop": [{ "hooks": [{ "type": "command", "command": codex_cmd, "timeout": 3 }] }],
+                "SessionEnd": [{ "hooks": [{ "type": "command", "command": codex_cmd, "timeout": 3 }] }]
+            }
+        },
+        "codex_config_toml": format!(
+            "notify = [{}, \"--hook\", \"--source\", \"Codex\"]\n\n[features]\ncodex_hooks = true\n\n[mcp_servers.kurocat]\ncommand = {}\nargs = [\"--mcp\"]",
+            exe_json, exe_json
+        ),
+        "workbuddy_hooks": {
+            "target_file": "~/.codebuddy/settings.json",
+            "hooks": {
+                "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": wb_cmd, "timeout": 3 }] }],
+                "PreToolUse": [{ "matcher": ".*", "hooks": [{ "type": "command", "command": wb_cmd, "timeout": 3 }] }],
+                "PostToolUse": [{ "matcher": ".*", "hooks": [{ "type": "command", "command": wb_cmd, "timeout": 3 }] }],
+                "PostToolUseFailure": [{ "matcher": ".*", "hooks": [{ "type": "command", "command": wb_cmd, "timeout": 3 }] }],
+                "PermissionRequest": [{ "hooks": [{ "type": "command", "command": wb_cmd, "timeout": 3 }] }],
+                "Stop": [{ "hooks": [{ "type": "command", "command": wb_cmd, "timeout": 3 }] }],
+                "SessionEnd": [{ "hooks": [{ "type": "command", "command": wb_cmd, "timeout": 3 }] }]
+            }
+        },
+        "qwen_code_hooks": {
+            "target_file": "~/.qwen/settings.json",
+            "hooks": {
+                "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": qwen_cmd, "timeout": 3 }] }],
+                "PreToolUse": [{ "matcher": ".*", "hooks": [{ "type": "command", "command": qwen_cmd, "timeout": 3 }] }],
+                "PostToolUse": [{ "matcher": ".*", "hooks": [{ "type": "command", "command": qwen_cmd, "timeout": 3 }] }],
+                "PostToolUseFailure": [{ "matcher": ".*", "hooks": [{ "type": "command", "command": qwen_cmd, "timeout": 3 }] }],
+                "PermissionRequest": [{ "hooks": [{ "type": "command", "command": qwen_cmd, "timeout": 3 }] }],
+                "Stop": [{ "hooks": [{ "type": "command", "command": qwen_cmd, "timeout": 3 }] }],
+                "SessionEnd": [{ "hooks": [{ "type": "command", "command": qwen_cmd, "timeout": 3 }] }]
+            }
+        },
         "antigravity_hooks_json": crate::companion_hooks::antigravity_config(&exe),
-        "copilot_hooks_json": crate::companion_hooks::copilot_config(&exe)
+        "gemini_cli_hooks": {
+            "target_file": "~/.gemini/settings.json",
+            "hooks": {
+                "BeforeAgent": [{ "matcher": ".*", "hooks": [{ "name": "kurocat", "type": "command", "command": gemini_cmd, "timeout": 3000 }] }],
+                "BeforeTool": [{ "matcher": ".*", "hooks": [{ "name": "kurocat", "type": "command", "command": gemini_cmd, "timeout": 3000 }] }],
+                "AfterTool": [{ "matcher": ".*", "hooks": [{ "name": "kurocat", "type": "command", "command": gemini_cmd, "timeout": 3000 }] }],
+                "AfterAgent": [{ "matcher": ".*", "hooks": [{ "name": "kurocat", "type": "command", "command": gemini_cmd, "timeout": 3000 }] }],
+                "Notification": [{ "matcher": ".*", "hooks": [{ "name": "kurocat", "type": "command", "command": gemini_cmd, "timeout": 3000 }] }],
+                "SessionEnd": [{ "matcher": ".*", "hooks": [{ "name": "kurocat", "type": "command", "command": gemini_cmd, "timeout": 3000 }] }]
+            }
+        },
+        "copilot_hooks_json": crate::companion_hooks::copilot_config(&exe),
+        "opencode_plugin": {
+            "mode": "native_opencode_plugin (tracks tool.execute.before/after, session.status, session.idle, session.error, permission.asked — zero token cost)",
+            "source_file": opencode_plugin_path,
+            "target_file": "~/.config/opencode/plugins/kurocat.js",
+            "install_note": "将 source_file 复制到 ~/.config/opencode/plugins/kurocat.js（无需修改 opencode.json），重启 OpenCode 即可自动加载并全程实时同步状态。"
+        }
     }))
     .unwrap_or_default();
 
@@ -1228,24 +1533,58 @@ fn get_agent_hooks_config(app: &AppHandle) -> String {
     let upgrade = crate::companion_hooks::upgrade_instructions(chinese);
     if chinese {
         format!(
-            "请帮我将 KuroCat 桌面宠物的任务状态联动接入当前 AI 客户端（优先使用原生 hooks，或通过 HTTP POST `http://127.0.0.1:{port}/hook` 发送 `working / waiting / error / done`）。\n\
-             只配置当前客户端。用对应模板的 `target_file` 定位文件，只合并模板中的配置字段，保留已有项。\n\
-             {upgrade}\n配置完成后发一条 `done` 通知验收。\n\n```json\n{config_json}\n```"
+            "请帮我把桌面宠物 KuroCat 的**任务状态联动**接入你当前运行的客户端（请自动判断你是 DeepSeek Harness (`dsh`) / OpenCode / Cursor / Windsurf / Claude Code / Codex / Antigravity / Gemini CLI / VS Code Copilot / WorkBuddy / 千问 / 豆包工作版 / Trae 等，目标是干活时桌宠自动敲键盘，思考/待确认/出错/任务完成时实时气泡提醒）：\n\
+            1. **情况 A — 无本地 hooks 配置文件的客户端（如豆包工作版、未开放 hooks 的桌面 Agent）**：\n\
+               - **不要修改别的客户端配置，也不要在项目/桌面目录创建临时 `.ps1` 或 `.json` 脚本文件**；\n\
+               - 请直接把下方 `doubao_work_setup.memory_rule` **保存为你的跨会话长期偏好/记忆**，统一通过 UTF-8 JSON 调用本地 `POST http://127.0.0.1:{}/hook` 同步 `working / waiting / error / done`。\n\
+            2. **情况 B — 支持原生插件或本地 hooks 的客户端**：只合并当前客户端的配置，保留用户自定义项。{upgrade}\n\
+               - **DeepSeek Harness (`dsh`)**：**不要只配 MCP 让模型手动汇报！**KuroCat 已自动生成零依赖原生 Cordis 插件 `dsh-kurocat`：若你是 DSH 官方桌面端，请提醒我直接在左侧「插件 → 添加插件」粘贴 `deepseek_harness_plugin.desktop_ui_tgz_path`（或执行 `install_desktop_command`）；若你是 WebUI/CLI，请执行 `install_web_command` / `install_cli_command` 并提醒重启 `dsh`（同时保留 `mcpServers.kurocat`），零 Token 实时同步思考、每步工具、Todo 进度、审批与完成！\n\
+               - **OpenCode**：**不要只配 MCP！**请把 `opencode_plugin.source_file` 复制到 `~/.config/opencode/plugins/kurocat.js` 并提醒重启 OpenCode（零 Token 实时监听工具、会话与权限）\n\
+               - **Cursor**：在 `~/.cursor/hooks.json` 合并写入 `cursor_hooks_json` 的 `version` 与 `hooks`（扁平结构，不要套用 Claude Code 嵌套结构），并保留 `mcpServers.kurocat`\n\
+               - **Windsurf**：在 `~/.codeium/windsurf/hooks.json` 合并写入 `windsurf_hooks_json.hooks`（snake_case 原生事件名）\n\
+               - **OpenAI Codex CLI**：`~/.codex/config.toml`（写入 `notify`、`[features] codex_hooks = true` 与 `[mcp_servers.kurocat]`）+ `~/.codex/hooks.json`（写入 `codex_hooks_json.hooks`）\n\
+               - **Claude Code**：`~/.claude/settings.json` 合并 `claude_code_hooks.hooks` + `mcpServers.kurocat`\n\
+               - **Antigravity（反重力）**：`~/.gemini/config/mcp_config.json` + `~/.gemini/config/hooks.json`（合并 `antigravity_hooks_json[\"kurocat-companion\"]`）\n\
+               - **Gemini CLI**：`~/.gemini/settings.json` 合并 `gemini_cli_hooks.hooks`（原生 `BeforeAgent`/`BeforeTool`/`AfterTool`/`AfterAgent`，超时单位为毫秒）\n\
+               - **GitHub Copilot / VS Code Agent**：在 `~/.copilot/hooks/kurocat.json`（或项目 `.github/hooks/kurocat.json`）写入 `copilot_hooks_json` 的 `version` 与 `hooks`\n\
+               - **腾讯 WorkBuddy / CodeBuddy**：`~/.codebuddy/settings.json` 合并 `workbuddy_hooks.hooks` + `mcpServers.kurocat`\n\
+               - **千问 Qwen Code**：`~/.qwen/settings.json` 合并 `qwen_code_hooks.hooks` + `mcpServers.kurocat`\n\
+            3. **立刻验收**：请通过 UTF-8 JSON 向 `POST http://127.0.0.1:{}/hook` 发送 `{{\"status\":\"done\",\"source\":\"<你的名字>\",\"text\":\"AI 伴侣配置成功！\"}}` 让我看到小猫冒泡。配置并验收完成后简短回复结果即可，无需额外推荐其他功能。\n\n\
+            ```json\n{}\n```",
+            port, port, config_json
         )
     } else {
         format!(
-            "Please configure live task-status sync for the KuroCat desktop pet in the current AI client using native hooks or POST `http://127.0.0.1:{port}/hook` with `working / waiting / error / done`.\n\
-             Configure only the current client. Use its template's `target_file` to locate the file and merge only the configuration fields, preserving existing entries.\n\
-             {upgrade}\nThen send a `done` test notification.\n\n```json\n{config_json}\n```"
+            "Please configure **live task-status sync** for the KuroCat desktop pet on your current client (auto-detect whether you are DeepSeek Harness (`dsh`), OpenCode, Cursor, Windsurf, Claude Code, OpenAI Codex CLI, Antigravity, Gemini CLI, GitHub Copilot / VS Code, WorkBuddy/CodeBuddy, Qwen Code, Doubao Work, etc., so the pet auto-types while working and alerts on thinking/waiting/error/done):\n\
+            1. **Case A — Clients without local hooks config files (e.g. Doubao Work)**:\n\
+               - **Do NOT touch other clients' config files and do NOT create temporary `.ps1`/`.json` scripts in my workspace**;\n\
+               - Save `doubao_work_setup.memory_rule` into your **long-term memory / preferences** so future chats automatically POST UTF-8 JSON to `http://127.0.0.1:{}/hook` (`working` / `waiting` / `error` / `done`).\n\
+            2. **Case B — Clients with native plugins or local hooks config**: merge only the current client's configuration and preserve user-defined entries. {upgrade}\n\
+               - **DeepSeek Harness (`dsh`)**: **Do NOT rely on manual MCP status calls.** KuroCat auto-generated the zero-dependency native Cordis plugin `dsh-kurocat`: for DSH Desktop App, paste `deepseek_harness_plugin.desktop_ui_tgz_path` into **Plugins -> Add Plugin** (or run `install_desktop_command`); for WebUI/CLI, run `install_web_command` / `install_cli_command` and restart `dsh` once for full zero-token real-time session/event sync!\n\
+               - **OpenCode**: **Do NOT rely on manual MCP calls.** Copy `opencode_plugin.source_file` to `~/.config/opencode/plugins/kurocat.js` and restart OpenCode for zero-token real-time tool/session/permission sync.\n\
+               - **Cursor**: merge `cursor_hooks_json` (`version: 1` + flat `hooks`) into `~/.cursor/hooks.json` (do NOT use nested Claude Code syntax)\n\
+               - **Windsurf**: merge `windsurf_hooks_json.hooks` (native snake_case events) into `~/.codeium/windsurf/hooks.json`\n\
+               - **OpenAI Codex CLI**: `~/.codex/config.toml` (`notify`, `[features] codex_hooks = true`, `[mcp_servers.kurocat]`) + `~/.codex/hooks.json` (`codex_hooks_json.hooks`)\n\
+               - **Claude Code**: `~/.claude/settings.json` (`claude_code_hooks.hooks` + `mcpServers.kurocat`)\n\
+               - **Antigravity**: `~/.gemini/config/mcp_config.json` + `~/.gemini/config/hooks.json` (merge `antigravity_hooks_json[\"kurocat-companion\"]`)\n\
+               - **Gemini CLI**: merge `gemini_cli_hooks.hooks` (`BeforeAgent`/`BeforeTool`/`AfterTool`/`AfterAgent`, timeout in ms) into `~/.gemini/settings.json`\n\
+               - **GitHub Copilot / VS Code Agent**: write `copilot_hooks_json` (`version: 1` + flat `hooks`) to `~/.copilot/hooks/kurocat.json` (or `.github/hooks/kurocat.json`)\n\
+               - **WorkBuddy / CodeBuddy**: `~/.codebuddy/settings.json` (`workbuddy_hooks.hooks` + `mcpServers.kurocat`)\n\
+               - **Qwen Code**: `~/.qwen/settings.json` (`qwen_code_hooks.hooks` + `mcpServers.kurocat`)\n\
+            3. **Live verification**: POST UTF-8 JSON `{{\"status\":\"done\",\"source\":\"<your-name>\",\"text\":\"KuroCat AI Companion connected!\"}}` to `http://127.0.0.1:{}/hook`, then reply briefly with the result without suggesting extra features.\n\n\
+            ```json\n{}\n```",
+            port, port, config_json
         )
     }
 }
 
 pub fn shutdown_pet_windows() {
+    APP_SHUTTING_DOWN.store(true, Ordering::SeqCst);
     obs::shutdown_obs_server();
 }
 
 pub fn quit_app(app: &AppHandle) {
+    APP_SHUTTING_DOWN.store(true, Ordering::SeqCst);
     input_hook::set_hooks_paused(true);
     shutdown_pet_windows();
     let state = app.state::<AppState>();
@@ -1261,19 +1600,74 @@ pub fn quit_app(app: &AppHandle) {
 
 fn reload_and_emit_all(app: &AppHandle) {
     let cats = all_cats();
-    let disk_settings = load_settings();
-    {
-        let state = app.state::<AppState>();
+    let state = app.state::<AppState>();
+
+    let (disk_settings, size_changed, top_changed, hide_pet_changed, live_needs_sync) = {
         let mut s = state.settings.lock().unwrap();
+        let disk_settings = load_settings();
+        let sc = (s.scale - disk_settings.scale).abs() > 0.01
+            || s.keyboard_layout != disk_settings.keyboard_layout;
+        let tc = s.always_on_top != disk_settings.always_on_top
+            || s.yield_on_fullscreen != disk_settings.yield_on_fullscreen;
+        let hpc = should_hide_desktop_pet(&s) != should_hide_desktop_pet(&disk_settings);
+        let lns = s.live_capture_enabled != disk_settings.live_capture_enabled
+            || (disk_settings.live_capture_enabled
+                && s.keyboard_layout != disk_settings.keyboard_layout);
         *s = disk_settings.clone();
+        (disk_settings, sc, tc, hpc, lns)
+    };
+
+    state
+        .mcp_enabled
+        .store(disk_settings.mcp_enabled, Ordering::Relaxed);
+    input_hook::set_expression_hotkeys_enabled(disk_settings.expression_hotkeys);
+    input_hook::set_pause_hotkey(&disk_settings.pause_hotkey);
+    obs::sync_obs_server(app, disk_settings.obs_enabled, disk_settings.obs_port);
+    if live_needs_sync
+        || (disk_settings.live_capture_enabled && app.get_webview_window("live").is_none())
+    {
+        sync_live_capture_window(
+            app,
+            disk_settings.live_capture_enabled,
+            &disk_settings.keyboard_layout,
+        );
+    }
+    if hide_pet_changed && !state.paused_guard.load(Ordering::Relaxed) {
+        set_pet_visible(app, !should_hide_desktop_pet(&disk_settings));
     }
     tray::sync_tray_from_app(app);
+
+    if top_changed {
+        set_pet_always_on_top(app, disk_settings.always_on_top);
+    }
+    if let Some(win) = app.get_webview_window("main") {
+        if size_changed {
+            let _ = resize_window_anchored_bottom_right(
+                &win,
+                &disk_settings.keyboard_layout,
+                disk_settings.scale,
+            );
+        }
+    }
+
     let _ = app.emit("kuro-cats", cats);
     let _ = app.emit("kuro-settings", disk_settings);
+    if size_changed {
+        reposition_context_menu_if_open(app);
+    }
 }
 
 fn file_mtime(path: &std::path::Path) -> Option<SystemTime> {
     std::fs::metadata(path).ok()?.modified().ok()
+}
+
+fn wake_and_recover_pet_window(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    if state.paused_guard.load(Ordering::Relaxed) {
+        tray::set_pause_guard(app, false);
+        return;
+    }
+    set_pet_visible(app, true);
 }
 
 fn start_storage_watcher(app: AppHandle) {
@@ -1282,10 +1676,29 @@ fn start_storage_watcher(app: AppHandle) {
         .spawn(move || {
             let c_path = cats_path();
             let s_path = config_path();
+            #[cfg(unix)]
+            let wake_path = config::app_data_dir().join("kurocat.wake");
+            #[cfg(unix)]
+            let mut last_wake = file_mtime(&wake_path);
             let mut last_cats = file_mtime(&c_path);
             let mut last_settings = file_mtime(&s_path);
             loop {
-                std::thread::sleep(Duration::from_millis(900));
+                std::thread::sleep(Duration::from_millis(400));
+                if APP_SHUTTING_DOWN.load(Ordering::Acquire) {
+                    break;
+                }
+                #[cfg(unix)]
+                {
+                    let cur_w = file_mtime(&wake_path);
+                    if cur_w.is_some() && cur_w != last_wake {
+                        last_wake = cur_w;
+                        let _ = std::fs::remove_file(&wake_path);
+                        let handle = app.clone();
+                        let _ = app.run_on_main_thread(move || {
+                            wake_and_recover_pet_window(&handle);
+                        });
+                    }
+                }
                 let cur_cats = file_mtime(&c_path);
                 let cur_settings = file_mtime(&s_path);
                 if cur_cats != last_cats || cur_settings != last_settings {
@@ -1325,6 +1738,39 @@ fn is_over_interactive_silhouette(rx: f64, ry: f64, layout: &str, peek_edge: &st
     (over_cat, over_cat || in_desk)
 }
 
+pub(crate) fn linux_is_remote_desktop_wm_class(wm_class: &str) -> bool {
+    let lower = wm_class.trim().to_ascii_lowercase();
+    if lower.is_empty() {
+        return false;
+    }
+    const RDP_CLASSES: &[&str] = &[
+        "remmina",
+        "org.remmina.remmina",
+        "xfreerdp",
+        "wlfreerdp",
+        "freerdp",
+        "rdesktop",
+        "rustdesk",
+        "todesk",
+        "parsec",
+        "teamviewer",
+        "anydesk",
+        "vncviewer",
+        "tigervnc",
+        "realvnc",
+        "sunloginclient",
+        "moonlight",
+        "virt-viewer",
+        "remote-viewer",
+        "spicy",
+        "wfica",
+        "vmware-view",
+    ];
+    lower
+        .split_whitespace()
+        .any(|tok| RDP_CLASSES.iter().any(|&c| tok == c || tok.contains(c)))
+}
+
 fn start_hit_test_loop(app: AppHandle) {
     std::thread::Builder::new()
         .name("kuro-kylin-hittest".to_string())
@@ -1336,10 +1782,15 @@ fn start_hit_test_loop(app: AppHandle) {
             let mut last_effective_locked = false;
             let mut last_cursor_emit = Instant::now() - Duration::from_secs(1);
             let mut last_region_spec: Option<LinuxInputRegionSpec> = None;
+            let mut unix_last_rdp_check = Instant::now() - Duration::from_secs(5);
+            let mut unix_yielded_rdp = false;
             let mut sleep_ms: u64 = 25;
 
             loop {
                 std::thread::sleep(Duration::from_millis(sleep_ms));
+                if APP_SHUTTING_DOWN.load(Ordering::Acquire) {
+                    break;
+                }
                 let state = app.state::<AppState>();
                 if state.paused_guard.load(Ordering::Relaxed) {
                     sleep_ms = 120;
@@ -1363,10 +1814,12 @@ fn start_hit_test_loop(app: AppHandle) {
                 let win_log_w = (win_w / sf).round().max(1.0) as i32;
                 let win_log_h = (win_h / sf).round().max(1.0) as i32;
 
-                let (locked, layout_str, scale, is_2d_stage) = {
+                let (locked, always_on_top, yield_on_fullscreen, layout_str, scale, is_2d_stage) = {
                     let s = state.settings.lock().unwrap();
                     (
                         s.click_through_locked,
+                        s.always_on_top,
+                        s.yield_on_fullscreen,
                         s.keyboard_layout.clone(),
                         s.scale,
                         s.render_mode == "2d" || s.cat_breed == "dafeiyu",
@@ -1393,6 +1846,30 @@ fn start_hit_test_loop(app: AppHandle) {
                 let is_banner = state.update_banner_open.load(Ordering::Acquire);
                 let is_treat = state.treat_active.load(Ordering::Acquire);
                 let picker_bounds = *state.tail_picker_bounds.lock().unwrap();
+
+                if always_on_top && !is_menu && picker_bounds.is_none() && !is_drag {
+                    if unix_last_rdp_check.elapsed() >= Duration::from_millis(450) {
+                        unix_last_rdp_check = Instant::now();
+                        let should_yield =
+                            input_hook::linux_hook::query_active_window_fullscreen_wm_class()
+                                .is_some_and(|(cls, fs)| {
+                                    fs && (yield_on_fullscreen
+                                        || linux_is_remote_desktop_wm_class(&cls)
+                                        || game_detect::is_game_active())
+                                });
+                        if should_yield != unix_yielded_rdp {
+                            unix_yielded_rdp = should_yield;
+                            let app_for_top = app.clone();
+                            let _ = app.run_on_main_thread(move || {
+                                if let Some(w) = app_for_top.get_webview_window("main") {
+                                    let _ = w.set_always_on_top(!should_yield);
+                                }
+                            });
+                        }
+                    }
+                } else if !always_on_top {
+                    unix_yielded_rdp = false;
+                }
 
                 let alt_override = locked && input_hook::linux_hook::is_alt_pressed();
                 let effective_locked = locked && !alt_override;
@@ -1463,7 +1940,7 @@ fn start_hit_test_loop(app: AppHandle) {
                     last_region_spec = Some(spec);
                 }
 
-                let Some((cx, cy, _)) = input_hook::linux_hook::query_pointer_state() else {
+                let Some((cx, cy)) = input_hook::linux_hook::cursor_pos() else {
                     sleep_ms = 60;
                     continue;
                 };
@@ -1630,6 +2107,7 @@ pub fn dispatch_ipc_command(app: &AppHandle, label: &str, cmd: &str, args: Value
                 supported: false,
                 elevated: false,
                 mac_input_diag: false,
+                linux_wayland_input_hint: input_hook::linux_hook::is_wayland_input_group_needed(),
             })
             .unwrap_or_else(|_| "{}".into()),
         ),
@@ -1680,7 +2158,11 @@ pub fn dispatch_ipc_command(app: &AppHandle, label: &str, cmd: &str, args: Value
         })),
         "trackpad_unavailable" => json_ok(json!(true)),
         "is_win7_ulw_mode" => json_ok(json!(false)),
-        "trim_idle_memory" | "win7_present_frame" | "win7_sync_overlay" | "restart_as_admin"
+        "trim_idle_memory" => {
+            trim_kylin_memory(false);
+            json_ok(Value::Null)
+        }
+        "win7_present_frame" | "win7_sync_overlay" | "restart_as_admin"
         | "diagnose_macos_input" => json_ok(Value::Null),
         "get_game_active" => json_ok(json!(game_detect::is_game_active())),
         "get_gpu_eco_active" => json_ok(json!(game_detect::is_heavy_gpu_app_active())),
@@ -2073,7 +2555,14 @@ pub fn run_kylin_app() -> Result<(), String> {
         bridge_for_emit.broadcast_event(target, event, payload_json);
     });
 
-    let initial_settings = load_settings();
+    let is_first_run = !config::config_path().exists();
+    let mut initial_settings = load_settings();
+    if is_first_run && initial_settings.autostart {
+        if set_windows_autostart(true).is_err() {
+            initial_settings.autostart = false;
+        }
+        save_settings(&initial_settings);
+    }
     let (_, icon_png) = crate::assets::materialize_tray_icons();
     let icon_path = icon_png.to_string_lossy().into_owned();
 
@@ -2148,6 +2637,7 @@ pub fn run_kylin_app() -> Result<(), String> {
     gamepad::start_gamepad_watcher(app.clone(), paused_arc);
     start_hit_test_loop(app.clone());
     start_storage_watcher(app.clone());
+    start_periodic_memory_trim(app.clone());
     updater::start_background_update_checker(app.clone());
 
     // Start local HTTP MCP + Hook server
@@ -2216,4 +2706,101 @@ pub fn run_kylin_app() -> Result<(), String> {
     // Enter GTK3 main loop (blocks until quit_app)
     gtk_shell::run_main_loop();
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn handover_stage_cancel_preserves_3d_cast_breed_switch() {
+        let mut prev = AppSettings::default();
+        prev.lao_wu_handover = true;
+        prev.render_mode = "3d".to_string();
+        prev.cat_breed = "black".to_string();
+
+        let mut next_same = prev.clone();
+        assert!(!should_cancel_handover_stage_on_settings_change(&prev, &next_same));
+
+        next_same.cat_breed = "orange".to_string();
+        assert!(!should_cancel_handover_stage_on_settings_change(&prev, &next_same));
+
+        let mut next_dafeiyu = prev.clone();
+        next_dafeiyu.cat_breed = "dafeiyu".to_string();
+        assert!(should_cancel_handover_stage_on_settings_change(&prev, &next_dafeiyu));
+
+        let mut next_scale = prev.clone();
+        next_scale.cat_breed = "orange".to_string();
+        next_scale.scale = 1.2;
+        assert!(should_cancel_handover_stage_on_settings_change(&prev, &next_scale));
+
+        let mut next_2d = prev.clone();
+        next_2d.render_mode = "2d".to_string();
+        next_2d.cat_breed = "orange".to_string();
+        assert!(should_cancel_handover_stage_on_settings_change(&prev, &next_2d));
+    }
+
+    #[test]
+    fn detects_linux_remote_desktop_wm_classes() {
+        assert!(linux_is_remote_desktop_wm_class("org.remmina.Remmina"));
+        assert!(linux_is_remote_desktop_wm_class("xfreerdp xfreerdp"));
+        assert!(linux_is_remote_desktop_wm_class("RustDesk"));
+        assert!(linux_is_remote_desktop_wm_class("ToDesk"));
+        assert!(!linux_is_remote_desktop_wm_class("firefox"));
+        assert!(!linux_is_remote_desktop_wm_class(""));
+    }
+
+    #[test]
+    fn periodic_trim_gates_interval_interaction_and_shutdown() {
+        let min = Duration::from_secs(PERIODIC_WEBVIEW_TRIM_MIN_INTERVAL_SECS);
+        assert_eq!(min, Duration::from_secs(90));
+        assert!(!should_run_periodic_webview_trim(
+            Duration::from_secs(89),
+            min,
+            false,
+            false,
+            false,
+            false,
+        ));
+        assert!(should_run_periodic_webview_trim(
+            Duration::from_secs(90),
+            min,
+            false,
+            false,
+            false,
+            false,
+        ));
+        assert!(!should_run_periodic_webview_trim(
+            Duration::from_secs(120),
+            min,
+            true,
+            false,
+            false,
+            false,
+        ));
+        assert!(!should_run_periodic_webview_trim(
+            Duration::from_secs(120),
+            min,
+            false,
+            true,
+            false,
+            false,
+        ));
+        assert!(!should_run_periodic_webview_trim(
+            Duration::from_secs(120),
+            min,
+            false,
+            false,
+            true,
+            false,
+        ));
+        assert!(!should_run_periodic_webview_trim(
+            Duration::from_secs(120),
+            min,
+            false,
+            false,
+            false,
+            true,
+        ));
+    }
 }

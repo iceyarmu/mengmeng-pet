@@ -60,6 +60,7 @@
     "admin_restart": "관리자 권한으로 다시 시작 (게임 입력용)",
     "admin_ready": "✓ 관리자 권한으로 실행 중",
     "mac_input_diag": "입력 모니터링 진단 (키 무반응 복구)",
+    "wayland_input_hint": "Wayland 전역 입력 설정 (명령 복사 후 재로그인)",
     "section_mcp": "AI·MCP 확장",
     "section_obs": "OBS 투명 소스",
     "copy_obs_short": "소스 주소 복사",
@@ -200,6 +201,10 @@
     "display_primary": "주 모니터",
     "display_nth": "모니터 {n}"
   },
+  "privacy": {
+    "keys_hidden": "🔒 비밀번호 입력 중 · 키 숨김",
+    "keys_hidden_dafeiyu": "🔒 보지 않아요 · 키 숨김"
+  },
   "breeds": {
     "black": "검은 고양이",
     "ragdoll": "랙돌",
@@ -225,6 +230,8 @@
     "tail_picker_done": "완료",
     "btn_admin": "관리자 재시작",
     "game_admin_hint": "관리자 권한 게임 · 승격 후 키 동기화",
+    "wayland_input_hint": "Wayland 전역 입력은 input 그룹 추가 후 재로그인이 필요합니다",
+    "wayland_copy_cmd": "명령 복사",
     "treat_hint_track": "입 가까이서 좌클릭 유지 · 우클릭/Esc 종료",
     "treat_hint_licking": "할짝할짝 {pct}% 😋",
     "treat_hint_impatient": "💢 빨리 짜줘요! 좌클릭 유지",

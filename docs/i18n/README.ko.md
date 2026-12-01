@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="website/public/assets/kurocat-icon.png" alt="KuroCat" width="84" height="84" />
+  <img src="../../website/public/assets/kurocat-icon.png" alt="KuroCat" width="84" height="84" />
   <h1>KuroCat — 오픈소스 3D 바탕화면 타이핑 검은 고양이 &amp; AI 컴패니언</h1>
   <p>
     <strong>무료 오픈소스 3D / 2D 투명 항상 위 데스크톱 타이핑 고양이 &amp; AI 코딩 동반자</strong><br />
@@ -7,10 +7,15 @@
   </p>
 
   <p>
-    <a href="./README.md">🇨🇳 简体中文</a> &nbsp;·&nbsp;
-    <a href="./README.en.md">🇺🇸 English</a> &nbsp;·&nbsp;
-    <a href="./README.ja.md">🇯🇵 日本語</a> &nbsp;·&nbsp;
-    <strong>🇰🇷 한국어</strong>
+    <a href="../../README.md">简体中文</a> &nbsp;·&nbsp;
+    <a href="./README.zh-TW.md">繁體中文</a> &nbsp;·&nbsp;
+    <a href="../../README.en.md">English</a> &nbsp;·&nbsp;
+    <a href="./README.ja.md">日本語</a> &nbsp;·&nbsp;
+    <strong>한국어</strong> &nbsp;·&nbsp;
+    <a href="./README.es.md">Español</a> &nbsp;·&nbsp;
+    <a href="./README.pt-BR.md">Português</a> &nbsp;·&nbsp;
+    <a href="./README.ru.md">Русский</a> &nbsp;·&nbsp;
+    <a href="./README.de.md">Deutsch</a>
   </p>
 
   <p>
@@ -44,7 +49,7 @@
 > 공식 폴더 [**「KuroCat 谦一_官方」Quark 클라우드 바로가기 →**](https://pan.quark.cn/s/673684ea4103) (앱 공유 코드: `/~f3813cZv6O~:/`). 링크를 열어 받아주시면 무료 오픈소스 유지보수에 큰 도움이 됩니다!
 
 > [!CAUTION]
-> **사칭 악성 사이트 `kurocat.net` 주의**: 다운로드·실행 금지! 공식 사이트: [**kurocat.org**](https://kurocat.org/ko/) · [**보안 공지**](https://kurocat.org/ko/security/) · [`SECURITY.md`](./SECURITY.md)
+> **사칭 악성 사이트 `kurocat.net` 주의**: 다운로드·실행 금지! 공식 사이트: [**kurocat.org**](https://kurocat.org/ko/) · [**보안 공지**](https://kurocat.org/ko/security/) · [`SECURITY.md`](../../SECURITY.md)
 
 ## 🎬 실시간 데모
 
@@ -52,7 +57,7 @@
   <tr>
     <td align="center" width="52%" valign="top">
       <a href="https://kurocat.org/ko/#playground" target="_blank" rel="noopener">
-        <img src="docs/wake-pet-demo-ko.webp" alt="KuroCat 3D 검은 고양이 데모 (낮잠 → 깨어나 투정 → 쓰다듬기 골골송)" width="380" />
+        <img src="../wake-pet-demo-ko.webp" alt="KuroCat 3D 검은 고양이 데모 (낮잠 → 깨어나 투정 → 쓰다듬기 골골송)" width="380" />
       </a>
       <br />
       <strong>🐈‍⬛ <a href="https://kurocat.org/ko/#playground">공식 웹사이트에서 3D 실시간 체험하기 (타이핑 &amp; 쓰다듬기) →</a></strong>
@@ -64,7 +69,7 @@
     </td>
     <td align="center" width="48%" valign="top">
       <a href="https://kurocat.org/ko/#whale-demo" target="_blank" rel="noopener">
-        <img src="docs/whale-demo-ko.webp" alt="KuroCat 고래소녀(BigFish) 14초 데모 영상" width="272" />
+        <img src="../whale-demo-ko.webp" alt="KuroCat 고래소녀(BigFish) 14초 데모 영상" width="272" />
       </a>
       <br />
       <strong>🐳 <a href="https://kurocat.org/ko/#whale-demo">고래소녀 1080P 60fps 데모 영상 보기 →</a></strong>
@@ -81,19 +86,20 @@
 
 <a id="download"></a>
 
-## 📥 빠른 다운로드 (`v5.1.6`)
+## 📥 빠른 다운로드 (`v5.1.8`)
 
-> ✨ **v5.1.6 주요 개선**: **macOS 성능 대폭 최적화**(3D 교대 애니메이션 끊김 제거·웜 캐시·AppKit 메인 스레드 동기화 대폭 절감·AX 비밀번호 감지 타임아웃/백오프), **트랙패드 전방위 추종**(멀티터치 중심점·외장 Magic Trackpad·절전 복귀·포인터/스크롤 폴백), **삼색고양이 화난 교대 오렌지 측면 수정**, 및 `kurocat.org` 주기적 업데이트 확인을 반영했습니다. 전체 변경 내역은 [Releases](https://github.com/qianyiai/KuroCat/releases)에서 확인하세요.
+> ✨ **v5.1.8 주요 업데이트**: **전 플랫폼 메모리 최적화** (Windows 상주 메모리 99 MB → ~76 MB 절감, macOS / Linux / KylinOS V10 / Android 지연 로딩 및 유휴 해제 적용), **물고기 이름표 독립 토글** (목걸이 단독 착용 지원, [@Perfect9s](https://github.com/Perfect9s) #180 감사), **AutoCAD/CAD 및 3A 게임 무지연 최적화** (고폴링 마우스 패시브 Raw Input + 전체 화면 게임 자동 양보), **비밀번호 자동 눈 가리기 업그레이드**, **macOS 12–26·Wayland 전역 입력·로컬 브리지 보안 강화**.
 
 | 플랫폼 | 권장 버전 | 용량 | 다운로드 |
 | --- | --- | :---: | --- |
-| **🪟 Windows 10 / 11** | x64 설치판 (65% / 98 / 108 / Mac 전환 내장) | 2.95 MB | [**☁️ Quark**](https://pan.quark.cn/s/673684ea4103) · [**GitHub**](https://github.com/qianyiai/KuroCat/releases/download/v5.1.6/KuroCat-5.1.6-x64-setup.exe) · [**고속 CDN**](https://kurocat.org/ko/#download) |
-| **🍎 macOS 10.15+** | Apple Silicon (M1–M4) &amp; Intel 유니버설 DMG | 7.91 MB | [**☁️ Quark**](https://pan.quark.cn/s/673684ea4103) · [**GitHub**](https://github.com/qianyiai/KuroCat/releases/download/v5.1.6/KuroCat-v5.1.6-macos-universal.dmg) · [**고속 CDN**](https://kurocat.org/releases/v5.1.6/KuroCat-v5.1.6-macos-universal.dmg) |
-| **🐧 Linux (x86_64)** | Ubuntu 22.04+ / Debian 12+ | 3.46 MB | [**☁️ Quark**](https://pan.quark.cn/s/673684ea4103) · [**`.deb`**](https://github.com/qianyiai/KuroCat/releases/download/v5.1.6/KuroCat-v5.1.6-linux-amd64.deb) · [**`.AppImage`**](https://github.com/qianyiai/KuroCat/releases/download/v5.1.6/KuroCat-v5.1.6-linux-amd64.AppImage) · [**고속 CDN**](https://kurocat.org/ko/#linux-download) |
-| **🐧 Linux (ARM64)** | ARM64 / Raspberry Pi | 3.48 MB | [**☁️ Quark**](https://pan.quark.cn/s/673684ea4103) · [**`.deb`**](https://github.com/qianyiai/KuroCat/releases/download/v5.1.6/KuroCat-v5.1.6-linux-arm64.deb) · [**`.AppImage`**](https://github.com/qianyiai/KuroCat/releases/download/v5.1.6/KuroCat-v5.1.6-linux-arm64.AppImage) · [**고속 CDN**](https://kurocat.org/ko/#linux-download) |
+| **🪟 Windows 10 / 11** | x64 설치판 (65% / 98 / 108 / Mac 전환 내장) | 3.02 MB | [**☁️ Quark**](https://pan.quark.cn/s/673684ea4103) · [**GitHub**](https://github.com/qianyiai/KuroCat/releases/download/v5.1.8/KuroCat-5.1.8-x64-setup.exe) · [**고속 CDN**](https://kurocat.org/ko/#download) |
+| **🍎 macOS 10.15+** | Apple Silicon (M1–M4) &amp; Intel 유니버설 DMG | 8.09 MB | [**☁️ Quark**](https://pan.quark.cn/s/673684ea4103) · [**GitHub**](https://github.com/qianyiai/KuroCat/releases/download/v5.1.8/KuroCat-v5.1.8-macos-universal.dmg) · [**고속 CDN**](https://kurocat.org/releases/v5.1.8/KuroCat-v5.1.8-macos-universal.dmg) |
+| **🐧 Linux (x86_64)** | Ubuntu 22.04+ / Debian 12+ | 3.57 MB | [**☁️ Quark**](https://pan.quark.cn/s/673684ea4103) · [**`.deb`**](https://github.com/qianyiai/KuroCat/releases/download/v5.1.8/KuroCat-v5.1.8-linux-amd64.deb) · [**`.AppImage`**](https://github.com/qianyiai/KuroCat/releases/download/v5.1.8/KuroCat-v5.1.8-linux-amd64.AppImage) · [**고속 CDN**](https://kurocat.org/ko/#linux-download) |
+| **🐧 Linux (ARM64)** | ARM64 / Raspberry Pi | 3.59 MB | [**☁️ Quark**](https://pan.quark.cn/s/673684ea4103) · [**`.deb`**](https://github.com/qianyiai/KuroCat/releases/download/v5.1.8/KuroCat-v5.1.8-linux-arm64.deb) · [**`.AppImage`**](https://github.com/qianyiai/KuroCat/releases/download/v5.1.8/KuroCat-v5.1.8-linux-arm64.AppImage) · [**고속 CDN**](https://kurocat.org/ko/#linux-download) |
+| **🐉 KylinOS V10 SP1** | 네이티브 GTK3 + WebKitGTK-4.0 (GLIBC 2.31) | 2.11 MB | [**☁️ Quark**](https://pan.quark.cn/s/673684ea4103) · [**x86_64 `.deb`**](https://github.com/qianyiai/KuroCat/releases/download/v5.1.8/KuroCat-v5.1.8-kylin-v10-amd64.deb) · [**ARM64 `.deb`**](https://github.com/qianyiai/KuroCat/releases/download/v5.1.8/KuroCat-v5.1.8-kylin-v10-arm64.deb) |
 | **🖥️ Windows 7 SP1 (64비트)** | x64 포터블 (오프라인 WebView2 109 내장) | 179.9 MB | [**☁️ Quark**](https://pan.quark.cn/s/673684ea4103) · [**GitHub**](https://github.com/qianyiai/KuroCat/releases/download/v5.1.5/KuroCat-v5.1.5-win7-x64-portable.zip) · [**고속 CDN**](https://kurocat.org/releases/v5.1.5/KuroCat-v5.1.5-win7-x64-portable.zip) |
 | **🖥️ Windows 7 SP1 (32비트)** | x86 포터블 (오프라인 WebView2 109 내장) | 160.0 MB | [**☁️ Quark**](https://pan.quark.cn/s/673684ea4103) · [**GitHub**](https://github.com/qianyiai/KuroCat/releases/download/v5.1.5/KuroCat-v5.1.5-win7-x86-portable.zip) · [**고속 CDN**](https://kurocat.org/releases/v5.1.5/KuroCat-v5.1.5-win7-x86-portable.zip) |
-| **🤖 Android** | Android APK | 6.18 MB | [**☁️ Quark**](https://pan.quark.cn/s/673684ea4103) · [**GitHub**](https://github.com/qianyiai/KuroCat/releases/download/v5.1.5/KuroCat-v5.1.5-android.apk) · [**고속 CDN**](https://kurocat.org/releases/v5.1.5/KuroCat-v5.1.5-android.apk) |
+| **🤖 Android** | Android APK | 6.23 MB | [**☁️ Quark**](https://pan.quark.cn/s/673684ea4103) · [**GitHub**](https://github.com/qianyiai/KuroCat/releases/download/v5.1.8/KuroCat-v5.1.8-android.apk) · [**고속 CDN**](https://kurocat.org/releases/v5.1.8/KuroCat-v5.1.8-android.apk) |
 
 **🍺 macOS Homebrew 한 줄 설치** (권장 — 격리 속성을 자동 해제하여 별도 `xattr` 불필요):
 
@@ -156,11 +162,11 @@ brew install --cask qianyiai/tap/kurocat
 <table>
   <tr>
     <td align="center" width="50%">
-      <img src="website/public/assets/showcase-108key.webp" alt="65% / 108키 양방향 시점" />
+      <img src="../../website/public/assets/showcase-108key.webp" alt="65% / 108키 양방향 시점" />
       <br /><sub>65% 컴팩트 / 108 풀사이즈 × 고양이 시점 / 시청자 시점</sub>
     </td>
     <td align="center" width="50%">
-      <img src="website/public/assets/showcase-mouse.webp" alt="마우스 좌우 클릭 독립 강조 및 자동 업데이트" />
+      <img src="../../website/public/assets/showcase-mouse.webp" alt="마우스 좌우 클릭 독립 강조 및 자동 업데이트" />
       <br /><sub>마우스 좌 / 우 독립 하이라이트 + 앱 내 자동 업데이트</sub>
     </td>
   </tr>
@@ -253,10 +259,10 @@ npm run tauri:build
 
 ## 📄 라이선스 및 감사
 
-[MIT License](LICENSE)로 완전 무료·오픈소스 배포됩니다. 작업이나 방송에 즐거움을 더했다면 ⭐ Star로 응원해 주세요!
+[MIT License](../../LICENSE)로 완전 무료·오픈소스 배포됩니다. 작업이나 방송에 즐거움을 더했다면 ⭐ Star로 응원해 주세요!
 
 - **🐳 고래소녀 (BigFish)** 리소스는 MIT 라이선스 프로젝트 [PC2005-cloud/dsh-pet](https://github.com/PC2005-cloud/dsh-pet) ([QCYTSN/dsh-dafeiyu](https://github.com/QCYTSN/dsh-dafeiyu) 파생)을 기반으로 제작되었습니다 (`src/assets/dafeiyu/LICENSE-MIT.txt`).
-- **기여자**: [@XYZliang](https://github.com/XYZliang), [@CandySunPlus](https://github.com/CandySunPlus) (#51), [@Jack-GPT](https://github.com/Jack-GPT) (#47, #64), [@Mangome](https://github.com/Mangome) (#67, #68), [@Zyred9](https://github.com/Zyred9) (#42, #48), [@bj-wangxiaoxiao](https://github.com/bj-wangxiaoxiao) (#65, #93), [@hacksmo](https://github.com/hacksmo) (#45), [@LiMuhua](https://github.com/LiMuhua) (#75), [@wte-81](https://github.com/wte-81) (#56, #83, #111), [@Perfect9s](https://github.com/Perfect9s) (#86), [@oitsukiii](https://github.com/oitsukiii) (#123), [@hsm-lv](https://github.com/hsm-lv) (#141) 님께 감사드립니다.
+- **기여자**: [@XYZliang](https://github.com/XYZliang), [@CandySunPlus](https://github.com/CandySunPlus) (#51), [@Jack-GPT](https://github.com/Jack-GPT) (#47, #64), [@Mangome](https://github.com/Mangome) (#67, #68), [@Zyred9](https://github.com/Zyred9) (#42, #48), [@bj-wangxiaoxiao](https://github.com/bj-wangxiaoxiao) (#65, #93), [@hacksmo](https://github.com/hacksmo) (#45), [@LiMuhua](https://github.com/LiMuhua) (#75), [@wte-81](https://github.com/wte-81) (#56, #83, #111), [@Perfect9s](https://github.com/Perfect9s) (#86, #180), [@oitsukiii](https://github.com/oitsukiii) (#123), [@hsm-lv](https://github.com/hsm-lv) (#141) 님께 감사드립니다.
 
 ---
 

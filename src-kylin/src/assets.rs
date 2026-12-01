@@ -54,13 +54,23 @@ pub fn load_dist_asset(rel_path: &str) -> Option<(Vec<u8>, String)> {
         ));
     }
 
-    // Development fallback against ../dist when built before `npm run build`
-    let dev_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("..")
-        .join("dist")
-        .join(key);
-    if let Ok(bytes) = std::fs::read(&dev_path) {
-        return Some((bytes, guess_mime(key).to_string()));
+    // Development-only fallback when running `cargo run` against built `../dist`.
+    // Never compiled into release binaries, and strictly confined inside canonical `dist/`.
+    #[cfg(debug_assertions)]
+    {
+        let dist_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("dist");
+        if let Ok(canon_root) = std::fs::canonicalize(&dist_root) {
+            let candidate = canon_root.join(key);
+            if let Ok(canon_file) = std::fs::canonicalize(&candidate) {
+                if canon_file.starts_with(&canon_root) {
+                    if let Ok(bytes) = std::fs::read(&canon_file) {
+                        return Some((bytes, guess_mime(key).to_string()));
+                    }
+                }
+            }
+        }
     }
     None
 }

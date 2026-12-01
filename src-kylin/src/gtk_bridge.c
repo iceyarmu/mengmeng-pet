@@ -8,7 +8,9 @@
 #include <cairo/cairo.h>
 #include <dlfcn.h>
 #include <gdk/gdk.h>
+#include <gdk/gdkkeysyms.h>
 #include <gtk/gtk.h>
+#include <malloc.h>
 #include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -126,6 +128,10 @@ int32_t kuro_gtk_init(KuroWindowEventFn win_cb, KuroTrayActionFn tray_cb) {
     }
     g_gtk_main_tid = pthread_self();
     g_gtk_initialized = TRUE;
+    WebKitWebContext *ctx = webkit_web_context_get_default();
+    if (ctx) {
+        webkit_web_context_set_cache_model(ctx, WEBKIT_CACHE_MODEL_DOCUMENT_VIEWER);
+    }
     return 1;
 }
 
@@ -169,6 +175,25 @@ void kuro_webkit_version(uint32_t *maj, uint32_t *min, uint32_t *mic) {
     if (maj) *maj = webkit_get_major_version();
     if (min) *min = webkit_get_minor_version();
     if (mic) *mic = webkit_get_micro_version();
+}
+
+static void trim_memory_on_main(void *unused) {
+    (void)unused;
+    if (g_gtk_initialized) {
+        WebKitWebContext *ctx = webkit_web_context_get_default();
+        if (ctx) {
+            webkit_web_context_clear_cache(ctx);
+        }
+    }
+    malloc_trim(0);
+}
+
+void kuro_trim_memory(void) {
+    if (!g_gtk_initialized) {
+        malloc_trim(0);
+        return;
+    }
+    kuro_gtk_dispatch(trim_memory_on_main, NULL);
 }
 
 /* =========================================================================
@@ -381,6 +406,64 @@ static gboolean on_webkit_context_menu(
     return TRUE;
 }
 
+static gboolean on_webview_key_press(GtkWidget *widget, GdkEventKey *event, gpointer user_data) {
+    KuroWindowHandle *h = (KuroWindowHandle *)user_data;
+    if (!event) {
+        return FALSE;
+    }
+    /* Let menu.html's JS capture handler manage accelerators so pause-hotkey recording can still receive F5/Ctrl+R. */
+    if (h && h->label && strcmp(h->label, "menu") == 0) {
+        return FALSE;
+    }
+    guint mods = event->state & gtk_accelerator_get_default_mod_mask();
+    gboolean ctrl = (mods & GDK_CONTROL_MASK) != 0;
+    gboolean alt = (mods & GDK_MOD1_MASK) != 0;
+    gboolean shift = (mods & GDK_SHIFT_MASK) != 0;
+    guint key = event->keyval;
+
+    const char *devtools = getenv("KUROCAT_DEVTOOLS");
+    gboolean allow_devtools = (devtools && strcmp(devtools, "1") == 0);
+    if (!allow_devtools) {
+        if (key == GDK_KEY_F12) {
+            return TRUE;
+        }
+        if (ctrl && shift && (key == GDK_KEY_i || key == GDK_KEY_I || key == GDK_KEY_j || key == GDK_KEY_J)) {
+            return TRUE;
+        }
+    }
+
+    if (key == GDK_KEY_F5) {
+        return TRUE;
+    }
+    if (ctrl && !alt) {
+        switch (key) {
+            case GDK_KEY_r:
+            case GDK_KEY_R:
+            case GDK_KEY_p:
+            case GDK_KEY_P:
+            case GDK_KEY_f:
+            case GDK_KEY_F:
+            case GDK_KEY_g:
+            case GDK_KEY_G:
+            case GDK_KEY_plus:
+            case GDK_KEY_equal:
+            case GDK_KEY_KP_Add:
+            case GDK_KEY_minus:
+            case GDK_KEY_underscore:
+            case GDK_KEY_KP_Subtract:
+            case GDK_KEY_0:
+            case GDK_KEY_KP_0:
+                return TRUE;
+            default:
+                break;
+        }
+    }
+    if (alt && !ctrl && (key == GDK_KEY_Left || key == GDK_KEY_Right)) {
+        return TRUE;
+    }
+    return FALSE;
+}
+
 static gboolean on_window_focus_out(GtkWidget *widget, GdkEventFocus *event, gpointer user_data) {
     KuroWindowHandle *h = (KuroWindowHandle *)user_data;
     if (h && g_window_event_cb) {
@@ -454,6 +537,10 @@ void *kuro_win_create(
     if (skip_taskbar && !decorated) {
         /* Utility hint keeps floating overlay windows out of UKUI/KWin Alt-Tab and taskbar while allowing drag. */
         gtk_window_set_type_hint(GTK_WINDOW(win), GDK_WINDOW_TYPE_HINT_UTILITY);
+        if (!accept_focus) {
+            /* Main desktop pet window stays visible across all virtual workspaces. */
+            gtk_window_stick(GTK_WINDOW(win));
+        }
     }
     if (icon_path && icon_path[0] != '\0') {
         gtk_window_set_icon_from_file(GTK_WINDOW(win), icon_path, NULL);
@@ -516,6 +603,7 @@ void *kuro_win_create(
     }
 
     g_signal_connect(wv, "context-menu", G_CALLBACK(on_webkit_context_menu), NULL);
+    g_signal_connect(wv, "key-press-event", G_CALLBACK(on_webview_key_press), h);
 
     if (transparent && should_enable_snapshot_clear_c()) {
         SnapshotClearState *st = (SnapshotClearState *)calloc(1, sizeof(SnapshotClearState));

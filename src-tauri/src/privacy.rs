@@ -84,18 +84,17 @@ pub(crate) fn looks_like_password_field_label(raw: &str) -> bool {
     }
     let lower = trimmed.to_lowercase();
 
-    // Explicit denylist prevents false positives on search bars, browser omniboxes, account/OTP
+    // Explicit denylist prevents false positives on search bars, browser omniboxes, OTP/captcha
     // fields, or chat/editor inputs whose surrounding copy mentions passwords.
+    // Note: words like "账号" / "邮箱" / "手机" / "account" / "email" / "verify" are intentionally
+    // NOT denied here because real web password boxes are often labeled "请输入账号密码",
+    // "邮箱密码", "Account Password", "Email Password", or "Verify Password" (#163), whereas
+    // plain account/email/phone inputs contain no password keyword and already return `false`.
     const DENY_SUBSTRINGS: &[&str] = &[
         "搜索",
         "查找",
         "地址",
         "网址",
-        "用户名",
-        "账号",
-        "帐号",
-        "手机",
-        "邮箱",
         "验证码",
         "动态码",
         "短信",
@@ -110,13 +109,7 @@ pub(crate) fn looks_like_password_field_label(raw: &str) -> bool {
         "find",
         "address",
         "url",
-        "username",
-        "user name",
-        "account",
-        "email",
-        "phone",
         "captcha",
-        "verify",
         "otp",
         "sms",
         "filter",
@@ -206,6 +199,12 @@ const UIA_BREAKER_FIRST_COOLDOWN: Duration = Duration::from_secs(900); // 15 min
 const UIA_BREAKER_SECOND_COOLDOWN: Duration = Duration::from_secs(1800); // 30 min
 #[cfg(any(windows, target_os = "macos", test))]
 const UIA_BREAKER_MAX_COOLDOWN: Duration = Duration::from_secs(3600); // 60 min
+#[cfg(any(windows, target_os = "macos", test))]
+const UIA_BROWSER_SLOW_STRIKE_MS: u64 = 350;
+#[cfg(any(windows, target_os = "macos", test))]
+const UIA_BROWSER_STRIKES_TO_TRIP: u8 = 3;
+#[cfg(any(windows, target_os = "macos", test))]
+const UIA_BROWSER_COOLDOWN: Duration = Duration::from_secs(20);
 
 #[cfg(any(windows, target_os = "macos", test))]
 #[derive(Clone, Copy)]
@@ -295,52 +294,208 @@ impl SlowPidBreaker {
         });
         immediate_trip
     }
+
+    /// Gentle circuit-breaker policy dedicated to web browsers (#163):
+    /// Chromium / Gecko lazy accessibility tree warm-up routinely takes 150–600ms on the first
+    /// probe against a multi-tab browser, then drops to ~6–10ms thereafter. Never ban a browser
+    /// for 15–60 minutes on a single cold-start wake — require 3 consecutive >= 350ms stalls and
+    /// recover automatically after a short 20s cooldown.
+    #[cfg(any(windows, target_os = "macos", test))]
+    pub(crate) fn record_browser_sample(
+        &mut self,
+        pid: u32,
+        elapsed: Duration,
+        now: std::time::Instant,
+    ) -> bool {
+        if pid == 0 {
+            return false;
+        }
+        let ms = elapsed.as_millis() as u64;
+        if ms < UIA_BROWSER_SLOW_STRIKE_MS {
+            if let Some(entry) = self.entries.iter_mut().find(|e| e.pid == pid) {
+                entry.strikes = 0;
+            }
+            return false;
+        }
+
+        if let Some(pos) = self.entries.iter().position(|e| e.pid == pid) {
+            let entry = &mut self.entries[pos];
+            entry.strikes = entry.strikes.saturating_add(1);
+            if entry.strikes >= UIA_BROWSER_STRIKES_TO_TRIP {
+                entry.strikes = 0;
+                entry.trips = entry.trips.saturating_add(1);
+                entry.cooldown_until = Some(now + UIA_BROWSER_COOLDOWN);
+                return true;
+            }
+            return false;
+        }
+
+        if self.entries.len() >= MAX_SLOW_BREAKER_PIDS {
+            self.entries.remove(0);
+        }
+        self.entries.push(SlowPidEntry {
+            pid,
+            strikes: 1,
+            trips: 0,
+            cooldown_until: None,
+        });
+        false
+    }
+}
+
+/// Pure gate deciding whether cross-process accessibility probing (Windows UIA/MSAA, macOS
+/// `AXUIElement`) should be skipped while a PC game is active:
+/// - Skips during active in-game 3D viewports so 140ms accessibility IPC never triggers frame
+///   stutters, engine stalls, or anti-cheat warnings.
+/// - Still allows probing immediately if the user Alt-Tabs into a browser during `game_detect`'s
+///   grace window (`is_browser_like`) or focuses an embedded Chromium/WebView login inside a game
+///   launcher (`focused_is_embedded_web`).
+/// - Zero-IPC OS checks (Win32 `ES_PASSWORD`, macOS `IsSecureEventInputEnabled()`) always run
+///   before this gate.
+#[cfg(any(windows, target_os = "macos", test))]
+pub(crate) fn should_skip_uia_for_game(
+    game_active: bool,
+    is_browser_like: bool,
+    focused_is_embedded_web: bool,
+) -> bool {
+    game_active && !is_browser_like && !focused_is_embedded_web
 }
 
 #[cfg(windows)]
 mod win_impl {
-    use super::looks_like_password_field_label;
+    use super::{looks_like_password_field_label, should_skip_uia_for_game};
     pub(super) use super::SlowPidBreaker;
     use std::time::{Duration, Instant};
     use windows::core::{IUnknown, Interface, VARIANT};
-    use windows::Win32::Foundation::HWND;
+    use windows::Win32::Foundation::{HWND, POINT};
     use windows::Win32::System::Com::{
-        CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER,
+        CoCreateInstance, CoInitializeEx, CoUninitialize, IDispatch, CLSCTX_INPROC_SERVER,
         COINIT_MULTITHREADED,
     };
     use windows::Win32::UI::Accessibility::{
         AccessibleObjectFromWindow, CUIAutomation, IAccessible, IUIAutomation,
-        IUIAutomationElement, IUIAutomationLegacyIAccessiblePattern, UIA_CustomControlTypeId,
-        UIA_EditControlTypeId, UIA_GroupControlTypeId, UIA_LegacyIAccessiblePatternId,
-        UIA_PaneControlTypeId, UIA_TextControlTypeId, UIA_WindowControlTypeId,
+        IUIAutomationCondition, IUIAutomationElement, IUIAutomationLegacyIAccessiblePattern,
+        TreeScope_Descendants, UIA_CustomControlTypeId, UIA_DocumentControlTypeId,
+        UIA_EditControlTypeId, UIA_GroupControlTypeId, UIA_HasKeyboardFocusPropertyId,
+        UIA_IsPasswordPropertyId, UIA_LegacyIAccessiblePatternId, UIA_PaneControlTypeId,
+        UIA_TextControlTypeId, UIA_WindowControlTypeId,
     };
-    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::Foundation::{CloseHandle, RECT};
     use windows_sys::Win32::System::Threading::{
         OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GetClassNameW, GetForegroundWindow, GetGUIThreadInfo, GetWindowThreadProcessId,
-        SendMessageTimeoutW, GUITHREADINFO, GWL_STYLE, OBJID_CLIENT, SMTO_ABORTIFHUNG, SMTO_BLOCK,
-        STATE_SYSTEM_PROTECTED, WM_GETOBJECT,
+        EnumChildWindows, GetClassNameW, GetForegroundWindow, GetGUIThreadInfo, GetWindowRect,
+        GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible, SendMessageTimeoutW,
+        GUITHREADINFO, GWL_STYLE, OBJID_CLIENT, SMTO_ABORTIFHUNG, SMTO_BLOCK,
+        STATE_SYSTEM_PROTECTED,
     };
 
     const ES_MULTILINE: isize = 0x0004;
     const ES_PASSWORD: isize = 0x0020;
     const EM_GETPASSWORDCHAR: u32 = 0x00D2;
-    const MAX_PASSWORD_BOX_HEIGHT_PX: i32 = 140;
-    const MAX_SEMANTIC_PASSWORD_BOX_HEIGHT_PX: i32 = 100;
+    const MAX_PASSWORD_BOX_HEIGHT_PX: i32 = 200;
+    const MAX_SEMANTIC_PASSWORD_BOX_HEIGHT_PX: i32 = 160;
     const STATE_SYSTEM_READONLY: u32 = 0x0000_0040;
     const ROLE_SYSTEM_CLIENT: i32 = 0x0A;
     const ROLE_SYSTEM_STATICTEXT: i32 = 0x29;
     const ROLE_SYSTEM_TEXT: i32 = 0x2A;
     const SEMANTIC_CACHE_TTL: Duration = Duration::from_millis(1200);
+    const SEMANTIC_CACHE_TTL_ACTIVE_INPUT: Duration = Duration::from_millis(350);
     const EM_PROBE_TTL: Duration = Duration::from_millis(900);
     const EMBEDDED_FALLBACK_TTL_IDLE: Duration = Duration::from_millis(900);
     const EMBEDDED_FALLBACK_TTL_ACTIVE: Duration = Duration::from_millis(450);
     const IDLE_UIA_BACKOFF_TTL: Duration = Duration::from_millis(560);
     const NEGATIVE_EXE_CACHE_TTL: Duration = Duration::from_secs(2);
-    const MAX_WOKEN_HWNDS: usize = 32;
+    const WOKEN_HWND_TTL: Duration = Duration::from_secs(3);
+    const THS_LATCH_DEBOUNCE: Duration = Duration::from_millis(1800);
+    const PRIVACY_DEBUG_MAX_BYTES: u64 = 256 * 1024;
+    const MAX_WOKEN_HWNDS: usize = 64;
     const MAX_EXE_CACHE_PIDS: usize = 32;
+
+    fn privacy_debug_enabled() -> bool {
+        static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *ENABLED.get_or_init(|| {
+            std::env::args().any(|a| a == "--privacy-debug")
+                || std::env::var_os("KUROCAT_PRIVACY_DEBUG").is_some()
+        })
+    }
+
+    /// Optional low-overhead diagnostic logger enabled ONLY when `--privacy-debug` or
+    /// `KUROCAT_PRIVACY_DEBUG` is passed (#80). Writes sanitized metadata (never keystrokes!)
+    /// to `%APPDATA%\kuro-cat-pet\privacy.log`, auto-rotating at 256 KiB.
+    fn write_privacy_debug_line(line: &str) {
+        use std::io::Write;
+        let path = crate::config::app_data_dir().join("privacy.log");
+        let needs_truncate = std::fs::metadata(&path)
+            .map(|m| m.len() >= PRIVACY_DEBUG_MAX_BYTES)
+            .unwrap_or(false);
+        let mut opts = std::fs::OpenOptions::new();
+        opts.create(true).write(true);
+        if needs_truncate {
+            opts.truncate(true);
+        } else {
+            opts.append(true);
+        }
+        if let Ok(mut f) = opts.open(&path) {
+            let _ = writeln!(f, "{line}");
+        }
+    }
+
+    #[derive(Clone, Copy)]
+    pub(super) struct ThsLoginLatch {
+        pub(super) pid: u32,
+        pub(super) last_seen_at: Instant,
+    }
+
+    /// Pure state machine for the 同花顺远航版 (`happ.exe` / `hexin.exe`) WPF + OSR CefSharp
+    /// login-dialog latch (#80):
+    /// - Binds to `(pid)` rather than a single transient `HWND` so GUID-rotating `HwndWrapper[`
+    ///   login windows and same-PID WPF/Win32 popup dropdowns (empty title) keep protection steady;
+    /// - Immediately unlocks when a non-login titled main trading window of the same PID appears;
+    /// - Holds a bounded `1.8s` debounce across momentary focus flickers (e.g. accidentally touching
+    ///   topmost KuroCat or toggling login tabs) so privacy guard never flashes open mid-password
+    ///   and never stays stuck when switching away.
+    pub(super) fn update_ths_login_latch(
+        latch: &mut Option<ThsLoginLatch>,
+        fg_pid: u32,
+        fg_exe_name: &str,
+        fg_cls_name: &str,
+        fg_title: &str,
+        has_web_child: bool,
+        recent_input_3s: bool,
+        now: Instant,
+    ) -> bool {
+        let is_ths_wpf =
+            is_ths_osr_exe(fg_exe_name) && fg_cls_name.to_ascii_lowercase().starts_with("hwndwrapper[");
+        let is_login_title = fg_title.contains("登录");
+
+        if let Some(mut active) = *latch {
+            if fg_pid == active.pid {
+                if is_login_title || fg_title.trim().is_empty() {
+                    active.last_seen_at = now;
+                    *latch = Some(active);
+                    return true;
+                }
+                // User finished logging in and the titled main trading window appeared -> unlock immediately.
+                *latch = None;
+                return false;
+            }
+            if now.duration_since(active.last_seen_at) < THS_LATCH_DEBOUNCE {
+                return true;
+            }
+            *latch = None;
+        }
+
+        if is_ths_wpf && !has_web_child && is_login_title && recent_input_3s && fg_pid != 0 {
+            *latch = Some(ThsLoginLatch {
+                pid: fg_pid,
+                last_seen_at: now,
+            });
+            return true;
+        }
+        false
+    }
 
     /// Heavy CAD / BIM / EDA / 3D / DCC / game-engine binaries whose single-threaded MFC/WPF/DX
     /// UI loops suffer catastrophic stalls when external tools poll `IUIAutomation::GetFocusedElement()`
@@ -471,24 +626,82 @@ mod win_impl {
     /// sign-in popups inside Office 365 are still inspected when focused.
     const OFFICE_UIA_SKIP_EXES: &[&str] = &["winword.exe", "excel.exe", "powerpnt.exe"];
 
-    fn is_browser_exe(exe_name: &str) -> bool {
+    pub(super) fn is_browser_exe(exe_name: &str) -> bool {
+        let lower = exe_name.trim().replace('/', "\\").to_ascii_lowercase();
+        let name = lower.rsplit('\\').next().unwrap_or("");
         matches!(
-            exe_name,
+            name,
             "chrome.exe"
+                | "chrome_beta.exe"
+                | "chrome_dev.exe"
+                | "chrome_canary.exe"
+                | "chromium.exe"
+                | "ungoogled-chromium.exe"
+                | "thorium.exe"
+                | "supermium.exe"
+                | "centbrowser.exe"
                 | "msedge.exe"
+                | "msedge_beta.exe"
+                | "msedge_dev.exe"
+                | "msedge_canary.exe"
+                | "msedgewebview2.exe"
+                | "edge.exe"
                 | "firefox.exe"
+                | "firefoxdeveloperedition.exe"
+                | "nightly.exe"
+                | "waterfox.exe"
+                | "librewolf.exe"
+                | "floorp.exe"
+                | "zen.exe"
+                | "mullvadbrowser.exe"
+                | "torbrowser.exe"
+                | "palemoon.exe"
                 | "brave.exe"
                 | "opera.exe"
+                | "opera_gx.exe"
                 | "vivaldi.exe"
                 | "arc.exe"
+                | "dia.exe"
+                | "comet.exe"
+                | "yandex.exe"
+                | "browser.exe"
                 | "360chrome.exe"
+                | "360chromex.exe"
                 | "360se.exe"
                 | "qqbrowser.exe"
                 | "sogouexplorer.exe"
                 | "quark.exe"
-                | "waterfox.exe"
-                | "librewolf.exe"
+                | "doubao.exe"
+                | "liebao.exe"
+                | "maxthon.exe"
+                | "2345explorer.exe"
+                | "ucbrowser.exe"
+                | "theworld.exe"
+                | "twinkstar.exe"
+                | "huaweibrowser.exe"
+                | "huawei_browser.exe"
         )
+    }
+
+    pub(super) fn is_browser_window_class(class_name: &str) -> bool {
+        let lower = class_name.to_ascii_lowercase();
+        lower.starts_with("chrome_widgetwin")
+            || lower == "mozillawindowclass"
+            || lower == "360se6_frame"
+            || lower.starts_with("qqbrowser_widgetwin")
+            || lower == "se_sogouexplorerframe"
+            || lower == "chrome_renderwidgethosthwnd"
+            || lower == "cefbrowserwindow"
+            || lower == "internet explorer_server"
+    }
+
+    fn is_direct_web_render_class(class_name: &str) -> bool {
+        let lower = class_name.to_ascii_lowercase();
+        lower == "chrome_renderwidgethosthwnd" || lower == "internet explorer_server"
+    }
+
+    fn is_ths_osr_exe(exe_name: &str) -> bool {
+        matches!(exe_name, "happ.exe" | "hexin.exe")
     }
 
     pub(super) fn is_office_exe(exe_path_or_name: &str) -> bool {
@@ -598,24 +811,156 @@ mod win_impl {
             || lower == "cefbrowserwindow"
             || lower == "internet explorer_server"
             || lower == "intermediate d3d window"
+            || lower == "mozillawindowclass"
+            || lower == "360se6_frame"
+            || lower.starts_with("qqbrowser_widgetwin")
+            || lower == "se_sogouexplorerframe"
     }
 
-    /// Pure decision gate preventing catastrophic cross-process UIA/MSAA/WM_GETOBJECT spam on
-    /// regular Chromium/Electron apps (Chrome, Edge, VS Code, QQ NT, WeChat, Doubao, Cursor).
-    ///
-    /// Embedded fallback (single-shot wake + throttled MSAA `accFocus` descent) is ONLY needed
-    /// when focus lives inside an embedded child HWND (`hwnd_focus != fg`, e.g. WPF `HwndHost`
-    /// wrapping CefSharp in financial apps like 同花顺远航版) AND UIA `GetFocusedElement()` failed
-    /// to cross into that child control.
-    pub(super) fn should_run_embedded_hwnd_fallback(
+    /// Pure decision gate controlling when one-shot web accessibility wake (`WM_GETOBJECT`) and
+    /// throttled MSAA `accFocus` descent are allowed to run:
+    /// - If UIA `GetFocusedElement()` ALREADY resolved to a real leaf control (`Edit`, `Button`,
+    ///   `Hyperlink`, `TabItem`, etc.), NEVER run fallback (zero extra IPC overhead).
+    /// - If UIA only saw an outer container (`Window`, `Pane`, `Document`, `Group`) or failed,
+    ///   allow one-shot wake + throttled MSAA fallback for web browsers (Chrome, Edge, Firefox,
+    ///   360, QQ, Quark, Sogou, Doubao, Electron — even when `hwnd_focus == fg`!) and embedded
+    ///   child webviews/custom edits (e.g. WPF `HwndHost` + CefSharp), while keeping native
+    ///   non-browser apps (CAD, Office, Explorer, games) completely untouched.
+    pub(super) fn should_run_web_or_embedded_fallback(
+        is_browser_like: bool,
         fg_is_same_as_focus: bool,
-        uia_resolved_inside_focus: bool,
-        cls_name: &str,
+        uia_resolved_leaf: bool,
+        focus_cls: &str,
+        fg_cls: &str,
     ) -> bool {
-        if fg_is_same_as_focus || uia_resolved_inside_focus {
+        if uia_resolved_leaf {
             return false;
         }
-        is_chromium_or_embedded_web_class(cls_name) || is_possible_custom_edit_class(cls_name)
+        if is_browser_like
+            || is_chromium_or_embedded_web_class(focus_cls)
+            || is_chromium_or_embedded_web_class(fg_cls)
+        {
+            return true;
+        }
+        !fg_is_same_as_focus && is_possible_custom_edit_class(focus_cls)
+    }
+
+    /// Finds the active web renderer child HWND (`Chrome_RenderWidgetHostHWND` /
+    /// `Internet Explorer_Server`) under a browser top-level window using a fast, bounded,
+    /// pure-kernel `EnumChildWindows` + `GetWindowRect` walk (zero cross-process messages).
+    /// Prefers the visible renderer child containing `click_pt` (if known), falling back to the
+    /// largest visible renderer child so browser sidebars (Copilot / Gemini / extensions) cannot
+    /// hijack the main webpage HWND. Returns `(target_hwnd, found_web_render_child)`.
+    fn find_web_render_target_hwnd(
+        fg: windows_sys::Win32::Foundation::HWND,
+        hwnd_focus: windows_sys::Win32::Foundation::HWND,
+        focus_cls: &str,
+        click_pt: Option<(i32, i32)>,
+    ) -> (windows_sys::Win32::Foundation::HWND, bool) {
+        if !hwnd_focus.is_null() && is_direct_web_render_class(focus_cls) {
+            return (hwnd_focus, true);
+        }
+        struct ChildSearchState {
+            seen: usize,
+            click_pt: Option<(i32, i32)>,
+            click_target: windows_sys::Win32::Foundation::HWND,
+            largest_visible_target: windows_sys::Win32::Foundation::HWND,
+            largest_visible_area: i64,
+            fallback_target: windows_sys::Win32::Foundation::HWND,
+        }
+        unsafe extern "system" fn enum_child_cb(
+            hwnd: windows_sys::Win32::Foundation::HWND,
+            lparam: isize,
+        ) -> i32 {
+            let state = &mut *(lparam as *mut ChildSearchState);
+            state.seen += 1;
+            let mut buf = [0u16; 96];
+            let len = GetClassNameW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
+            if len > 0 {
+                let cls = String::from_utf16_lossy(&buf[..len as usize]);
+                if is_direct_web_render_class(&cls) {
+                    if IsWindowVisible(hwnd) != 0 {
+                        let mut rc = RECT {
+                            left: 0,
+                            top: 0,
+                            right: 0,
+                            bottom: 0,
+                        };
+                        let has_rect = GetWindowRect(hwnd, &mut rc) != 0;
+                        if has_rect {
+                            if let Some((cx, cy)) = state.click_pt {
+                                if cx >= rc.left
+                                    && cx <= rc.right
+                                    && cy >= rc.top
+                                    && cy <= rc.bottom
+                                {
+                                    state.click_target = hwnd;
+                                    return 0;
+                                }
+                            }
+                            let area = (rc.right.saturating_sub(rc.left) as i64).max(0)
+                                * (rc.bottom.saturating_sub(rc.top) as i64).max(0);
+                            if state.largest_visible_target.is_null()
+                                || area > state.largest_visible_area
+                            {
+                                state.largest_visible_target = hwnd;
+                                state.largest_visible_area = area;
+                            }
+                        } else if state.largest_visible_target.is_null() {
+                            state.largest_visible_target = hwnd;
+                        }
+                    } else if state.fallback_target.is_null() {
+                        state.fallback_target = hwnd;
+                    }
+                }
+            }
+            if state.seen >= 32 {
+                0
+            } else {
+                1
+            }
+        }
+        if !fg.is_null() {
+            let mut state = ChildSearchState {
+                seen: 0,
+                click_pt,
+                click_target: std::ptr::null_mut(),
+                largest_visible_target: std::ptr::null_mut(),
+                largest_visible_area: -1,
+                fallback_target: std::ptr::null_mut(),
+            };
+            unsafe {
+                let _ = EnumChildWindows(
+                    fg,
+                    Some(enum_child_cb),
+                    &mut state as *mut ChildSearchState as isize,
+                );
+            }
+            if !state.click_target.is_null() {
+                return (state.click_target, true);
+            }
+            if !state.largest_visible_target.is_null() {
+                return (state.largest_visible_target, true);
+            }
+            if !state.fallback_target.is_null() {
+                return (state.fallback_target, true);
+            }
+        }
+        let fallback = if !hwnd_focus.is_null() { hwnd_focus } else { fg };
+        (fallback, false)
+    }
+
+    fn get_window_title_truncated(hwnd: windows_sys::Win32::Foundation::HWND) -> String {
+        if hwnd.is_null() {
+            return String::new();
+        }
+        let mut buf = [0u16; 128];
+        let len = unsafe { GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32) };
+        if len > 0 {
+            String::from_utf16_lossy(&buf[..len as usize])
+        } else {
+            String::new()
+        }
     }
 
     struct Win32FocusSnapshot {
@@ -728,9 +1073,23 @@ mod win_impl {
         bottom: i32,
     }
 
+    /// RAII COM teardown guard placed as the LAST field of `UiaDetector` so `uia` and
+    /// `pwd_focus_cond` always call `IUnknown::Release()` BEFORE `CoUninitialize()` runs.
+    struct ComGuard(bool);
+    impl Drop for ComGuard {
+        fn drop(&mut self) {
+            if self.0 {
+                unsafe {
+                    CoUninitialize();
+                }
+            }
+        }
+    }
+
     pub struct UiaDetector {
         uia: IUIAutomation,
-        woken_hwnds: Vec<isize>,
+        pwd_focus_cond: Option<IUIAutomationCondition>,
+        woken_hwnds: Vec<(isize, Instant)>,
         /// `(pid, exe_name, negative_cached_at)`: positive matches (`None`) stay cached for the
         /// process lifetime; transient `OpenProcess` failures (`Some(Instant)`) expire after 2s so
         /// AV/EDR denials never permanently blind CAD UIA skip checks.
@@ -739,19 +1098,34 @@ mod win_impl {
         last_idle_uia: Option<((isize, isize), Instant, bool)>,
         last_em_probe: Option<(isize, Instant, bool)>,
         last_semantic: Option<(SemanticCacheKey, Instant, bool)>,
-        last_embedded_fallback: Option<((isize, isize), Instant, bool)>,
-        com_inited: bool,
+        last_embedded_fallback: Option<((isize, isize, Option<(i32, i32)>), Instant, bool)>,
+        ths_login_latch: Option<ThsLoginLatch>,
+        last_fg_hwnd: isize,
+        just_woke_renderer: bool,
+        last_debug_log: Option<(Instant, bool, isize, bool)>,
+        _com_guard: ComGuard,
     }
 
     impl UiaDetector {
         pub fn new() -> Option<Self> {
             unsafe {
                 let hr = CoInitializeEx(None, COINIT_MULTITHREADED);
-                let com_inited = hr.is_ok();
+                let com_guard = ComGuard(hr.is_ok());
                 let uia: IUIAutomation =
                     CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok()?;
+                let pwd_focus_cond = uia
+                    .CreatePropertyCondition(UIA_IsPasswordPropertyId, &VARIANT::from(true))
+                    .and_then(|c_pwd| {
+                        uia.CreatePropertyCondition(
+                            UIA_HasKeyboardFocusPropertyId,
+                            &VARIANT::from(true),
+                        )
+                        .and_then(|c_foc| uia.CreateAndCondition(&c_pwd, &c_foc))
+                    })
+                    .ok();
                 Some(Self {
                     uia,
+                    pwd_focus_cond,
                     woken_hwnds: Vec::with_capacity(MAX_WOKEN_HWNDS),
                     exe_cache: Vec::with_capacity(MAX_EXE_CACHE_PIDS),
                     slow_breaker: SlowPidBreaker::new(),
@@ -759,7 +1133,11 @@ mod win_impl {
                     last_em_probe: None,
                     last_semantic: None,
                     last_embedded_fallback: None,
-                    com_inited,
+                    ths_login_latch: None,
+                    last_fg_hwnd: 0,
+                    just_woke_renderer: false,
+                    last_debug_log: None,
+                    _com_guard: com_guard,
                 })
             }
         }
@@ -839,41 +1217,64 @@ mod win_impl {
             is_pwd
         }
 
-        fn maybe_wake_embedded_accessibility_once(
+        fn maybe_wake_accessibility_once(
             &mut self,
-            hwnd_focus: windows_sys::Win32::Foundation::HWND,
-            cls_name: &str,
+            target_hwnd: windows_sys::Win32::Foundation::HWND,
         ) -> bool {
-            if hwnd_focus.is_null() || !is_chromium_or_embedded_web_class(cls_name) {
+            if target_hwnd.is_null() {
                 return false;
             }
-            let key = hwnd_focus as isize;
-            if self.woken_hwnds.contains(&key) {
-                return false;
+            let key = target_hwnd as isize;
+            let now = Instant::now();
+            if let Some(pos) = self.woken_hwnds.iter().position(|(k, _)| *k == key) {
+                if now.duration_since(self.woken_hwnds[pos].1) < WOKEN_HWND_TTL {
+                    return false;
+                }
+                self.woken_hwnds.remove(pos);
             }
-            if self.woken_hwnds.len() >= MAX_WOKEN_HWNDS {
-                self.woken_hwnds.remove(0);
+            // One-shot lazy Blink/Gecko/CEF/Trident accessibility activation via official COM RAII
+            // calls (zero leaked `LresultFromObject` stubs, at most once per renderer HWND per 30s):
+            // 1. `AccessibleObjectFromWindow(OBJID_CLIENT)` + `get_accChildCount()` triggers
+            //    Chromium `LegacyRenderWidgetHostHWND` (`kWebContents`), legacy Chromium <126
+            //    (360 / QQ / Quark / CefSharp / Electron), Gecko, and Trident immediately.
+            // 2. `ElementFromHandle` + `CurrentName()` also primes native UIA providers (Chrome/Edge
+            //    126+ / WebView2).
+            let woke = unsafe {
+                let mut ok = false;
+                let mut raw_ptr: *mut core::ffi::c_void = std::ptr::null_mut();
+                if AccessibleObjectFromWindow(
+                    HWND(target_hwnd),
+                    OBJID_CLIENT as u32,
+                    &IAccessible::IID,
+                    &mut raw_ptr,
+                )
+                .is_ok()
+                    && !raw_ptr.is_null()
+                {
+                    let acc = IAccessible::from_raw(raw_ptr);
+                    let _ = acc.accChildCount();
+                    ok = true;
+                }
+                if let Ok(el) = self.uia.ElementFromHandle(HWND(target_hwnd)) {
+                    let _ = el.CurrentName();
+                    ok = true;
+                }
+                ok
+            };
+            if woke {
+                if self.woken_hwnds.len() >= MAX_WOKEN_HWNDS {
+                    self.woken_hwnds.remove(0);
+                }
+                self.woken_hwnds.push((key, now));
+                self.just_woke_renderer = true;
             }
-            self.woken_hwnds.push(key);
-            unsafe {
-                let mut result: usize = 0;
-                // One-shot lazy Blink/CEF accessibility activation ONLY for un-bridged embedded
-                // child HWNDs (e.g. WPF HwndHost wrapping CefSharp in 同花顺远航版).
-                let _ = SendMessageTimeoutW(
-                    hwnd_focus,
-                    WM_GETOBJECT,
-                    0,
-                    OBJID_CLIENT as isize,
-                    SMTO_ABORTIFHUNG,
-                    40,
-                    &mut result,
-                );
-            }
-            true
+            woke
         }
 
-        /// Returns `(is_password, resolved_inside_focus)`.
-        unsafe fn inspect_uia_element(
+        /// Returns `(is_password, resolved_leaf)`.
+        /// `resolved_leaf` is `false` when UIA only returned an outer container (`Window`, `Pane`,
+        /// `Group`, `Document`) so callers know the web DOM accessibility tree may still be asleep.
+        pub(super) unsafe fn inspect_uia_element(
             &mut self,
             el: &IUIAutomationElement,
             hwnd_focus: windows_sys::Win32::Foundation::HWND,
@@ -883,42 +1284,36 @@ mod win_impl {
             };
             let is_outer_container = ctrl_type == UIA_WindowControlTypeId
                 || ctrl_type == UIA_PaneControlTypeId
-                || ctrl_type == UIA_GroupControlTypeId;
-            let resolved_inside_focus = if !is_outer_container {
-                true
-            } else if !hwnd_focus.is_null() {
-                el.CurrentNativeWindowHandle()
-                    .map(|h| h.0 as isize == hwnd_focus as isize)
-                    .unwrap_or(false)
-            } else {
-                true
-            };
+                || ctrl_type == UIA_GroupControlTypeId
+                || ctrl_type == UIA_DocumentControlTypeId;
+            let resolved_leaf = !is_outer_container;
 
             // Guard against buggy third-party UIA/MSAA providers (e.g. WPS Office on Windows 7)
             // that falsely report IsPassword=TRUE on Document/Pane editor surfaces: only allow
-            // Edit / Custom / Text leaf inputs with plausible single-line height (8..=140px).
+            // Edit / Custom / Text leaf inputs with plausible single-line height (8..=200px).
             let is_edit = ctrl_type == UIA_EditControlTypeId;
             if !is_edit
                 && ctrl_type != UIA_CustomControlTypeId
                 && ctrl_type != UIA_TextControlTypeId
             {
-                return (false, resolved_inside_focus);
+                return (false, resolved_leaf);
             }
 
             let Ok(rc) = el.CurrentBoundingRectangle() else {
-                return (false, resolved_inside_focus);
+                return (false, resolved_leaf);
             };
             if !is_plausible_password_rect(rc.top, rc.bottom) {
-                return (false, resolved_inside_focus);
+                return (false, resolved_leaf);
             }
 
             // Fast native IsPassword check always runs live (handles show/hide eye toggles immediately).
             if el.CurrentIsPassword().map(|b| b.as_bool()).unwrap_or(false) {
-                return (true, resolved_inside_focus);
+                return (true, resolved_leaf);
             }
 
-            // Cache the heavier LegacyIAccessible + 5-string semantic COM probes while typing in
-            // the exact same control rectangle, so steady typing pays zero extra cross-process BSTR calls.
+            // Cache the heavier LegacyIAccessible + semantic COM probes while typing in the exact
+            // same control rectangle, using a shorter negative TTL during active clicks/keystrokes
+            // so 2-step web logins that reuse the same input box (Email -> Password) switch quickly.
             let cache_key = SemanticCacheKey {
                 hwnd_focus: hwnd_focus as isize,
                 ctrl_type: ctrl_type.0,
@@ -928,8 +1323,13 @@ mod win_impl {
                 bottom: rc.bottom,
             };
             if let Some((prev_key, at, cached_pwd)) = self.last_semantic {
-                if prev_key == cache_key && at.elapsed() < SEMANTIC_CACHE_TTL {
-                    return (cached_pwd, resolved_inside_focus);
+                let ttl = if !cached_pwd && crate::input_hook::has_recent_key_or_click(260) {
+                    SEMANTIC_CACHE_TTL_ACTIVE_INPUT
+                } else {
+                    SEMANTIC_CACHE_TTL
+                };
+                if prev_key == cache_key && at.elapsed() < ttl {
+                    return (cached_pwd, resolved_leaf);
                 }
             }
 
@@ -944,19 +1344,19 @@ mod win_impl {
                 .unwrap_or(0);
             if (legacy_state & STATE_SYSTEM_PROTECTED) != 0 {
                 self.last_semantic = Some((cache_key, Instant::now(), true));
-                return (true, resolved_inside_focus);
+                return (true, resolved_leaf);
             }
 
-            // Semantic fallback ONLY for editable single-line Edit controls (<=100px tall, not
-            // read-only) whose own accessible Name / AutomationId / HelpText explicitly marks them
-            // as a password input (covers JS-masked `<input type="text">` boxes in financial apps).
+            // Semantic fallback ONLY for editable single-line Edit controls (<=160px tall, not
+            // read-only) whose own accessible Name / AutomationId / HelpText / LabeledBy explicitly
+            // marks them as a password input (covers JS-masked `<input type="text">` web/financial boxes).
             let height = rc.bottom.saturating_sub(rc.top);
             let mut semantic_match = false;
             if is_edit
                 && height <= MAX_SEMANTIC_PASSWORD_BOX_HEIGHT_PX
                 && (legacy_state & STATE_SYSTEM_READONLY) == 0
             {
-                let mut candidates: Vec<String> = Vec::with_capacity(5);
+                let mut candidates: Vec<String> = Vec::with_capacity(6);
                 if let Ok(s) = el.CurrentName() {
                     candidates.push(s.to_string());
                 }
@@ -965,6 +1365,11 @@ mod win_impl {
                 }
                 if let Ok(s) = el.CurrentHelpText() {
                     candidates.push(s.to_string());
+                }
+                if let Ok(label_el) = el.CurrentLabeledBy() {
+                    if let Ok(s) = label_el.CurrentName() {
+                        candidates.push(s.to_string());
+                    }
                 }
                 if let Some(pat) = legacy.as_ref() {
                     if let Ok(s) = pat.CurrentName() {
@@ -980,13 +1385,96 @@ mod win_impl {
             }
 
             self.last_semantic = Some((cache_key, Instant::now(), semantic_match));
-            (semantic_match, resolved_inside_focus)
+            (semantic_match, resolved_leaf)
         }
 
-        fn focused_is_password(&mut self, focus: Option<&Win32FocusSnapshot>) -> bool {
+        /// Rescues Chromium cross-origin iframe (OOPIF) focus disconnects (e.g. QQ OAuth
+        /// `ptlogin2.qq.com` clicked while the parent tab is still loading) where global
+        /// `GetFocusedElement()` / MSAA `accFocus()` stay stuck on the parent `Document` or stale
+        /// link even though the OOPIF `<input type="password">` already reports `HasKeyboardFocus`.
+        unsafe fn uia_focused_password_descendant_in_hwnd(
+            &mut self,
+            target_hwnd: windows_sys::Win32::Foundation::HWND,
+        ) -> bool {
+            let Some(ref cond) = self.pwd_focus_cond else {
+                return false;
+            };
+            let Ok(root) = self.uia.ElementFromHandle(HWND(target_hwnd)) else {
+                return false;
+            };
+            let Ok(el) = root.FindFirst(TreeScope_Descendants, cond) else {
+                return false;
+            };
+            self.inspect_uia_element(&el, target_hwnd).0
+        }
+
+        /// Strict hit-test rescue for Chromium cross-origin OOPIF password inputs clicked before
+        /// the iframe finished loading (where Chromium never retroactively updates `GetFocusedElement`
+        /// or `HasKeyboardFocus` until blur+refocus, #163). Only checks native `IsPassword` /
+        /// `STATE_SYSTEM_PROTECTED` on a single-line `Edit` control owned by `fg_pid` whose
+        /// bounding rect still contains the user's exact last un-invalidated left-click point.
+        pub(super) unsafe fn uia_point_is_password_in_window(
+            &self,
+            fg: windows_sys::Win32::Foundation::HWND,
+            fg_pid: u32,
+            cx: i32,
+            cy: i32,
+        ) -> bool {
+            if fg.is_null() || fg_pid == 0 {
+                return false;
+            }
+            let mut win_rc = RECT {
+                left: 0,
+                top: 0,
+                right: 0,
+                bottom: 0,
+            };
+            if GetWindowRect(fg, &mut win_rc) == 0 {
+                return false;
+            }
+            if cx < win_rc.left || cx > win_rc.right || cy < win_rc.top || cy > win_rc.bottom {
+                return false;
+            }
+            let Ok(el) = self.uia.ElementFromPoint(POINT { x: cx, y: cy }) else {
+                return false;
+            };
+            if el.CurrentProcessId().ok() != Some(fg_pid as i32) {
+                return false;
+            }
+            if el.CurrentControlType().ok() != Some(UIA_EditControlTypeId) {
+                return false;
+            }
+            let Ok(rc) = el.CurrentBoundingRectangle() else {
+                return false;
+            };
+            if !is_plausible_password_rect(rc.top, rc.bottom) {
+                return false;
+            }
+            if cx < rc.left || cx > rc.right || cy < rc.top || cy > rc.bottom {
+                return false;
+            }
+            if el.CurrentIsPassword().map(|b| b.as_bool()).unwrap_or(false) {
+                return true;
+            }
+            el.GetCurrentPatternAs::<IUIAutomationLegacyIAccessiblePattern>(
+                UIA_LegacyIAccessiblePatternId,
+            )
+            .ok()
+            .and_then(|pat| pat.CurrentState().ok())
+            .map(|state| (state & STATE_SYSTEM_PROTECTED) != 0)
+            .unwrap_or(false)
+        }
+
+        fn focused_is_password(
+            &mut self,
+            focus: Option<&Win32FocusSnapshot>,
+            is_browser_like: bool,
+            fg_exe_name: &str,
+        ) -> bool {
             unsafe {
                 let hwnd_focus = focus.map(|s| s.hwnd_focus).unwrap_or(std::ptr::null_mut());
-                let mut uia_resolved_inside_focus = false;
+                let mut uia_resolved_leaf = false;
+                let mut uia_resolved_edit = false;
 
                 // Eliminate TOCTOU focus-switch race: if foreground switched (e.g. user clicked
                 // into AutoCAD) between inspect_win32_focus() and here, bail immediately so UIA
@@ -998,26 +1486,72 @@ mod win_impl {
                 }
 
                 if let Ok(el) = self.uia.GetFocusedElement() {
-                    let (is_pwd, resolved) = self.inspect_uia_element(&el, hwnd_focus);
+                    let is_edit = el.CurrentControlType().ok() == Some(UIA_EditControlTypeId);
+                    let (is_pwd, resolved_leaf) = self.inspect_uia_element(&el, hwnd_focus);
                     if is_pwd {
                         return true;
                     }
-                    uia_resolved_inside_focus = resolved;
+                    uia_resolved_leaf = resolved_leaf;
+                    uia_resolved_edit = is_edit && resolved_leaf;
                 }
 
                 let Some(snap) = focus else {
                     return false;
                 };
-                if snap.hwnd_focus.is_null() {
+                let focus_hwnd = if !snap.hwnd_focus.is_null() {
+                    snap.hwnd_focus
+                } else {
+                    snap.fg
+                };
+                if focus_hwnd.is_null() {
                     return false;
                 }
 
-                let fg_is_same = snap.hwnd_focus == snap.fg;
-                if !should_run_embedded_hwnd_fallback(
+                let last_click_pt = if is_browser_like {
+                    crate::input_hook::last_windows_left_click_pos(12_000, 30_000)
+                        .map(|(x, y, _)| (x, y))
+                } else {
+                    None
+                };
+
+                let fg_is_same = focus_hwnd == snap.fg;
+                let run_standard_fallback = should_run_web_or_embedded_fallback(
+                    is_browser_like,
                     fg_is_same,
-                    uia_resolved_inside_focus,
+                    uia_resolved_leaf,
                     &snap.cls_name,
-                ) {
+                    &snap.fg_cls_name,
+                );
+                // When focused inside a browser and global `GetFocusedElement()` did NOT resolve a
+                // confirmed non-password `Edit` (e.g. stuck on outer Document/Pane OR stale link
+                // like QQ's "密码登录" after early-clicking a loading cross-origin iframe), allow
+                // targeted OOPIF password rescue without adding any overhead to normal text inputs.
+                let run_browser_oopif_rescue = is_browser_like && !uia_resolved_edit;
+
+                if !run_standard_fallback && !run_browser_oopif_rescue {
+                    // Special OSR CefSharp fallback strictly for 同花顺远航版 (`happ.exe` / `hexin.exe`)
+                    // WPF login dialogs that expose zero child HWNDs and empty UIA/MSAA trees (#80).
+                    if is_ths_osr_exe(fg_exe_name)
+                        && snap.fg_cls_name.to_ascii_lowercase().starts_with("hwndwrapper[")
+                    {
+                        let (_, has_web_child) = find_web_render_target_hwnd(
+                            snap.fg,
+                            focus_hwnd,
+                            &snap.cls_name,
+                            None,
+                        );
+                        let title = get_window_title_truncated(snap.fg);
+                        return update_ths_login_latch(
+                            &mut self.ths_login_latch,
+                            snap.fg_pid,
+                            fg_exe_name,
+                            &snap.fg_cls_name,
+                            &title,
+                            has_web_child,
+                            crate::input_hook::has_recent_key_or_click(3000),
+                            Instant::now(),
+                        );
+                    }
                     return false;
                 }
 
@@ -1025,16 +1559,31 @@ mod win_impl {
                     return false;
                 }
 
-                // Only reached for un-bridged embedded child HWNDs (e.g. WPF HwndHost + CefSharp).
-                // One-shot wake + lightweight O(depth <= 6) MSAA `accFocus` descent (never TreeScope_Subtree!).
-                if self.maybe_wake_embedded_accessibility_once(snap.hwnd_focus, &snap.cls_name) {
+                // Resolve the active web renderer child HWND (`Chrome_RenderWidgetHostHWND` /
+                // `Internet Explorer_Server`) when focus sits on the browser outer frame
+                // (`Chrome_WidgetWin_1`, `360se6_Frame`, `QQBrowser_WidgetWin_1`, etc.).
+                let (target_hwnd, _has_web_child) = find_web_render_target_hwnd(
+                    snap.fg,
+                    focus_hwnd,
+                    &snap.cls_name,
+                    last_click_pt,
+                );
+
+                // One-shot wake (retried at most every 3s while still stuck on an outer container
+                // so newly mounted cross-origin iframes like QQ `ptlogin_iframe` are woken too)
+                // + immediate UIA re-check.
+                if run_standard_fallback && self.maybe_wake_accessibility_once(target_hwnd) {
                     if GetForegroundWindow() != snap.fg {
                         return false;
                     }
                     if let Ok(el) = self.uia.GetFocusedElement() {
-                        let (is_pwd, _) = self.inspect_uia_element(&el, snap.hwnd_focus);
+                        let is_edit = el.CurrentControlType().ok() == Some(UIA_EditControlTypeId);
+                        let (is_pwd, resolved_leaf) = self.inspect_uia_element(&el, target_hwnd);
                         if is_pwd {
                             return true;
+                        }
+                        if is_edit && resolved_leaf {
+                            return false;
                         }
                     }
                 }
@@ -1043,31 +1592,52 @@ mod win_impl {
                     return false;
                 }
 
-                let pair = (snap.fg as isize, snap.hwnd_focus as isize);
-                if let Some((prev_pair, at, cached)) = self.last_embedded_fallback {
+                // Throttled fallback block (MSAA `accFocus` descent + browser OOPIF `HasKeyboardFocus`
+                // descendant check + strict `ElementFromPoint` rescue for early-clicked loading iframes).
+                // Keying by `last_click_pt` guarantees clicking onto or off a password input bypasses
+                // any stale cache on the very next tick!
+                let cache_key = (snap.fg as isize, target_hwnd as isize, last_click_pt);
+                let recent_interaction = crate::input_hook::has_recent_key_or_click(260);
+                if let Some((prev_key, at, cached)) = self.last_embedded_fallback {
                     let ttl = if cached {
                         EMBEDDED_FALLBACK_TTL_ACTIVE
+                    } else if recent_interaction {
+                        Duration::from_millis(120)
                     } else {
                         EMBEDDED_FALLBACK_TTL_IDLE
                     };
-                    if prev_pair == pair && at.elapsed() < ttl {
+                    if prev_key == cache_key && at.elapsed() < ttl {
                         return cached;
                     }
                 }
 
-                let is_pwd = msaa_hwnd_focused_is_password(snap.hwnd_focus);
-                self.last_embedded_fallback = Some((pair, Instant::now(), is_pwd));
-                is_pwd
-            }
-        }
-    }
+                let mut is_pwd = if run_standard_fallback {
+                    msaa_hwnd_focused_is_password(target_hwnd)
+                } else {
+                    false
+                };
 
-    impl Drop for UiaDetector {
-        fn drop(&mut self) {
-            if self.com_inited {
-                unsafe {
-                    CoUninitialize();
+                if !is_pwd && run_browser_oopif_rescue {
+                    if GetForegroundWindow() != snap.fg {
+                        return false;
+                    }
+                    is_pwd = self.uia_focused_password_descendant_in_hwnd(target_hwnd);
+                    if !is_pwd {
+                        if let Some((cx, cy)) = last_click_pt {
+                            if GetForegroundWindow() == snap.fg {
+                                is_pwd = self.uia_point_is_password_in_window(
+                                    snap.fg,
+                                    snap.fg_pid,
+                                    cx,
+                                    cy,
+                                );
+                            }
+                        }
+                    }
                 }
+
+                self.last_embedded_fallback = Some((cache_key, Instant::now(), is_pwd));
+                is_pwd
             }
         }
     }
@@ -1094,11 +1664,28 @@ mod win_impl {
             let mut cur: IAccessible = IAccessible::from_raw(raw_ptr);
             let mut child_id: i32 = 0; // CHILDID_SELF
 
-            // Descend through nested IAccessible focus objects (e.g. Document -> Form -> Input).
-            for _ in 0..6 {
+            // Descend through nested IAccessible focus objects (e.g. RootWebArea -> Document ->
+            // Main -> Form -> Group -> Input — modern web DOMs often nest 8–14 levels deep).
+            // Per the Microsoft MSAA specification, `get_accFocus` returns `VT_DISPATCH`
+            // (`IDispatch`) when the focused descendant exposes its own `IAccessible` interface
+            // (Chrome, Edge, Firefox, CefSharp, Trident), `VT_UNKNOWN` in rare providers, or
+            // `VT_I4` (`child_id`, which may itself resolve to an `IDispatch` via `get_accChild`).
+            for _ in 0..16 {
                 let Ok(focus_var) = cur.accFocus() else {
                     break;
                 };
+                if let Ok(disp) = IDispatch::try_from(&focus_var) {
+                    if let Ok(next_acc) = disp.cast::<IAccessible>() {
+                        if next_acc.as_raw() == cur.as_raw() {
+                            child_id = 0;
+                            break;
+                        }
+                        cur = next_acc;
+                        child_id = 0;
+                        continue;
+                    }
+                    break;
+                }
                 if let Ok(unk) = IUnknown::try_from(&focus_var) {
                     if let Ok(next_acc) = unk.cast::<IAccessible>() {
                         if next_acc.as_raw() == cur.as_raw() {
@@ -1112,6 +1699,19 @@ mod win_impl {
                     break;
                 }
                 if let Ok(id) = i32::try_from(&focus_var) {
+                    if id == 0 {
+                        child_id = 0;
+                        break;
+                    }
+                    if let Ok(child_disp) = cur.get_accChild(&focus_var) {
+                        if let Ok(next_acc) = child_disp.cast::<IAccessible>() {
+                            if next_acc.as_raw() != cur.as_raw() {
+                                cur = next_acc;
+                                child_id = 0;
+                                continue;
+                            }
+                        }
+                    }
                     child_id = id;
                 }
                 break;
@@ -1156,25 +1756,81 @@ mod win_impl {
                         return true;
                     }
                 }
+                if let Ok(desc) = cur.get_accDescription(&child_var) {
+                    if looks_like_password_field_label(&desc.to_string()) {
+                        return true;
+                    }
+                }
+                if let Ok(help) = cur.get_accHelp(&child_var) {
+                    if looks_like_password_field_label(&help.to_string()) {
+                        return true;
+                    }
+                }
             }
 
             false
         }
     }
 
+    /// Tracks foreground HWND transitions and reports whether the cached Windows left-click
+    /// coordinate should be cleared. Always clears when KuroCat itself owns foreground/focus or
+    /// whenever the foreground HWND changes, so clicking KuroCat never leaves a stale coordinate
+    /// behind for the Chromium OOPIF `ElementFromPoint` fallback (#163).
+    pub(super) fn sync_fg_hwnd_for_click_cache(
+        last_fg_hwnd: &mut isize,
+        fg_hwnd_key: isize,
+        is_own_process: bool,
+    ) -> bool {
+        let changed = *last_fg_hwnd != fg_hwnd_key;
+        if changed {
+            *last_fg_hwnd = fg_hwnd_key;
+        }
+        is_own_process || changed
+    }
+
     pub fn is_focused_password_field(mut uia: Option<&mut UiaDetector>) -> bool {
         let snap = inspect_win32_focus();
         let own_pid = std::process::id();
+        let now = Instant::now();
         if let Some(ref s) = snap {
             // Fast, zero-IPC Win32 ES_PASSWORD bit check ALWAYS runs first — covers native
             // password dialogs even inside CAD / Office / circuit-broken processes!
             if s.is_classic_password {
                 return true;
             }
+            // If the 同花顺 OSR login latch is already active and the user momentarily clicks
+            // topmost KuroCat itself, hold the latch across the 1.8s debounce window (#80).
+            if (s.fg_pid == own_pid || s.focus_pid == own_pid)
+                && uia.as_deref().and_then(|d| d.ths_login_latch).is_some()
+            {
+                if let Some(det) = uia.as_deref_mut() {
+                    let held = update_ths_login_latch(
+                        &mut det.ths_login_latch,
+                        s.fg_pid,
+                        "",
+                        &s.fg_cls_name,
+                        "",
+                        false,
+                        false,
+                        now,
+                    );
+                    if held {
+                        return true;
+                    }
+                }
+            }
+            if s.fg_pid == own_pid || s.focus_pid == own_pid {
+                if let Some(det) = uia.as_deref_mut() {
+                    if sync_fg_hwnd_for_click_cache(&mut det.last_fg_hwnd, s.fg as isize, true) {
+                        crate::input_hook::clear_windows_left_click_pos();
+                    }
+                } else {
+                    crate::input_hook::clear_windows_left_click_pos();
+                }
+                return false;
+            }
             let focused_is_embedded_web = is_chromium_or_embedded_web_class(&s.cls_name);
-            if s.fg_pid == own_pid
-                || s.focus_pid == own_pid
-                || s.is_multiline_classic_edit
+            if s.is_multiline_classic_edit
                 || is_known_document_canvas_class(&s.cls_name)
                 || (!focused_is_embedded_web && is_known_document_canvas_class(&s.fg_cls_name))
             {
@@ -1186,35 +1842,85 @@ mod win_impl {
             return false;
         };
 
-        let now = Instant::now();
+        let fg_hwnd_key = snap.as_ref().map(|s| s.fg as isize).unwrap_or(0);
+        if sync_fg_hwnd_for_click_cache(&mut det.last_fg_hwnd, fg_hwnd_key, false) {
+            crate::input_hook::clear_windows_left_click_pos();
+        }
         let fg_pid = snap.as_ref().map(|s| s.fg_pid).unwrap_or(0);
         let focus_pid = snap.as_ref().map(|s| s.focus_pid).unwrap_or(0);
         let focused_is_embedded_web = snap
             .as_ref()
             .is_some_and(|s| is_chromium_or_embedded_web_class(&s.cls_name));
+        let fg_is_browser_cls = snap
+            .as_ref()
+            .is_some_and(|s| is_browser_window_class(&s.fg_cls_name) || is_browser_window_class(&s.cls_name));
 
-        let mut is_browser_fg = false;
+        let mut fg_exe_name = String::new();
+        let mut is_browser_fg = fg_is_browser_cls;
         if fg_pid != 0 {
-            let exe_name = det.resolve_exe_name_cached(fg_pid);
-            is_browser_fg = is_browser_exe(&exe_name);
-            if should_skip_uia_for_exe(&exe_name)
-                || (is_office_exe(&exe_name) && !focused_is_embedded_web)
-                || det.slow_breaker.is_tripped(fg_pid, now)
-            {
-                return false;
+            fg_exe_name = det.resolve_exe_name_cached(fg_pid);
+            if is_browser_exe(&fg_exe_name) {
+                is_browser_fg = true;
             }
         }
 
-        let mut is_browser_focus = false;
+        // Maintain active 同花顺 OSR login latch across same-PID WPF Popup dropdowns (empty title)
+        // and brief 1.8s focus flickers; immediately clear if the titled main trading window opens (#80).
+        if det.ths_login_latch.is_some() {
+            let fg_cls = snap.as_ref().map(|s| s.fg_cls_name.as_str()).unwrap_or("");
+            let title = snap
+                .as_ref()
+                .map(|s| get_window_title_truncated(s.fg))
+                .unwrap_or_default();
+            if update_ths_login_latch(
+                &mut det.ths_login_latch,
+                fg_pid,
+                &fg_exe_name,
+                fg_cls,
+                &title,
+                false,
+                false,
+                now,
+            ) {
+                det.maybe_log_privacy_debug(snap.as_ref(), &fg_exe_name, true, now);
+                return true;
+            }
+        }
+
+        if fg_pid != 0
+            && (should_skip_uia_for_exe(&fg_exe_name)
+                || (is_office_exe(&fg_exe_name) && !focused_is_embedded_web)
+                || det.slow_breaker.is_tripped(fg_pid, now))
+        {
+            return false;
+        }
+
+        let mut is_browser_focus = fg_is_browser_cls;
         if focus_pid != 0 && focus_pid != fg_pid {
             let focus_exe = det.resolve_exe_name_cached(focus_pid);
-            is_browser_focus = is_browser_exe(&focus_exe);
+            if is_browser_exe(&focus_exe) {
+                is_browser_focus = true;
+            }
             if should_skip_uia_for_exe(&focus_exe)
                 || (is_office_exe(&focus_exe) && !focused_is_embedded_web)
                 || det.slow_breaker.is_tripped(focus_pid, now)
             {
                 return false;
             }
+        }
+
+        let is_browser_like = is_browser_fg || is_browser_focus;
+        // Skip cross-process UIA/MSAA/EM probes while an active PC game is foreground so 140ms
+        // accessibility IPC never stutters gameplay or triggers anti-cheat warnings. Browsers
+        // (including immediate Alt-Tab during game_detect's grace window) and embedded launcher
+        // WebViews (`Chrome_RenderWidgetHostHWND`) remain protected without delay.
+        if should_skip_uia_for_game(
+            crate::game_detect::is_game_active(),
+            is_browser_like,
+            focused_is_embedded_web,
+        ) && det.ths_login_latch.is_none()
+        {
+            return false;
         }
 
         if let Some(ref s) = snap {
@@ -1236,36 +1942,184 @@ mod win_impl {
         }
 
         let probe_start = Instant::now();
-        let is_pwd = det.focused_is_password(snap.as_ref());
+        det.just_woke_renderer = false;
+        let is_pwd = det.focused_is_password(snap.as_ref(), is_browser_like, &fg_exe_name);
         let elapsed = probe_start.elapsed();
         let sample_now = Instant::now();
-        // Never trip the slow breaker on a confirmed password hit, and give web browsers enough
-        // headroom (~220ms) for one-time Chromium/Gecko accessibility tree warm-up.
+        // Never trip the slow breaker on a confirmed password hit. Web browsers use a dedicated
+        // gentle breaker (3 consecutive >= 350ms stalls -> 20s cooldown) so one-time Chromium/Gecko
+        // accessibility tree warm-up can never disable password guard for 15-60 minutes (#163).
         if !is_pwd {
-            if fg_pid != 0 && (!is_browser_fg || elapsed >= Duration::from_millis(220)) {
-                det.slow_breaker.record_sample(fg_pid, elapsed, sample_now);
+            if fg_pid != 0 {
+                if is_browser_fg {
+                    det.slow_breaker
+                        .record_browser_sample(fg_pid, elapsed, sample_now);
+                } else {
+                    det.slow_breaker.record_sample(fg_pid, elapsed, sample_now);
+                }
             }
-            if focus_pid != 0
-                && focus_pid != fg_pid
-                && (!is_browser_focus || elapsed >= Duration::from_millis(220))
-            {
-                det.slow_breaker
-                    .record_sample(focus_pid, elapsed, sample_now);
+            if focus_pid != 0 && focus_pid != fg_pid {
+                if is_browser_focus {
+                    det.slow_breaker
+                        .record_browser_sample(focus_pid, elapsed, sample_now);
+                } else {
+                    det.slow_breaker
+                        .record_sample(focus_pid, elapsed, sample_now);
+                }
             }
         }
         if let Some(ref s) = snap {
-            det.last_idle_uia = Some(((s.fg as isize, s.hwnd_focus as isize), sample_now, is_pwd));
+            // If we JUST woke a cold web renderer on this tick, skip the 560ms idle backoff so the
+            // very next 140ms tick re-queries Blink once its async DOM accessibility tree lands.
+            if det.just_woke_renderer && !is_pwd {
+                det.last_idle_uia = None;
+            } else {
+                det.last_idle_uia =
+                    Some(((s.fg as isize, s.hwnd_focus as isize), sample_now, is_pwd));
+            }
         }
+        det.maybe_log_privacy_debug(snap.as_ref(), &fg_exe_name, is_pwd, sample_now);
         is_pwd
     }
+
+    impl UiaDetector {
+        fn maybe_log_privacy_debug(
+            &mut self,
+            snap: Option<&Win32FocusSnapshot>,
+            fg_exe_name: &str,
+            is_pwd: bool,
+            now: Instant,
+        ) {
+            if !privacy_debug_enabled() {
+                return;
+            }
+            let fg_hwnd = snap.map(|s| s.fg as isize).unwrap_or(0);
+            let latched = self.ths_login_latch.is_some();
+            if let Some((prev_at, prev_pwd, prev_fg, prev_latched)) = self.last_debug_log {
+                if prev_pwd == is_pwd
+                    && prev_fg == fg_hwnd
+                    && prev_latched == latched
+                    && now.duration_since(prev_at) < Duration::from_millis(500)
+                {
+                    return;
+                }
+            }
+            self.last_debug_log = Some((now, is_pwd, fg_hwnd, latched));
+            let ts_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis())
+                .unwrap_or(0);
+            let fg_pid = snap.map(|s| s.fg_pid).unwrap_or(0);
+            let fg_cls = snap.map(|s| s.fg_cls_name.as_str()).unwrap_or("");
+            let focus_hwnd = snap.map(|s| s.hwnd_focus as isize).unwrap_or(0);
+            let focus_cls = snap.map(|s| s.cls_name.as_str()).unwrap_or("");
+            let fg_title = snap
+                .map(|s| get_window_title_truncated(s.fg))
+                .unwrap_or_default()
+                .replace(['\r', '\n', '|'], " ");
+            let recent_3s = crate::input_hook::has_recent_key_or_click(3000);
+            let line = format!(
+                "ts={ts_ms} | pwd={is_pwd} | latched={latched} | fg=0x{fg_hwnd:x} | pid={fg_pid} | exe={fg_exe_name} | fg_cls={fg_cls} | title={fg_title} | focus=0x{focus_hwnd:x} | focus_cls={focus_cls} | recent3s={recent_3s}"
+            );
+            write_privacy_debug_line(&line);
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn test_probe_em_password_char(
+        det: &mut UiaDetector,
+        hwnd: windows_sys::Win32::Foundation::HWND,
+    ) -> bool {
+        det.probe_em_password_char_cached(hwnd)
+    }
+
+    #[cfg(test)]
+    pub(super) fn test_find_and_wake(
+        det: &mut UiaDetector,
+        fg: windows_sys::Win32::Foundation::HWND,
+    ) -> (windows_sys::Win32::Foundation::HWND, bool) {
+        let (target, has_child) = find_web_render_target_hwnd(fg, fg, "Chrome_WidgetWin_1", None);
+        let _ = det.maybe_wake_accessibility_once(target);
+        (target, has_child)
+    }
+
+    #[cfg(test)]
+    pub(super) unsafe fn test_uia_root(
+        det: &UiaDetector,
+        fg: windows_sys::Win32::Foundation::HWND,
+    ) -> windows::core::Result<IUIAutomationElement> {
+        det.uia.ElementFromHandle(HWND(fg))
+    }
+
+    #[cfg(test)]
+    pub(super) unsafe fn test_uia_aid_cond(
+        det: &UiaDetector,
+        aid: &str,
+    ) -> windows::core::Result<windows::Win32::UI::Accessibility::IUIAutomationCondition> {
+        det.uia.CreatePropertyCondition(
+            windows::Win32::UI::Accessibility::UIA_AutomationIdPropertyId,
+            &VARIANT::from(aid),
+        )
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn is_macos_browser_bundle_id(bundle_id: &str) -> bool {
+    let lower = bundle_id.trim().to_ascii_lowercase();
+    if lower.is_empty() {
+        return false;
+    }
+    matches!(
+        lower.as_str(),
+        "com.apple.safari"
+            | "com.apple.safaritechnologypreview"
+            | "com.google.chrome"
+            | "com.google.chrome.beta"
+            | "com.google.chrome.dev"
+            | "com.google.chrome.canary"
+            | "org.chromium.chromium"
+            | "com.microsoft.edgemac"
+            | "com.microsoft.edgemac.beta"
+            | "com.microsoft.edgemac.dev"
+            | "com.microsoft.edgemac.canary"
+            | "org.mozilla.firefox"
+            | "org.mozilla.firefoxdeveloperedition"
+            | "org.mozilla.nightly"
+            | "net.waterfox.waterfox"
+            | "org.mozilla.librewolf"
+            | "org.mozilla.floorp"
+            | "app.zen-browser.zen"
+            | "com.brave.browser"
+            | "com.brave.browser.beta"
+            | "com.brave.browser.nightly"
+            | "com.operasoftware.opera"
+            | "com.operasoftware.operagx"
+            | "com.vivaldi.vivaldi"
+            | "company.thebrowser.browser"
+            | "company.thebrowser.dia"
+            | "ai.perplexity.comet"
+            | "com.kagi.kagimacos"
+            | "ru.yandex.desktop.yandex-browser"
+            | "com.tencent.qqbrowser"
+            | "com.alibaba.quark"
+            | "com.bytedance.doubao"
+            | "com.360.browser"
+            | "org.torproject.torbrowser"
+    ) || lower.contains("browser")
+        || lower.contains("chromium")
+        || lower.contains("firefox")
 }
 
 #[cfg(target_os = "macos")]
 mod mac_impl {
-    use super::{looks_like_password_field_label, SlowPidBreaker};
+    use super::{
+        is_macos_browser_bundle_id, looks_like_password_field_label, should_skip_uia_for_game,
+        SlowPidBreaker,
+    };
     use objc2::msg_send;
     use objc2::rc::autoreleasepool;
     use objc2::runtime::{AnyClass, AnyObject};
+    use objc2_foundation::NSString;
     use std::ffi::c_void;
     use std::time::{Duration, Instant};
 
@@ -1325,24 +2179,30 @@ mod mac_impl {
         }
     }
 
-    fn frontmost_pid() -> u32 {
+    fn frontmost_app_info() -> (u32, bool) {
         autoreleasepool(|_| unsafe {
             let Some(cls) = AnyClass::get(c"NSWorkspace") else {
-                return 0;
+                return (0, false);
             };
             let ws: *mut AnyObject = msg_send![cls, sharedWorkspace];
             if ws.is_null() {
-                return 0;
+                return (0, false);
             }
             let app: *mut AnyObject = msg_send![ws, frontmostApplication];
             if app.is_null() {
-                return 0;
+                return (0, false);
             }
             let pid: i32 = msg_send![app, processIdentifier];
-            if pid > 0 {
-                pid as u32
+            let bid_obj: *const NSString = msg_send![app, bundleIdentifier];
+            let is_browser = if !bid_obj.is_null() {
+                is_macos_browser_bundle_id(&(*bid_obj).to_string())
             } else {
-                0
+                false
+            };
+            if pid > 0 {
+                (pid as u32, is_browser)
+            } else {
+                (0, is_browser)
             }
         })
     }
@@ -1467,9 +2327,19 @@ mod mac_impl {
             if !AXIsProcessTrusted() {
                 return false;
             }
-            let fg_pid = frontmost_pid();
+            let (fg_pid, is_browser) = frontmost_app_info();
             // Never hammer KuroCat's own WKWebView/menu process with cross-process AX probes
             if fg_pid == std::process::id() {
+                return false;
+            }
+            // Skip cross-process AXUIElement probes while an active game or heavy CAD/3D GPU app
+            // is foreground (unless the user switched into a browser during game_detect's grace
+            // window); zero-IPC `IsSecureEventInputEnabled()` above still covers native secure inputs.
+            if should_skip_uia_for_game(
+                crate::game_detect::is_heavy_gpu_app_active(),
+                is_browser,
+                false,
+            ) {
                 return false;
             }
             let now = Instant::now();
@@ -1492,13 +2362,30 @@ mod mac_impl {
             let is_pwd = ax_focused_is_secure_text_field();
             let elapsed = probe_start.elapsed();
             if fg_pid != 0 && !is_pwd {
-                guard.breaker.record_sample(fg_pid, elapsed, Instant::now());
+                if is_browser {
+                    // Use browser-safe gentle slow-breaker (#163 cross-platform parity):
+                    // never ban Chrome/Safari/Firefox/Electron for 15-60 min on a single
+                    // cold AX tree wake stall.
+                    guard
+                        .breaker
+                        .record_browser_sample(fg_pid, elapsed, Instant::now());
+                } else {
+                    guard.breaker.record_sample(fg_pid, elapsed, Instant::now());
+                }
             }
             guard.last_ax = Some((fg_pid, Instant::now(), is_pwd));
             is_pwd
         }
     }
 }
+
+/// `GDBusConnectionFlags` for connecting to the AT-SPI2 accessibility message bus (#165):
+/// `G_DBUS_CONNECTION_FLAGS_AUTHENTICATION_CLIENT (1 << 0 = 1)`
+/// | `G_DBUS_CONNECTION_FLAGS_MESSAGE_BUS_CONNECTION (1 << 3 = 8)`.
+/// NOTE: `1 << 1 = 2` is `AUTHENTICATION_SERVER`, which is mutually exclusive with
+/// `AUTHENTICATION_CLIENT` and causes `g_dbus_connection_new_for_address_sync` to fail!
+#[cfg(any(target_os = "linux", test))]
+pub(crate) const ATSPI_GDBUS_CONN_FLAGS: u32 = 1 | 8;
 
 #[cfg(any(target_os = "linux", test))]
 pub(crate) const ATSPI_ROLE_COMBO_BOX: u32 = 11;
@@ -1614,7 +2501,7 @@ mod linux_impl {
     use super::{
         is_atspi_password_role_id, is_atspi_password_role_or_label, is_atspi_text_entry_role_id,
         is_atspi_text_entry_role_name, is_linux_password_prompt_window,
-        looks_like_password_field_label,
+        looks_like_password_field_label, ATSPI_GDBUS_CONN_FLAGS,
     };
     use std::ffi::{c_char, c_int, c_void, CStr, CString};
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -1623,7 +2510,6 @@ mod linux_impl {
     const RTLD_LAZY: c_int = 0x1;
     const RTLD_LOCAL: c_int = 0x0;
     const G_BUS_TYPE_SESSION: c_int = 2;
-    const G_DBUS_CONN_AUTH_AND_BUS: u32 = 1 | 2;
     const G_DBUS_CALL_FLAGS_NONE: u32 = 0;
     const G_DBUS_SIGNAL_FLAGS_NONE: u32 = 0;
 
@@ -2067,6 +2953,66 @@ mod linux_impl {
         evaluate_atspi_focus(api, conn, sender_name, object_path, true);
     }
 
+    fn clear_atspi_pwd_for_sender(sender_str: &str) {
+        if let Ok(mut guard) = ATSPI_LAST_PWD_TARGET.lock() {
+            if guard.as_ref().is_some_and(|(s, _)| s == sender_str) {
+                *guard = None;
+                ATSPI_PWD_FOCUSED.store(false, Ordering::Relaxed);
+            }
+        }
+    }
+
+    /// Clears password latch when the focused application's window deactivates (e.g., switching
+    /// to a non-AT-SPI app or closing a dialog without emitting `focused=0`, #165).
+    unsafe extern "C" fn on_atspi_window_deactivate(
+        _conn: *mut c_void,
+        sender_name: *const c_char,
+        _object_path: *const c_char,
+        _interface_name: *const c_char,
+        _signal_name: *const c_char,
+        _parameters: *mut c_void,
+        _user_data: *mut c_void,
+    ) {
+        if sender_name.is_null() {
+            return;
+        }
+        let sender_str = CStr::from_ptr(sender_name).to_string_lossy();
+        clear_atspi_pwd_for_sender(&sender_str);
+    }
+
+    /// Clears password latch if the application owning the focused password field exits/crashes
+    /// without emitting focus-out or `window:deactivate` (#165).
+    unsafe extern "C" fn on_atspi_name_owner_changed(
+        _conn: *mut c_void,
+        _sender_name: *const c_char,
+        _object_path: *const c_char,
+        _interface_name: *const c_char,
+        _signal_name: *const c_char,
+        parameters: *mut c_void,
+        user_data: *mut c_void,
+    ) {
+        if parameters.is_null() || user_data.is_null() {
+            return;
+        }
+        let api = &*(user_data as *const GioDbusApi);
+        if (api.variant_n_children)(parameters) < 3 {
+            return;
+        }
+        let c1 = (api.variant_get_child_value)(parameters, 1);
+        let c2 = (api.variant_get_child_value)(parameters, 2);
+        let old_owner = read_gvariant_string(api, c1).unwrap_or_default();
+        let new_owner = read_gvariant_string(api, c2).unwrap_or_default();
+        if !c1.is_null() {
+            (api.variant_unref)(c1);
+        }
+        if !c2.is_null() {
+            (api.variant_unref)(c2);
+        }
+        if !old_owner.is_empty() && new_owner.is_empty() {
+            clear_atspi_pwd_for_sender(&old_owner);
+        }
+    }
+
     unsafe fn register_atspi_event(
         api: &GioDbusApi,
         a11y_conn: *mut c_void,
@@ -2157,7 +3103,7 @@ mod linux_impl {
 
                 let a11y_conn = (api.conn_for_address_sync)(
                     addr_cstr.as_ptr(),
-                    G_DBUS_CONN_AUTH_AND_BUS,
+                    ATSPI_GDBUS_CONN_FLAGS,
                     std::ptr::null_mut(),
                     std::ptr::null_mut(),
                     &mut err,
@@ -2169,9 +3115,10 @@ mod linux_impl {
                     return;
                 }
 
-                // Register passive interest in both modern and legacy focus signals with AT-SPI2 Registry
+                // Register passive interest in focus + window deactivation signals with AT-SPI2 Registry (#165)
                 register_atspi_event(&api, a11y_conn, b"object:state-changed:focused\0");
                 register_atspi_event(&api, a11y_conn, b"focus:\0");
+                register_atspi_event(&api, a11y_conn, b"window:deactivate\0");
 
                 let api_box = Box::into_raw(Box::new(api));
                 ((*api_box).signal_subscribe)(
@@ -2198,6 +3145,30 @@ mod linux_impl {
                     api_box as *mut c_void,
                     std::ptr::null(),
                 );
+                ((*api_box).signal_subscribe)(
+                    a11y_conn,
+                    std::ptr::null(),
+                    b"org.a11y.atspi.Event.Window\0".as_ptr() as *const c_char,
+                    b"Deactivate\0".as_ptr() as *const c_char,
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    G_DBUS_SIGNAL_FLAGS_NONE,
+                    on_atspi_window_deactivate,
+                    api_box as *mut c_void,
+                    std::ptr::null(),
+                );
+                ((*api_box).signal_subscribe)(
+                    a11y_conn,
+                    b"org.freedesktop.DBus\0".as_ptr() as *const c_char,
+                    b"org.freedesktop.DBus\0".as_ptr() as *const c_char,
+                    b"NameOwnerChanged\0".as_ptr() as *const c_char,
+                    b"/org/freedesktop/DBus\0".as_ptr() as *const c_char,
+                    std::ptr::null(),
+                    G_DBUS_SIGNAL_FLAGS_NONE,
+                    on_atspi_name_owner_changed,
+                    api_box as *mut c_void,
+                    std::ptr::null(),
+                );
 
                 let main_loop = ((*api_box).main_loop_new)(ctx, 0);
                 if !main_loop.is_null() {
@@ -2211,6 +3182,14 @@ mod linux_impl {
         ensure_atspi_listener_started();
         if ATSPI_PWD_FOCUSED.load(Ordering::Relaxed) {
             return true;
+        }
+        // Skip synchronous X11 active-window property queries during active gameplay / heavy CAD
+        // viewports when there is no recent keyboard/click interaction; passive AT-SPI2 D-Bus
+        // focus signals above remain active at zero polling cost.
+        if crate::game_detect::is_heavy_gpu_app_active()
+            && !crate::input_hook::has_recent_key_or_click(1200)
+        {
+            return false;
         }
         if let Some(info) = crate::input_hook::linux_hook::query_active_window_info() {
             if is_linux_password_prompt_window(&info.wm_class, &info.wm_name) {
@@ -2249,37 +3228,87 @@ mod tests {
         assert!(super::win_impl::is_chromium_or_embedded_web_class("Chrome_WidgetWin_1"));
         assert!(super::win_impl::is_plausible_password_rect(100, 132)); // 32px real password box
         assert!(super::win_impl::is_plausible_password_rect(100, 180)); // 80px HiDPI password box
+        assert!(super::win_impl::is_plausible_password_rect(100, 260)); // 160px 4K 250% HiDPI web box
         assert!(!super::win_impl::is_plausible_password_rect(0, 0));    // broken empty UIA proxy
         assert!(!super::win_impl::is_plausible_password_rect(100, 720)); // 620px WPS Word document
 
-        // Regression guard: NEVER run embedded fallback on regular top-level Chrome/Electron
-        // or when UIA GetFocusedElement already resolved inside the focused control!
-        assert!(!super::win_impl::should_run_embedded_hwnd_fallback(
+        // Regression guard: NEVER run fallback when UIA already resolved a real leaf control!
+        assert!(!super::win_impl::should_run_web_or_embedded_fallback(
             true,
-            false,
+            true,
+            true,
+            "Chrome_WidgetWin_1",
             "Chrome_WidgetWin_1"
         ));
-        assert!(!super::win_impl::should_run_embedded_hwnd_fallback(
+        assert!(!super::win_impl::should_run_web_or_embedded_fallback(
+            false,
             false,
             true,
-            "Chrome_RenderWidgetHostHWND"
+            "Chrome_RenderWidgetHostHWND",
+            "HwndWrapper[app]"
         ));
-        // Only run when embedded child HWND != foreground AND UIA failed to cross into it
-        assert!(super::win_impl::should_run_embedded_hwnd_fallback(
+        // When UIA only returns an outer container (Window/Pane/Document) on a web browser or
+        // embedded Chromium/Gecko host, allow one-shot wake + throttled MSAA fallback (#163)
+        assert!(super::win_impl::should_run_web_or_embedded_fallback(
+            true,
+            true,
             false,
-            false,
-            "Chrome_RenderWidgetHostHWND"
+            "Chrome_WidgetWin_1",
+            "Chrome_WidgetWin_1"
         ));
-        assert!(super::win_impl::should_run_embedded_hwnd_fallback(
+        assert!(super::win_impl::should_run_web_or_embedded_fallback(
+            true,
+            true,
             false,
-            false,
-            "SafeEdit"
+            "MozillaWindowClass",
+            "MozillaWindowClass"
         ));
-        assert!(!super::win_impl::should_run_embedded_hwnd_fallback(
+        assert!(super::win_impl::should_run_web_or_embedded_fallback(
             false,
             false,
-            "SysListView32"
+            false,
+            "Chrome_RenderWidgetHostHWND",
+            "HwndWrapper[app]"
         ));
+        assert!(super::win_impl::should_run_web_or_embedded_fallback(
+            false,
+            false,
+            false,
+            "SafeEdit",
+            "LoginDialog"
+        ));
+        // Never run on ordinary non-browser native windows
+        assert!(!super::win_impl::should_run_web_or_embedded_fallback(
+            false,
+            true,
+            false,
+            "Notepad",
+            "Notepad"
+        ));
+        assert!(!super::win_impl::should_run_web_or_embedded_fallback(
+            false,
+            false,
+            false,
+            "SysListView32",
+            "CabinetWClass"
+        ));
+
+        // Expanded browser executable & class coverage (#163)
+        assert!(super::win_impl::is_browser_exe("chrome.exe"));
+        assert!(super::win_impl::is_browser_exe("msedge.exe"));
+        assert!(super::win_impl::is_browser_exe("360chromex.exe"));
+        assert!(super::win_impl::is_browser_exe("doubao.exe"));
+        assert!(super::win_impl::is_browser_exe("zen.exe"));
+        assert!(super::win_impl::is_browser_exe("yandex.exe"));
+        assert!(super::win_impl::is_browser_exe("browser.exe"));
+        assert!(super::win_impl::is_browser_exe("chromium.exe"));
+        assert!(super::win_impl::is_browser_exe("msedgewebview2.exe"));
+        assert!(!super::win_impl::is_browser_exe("acad.exe"));
+        assert!(super::win_impl::is_browser_window_class("Chrome_WidgetWin_1"));
+        assert!(super::win_impl::is_browser_window_class("MozillaWindowClass"));
+        assert!(super::win_impl::is_browser_window_class("360se6_Frame"));
+        assert!(super::win_impl::is_browser_window_class("QQBrowser_WidgetWin_1"));
+        assert!(!super::win_impl::is_browser_window_class("Notepad"));
     }
 
     #[cfg(windows)]
@@ -2393,6 +3422,21 @@ mod tests {
         assert!(br.record_sample(99, Duration::from_millis(42), t2));
         assert!(br.is_tripped(99, t2 + Duration::from_secs(3590)));
         assert!(!br.is_tripped(99, t2 + Duration::from_secs(3605)));
+
+        // Browser-safe policy (#163): single cold-start wake (500ms) NEVER bans a browser!
+        assert!(!br.record_browser_sample(777, Duration::from_millis(500), t0));
+        assert!(!br.is_tripped(777, t0));
+        // Second stall arms strike 2, fast probe resets strikes
+        assert!(!br.record_browser_sample(777, Duration::from_millis(400), t0));
+        assert!(!br.is_tripped(777, t0));
+        assert!(!br.record_browser_sample(777, Duration::from_millis(8), t0));
+        assert!(!br.is_tripped(777, t0));
+        // Only 3 consecutive >= 350ms stalls trip, and recover cleanly after 20s (never 15-60 min!)
+        assert!(!br.record_browser_sample(777, Duration::from_millis(360), t0));
+        assert!(!br.record_browser_sample(777, Duration::from_millis(370), t0));
+        assert!(br.record_browser_sample(777, Duration::from_millis(380), t0));
+        assert!(br.is_tripped(777, t0 + Duration::from_secs(19)));
+        assert!(!br.is_tripped(777, t0 + Duration::from_secs(21)));
     }
 
     #[test]
@@ -2400,9 +3444,15 @@ mod tests {
         // Real password labels (including CefSharp / Electron / 同花顺 financial login screens)
         assert!(super::looks_like_password_field_label("密码"));
         assert!(super::looks_like_password_field_label("请输入登录密码"));
+        assert!(super::looks_like_password_field_label("请输入账号密码"));
+        assert!(super::looks_like_password_field_label("邮箱密码"));
+        assert!(super::looks_like_password_field_label("手机服务密码"));
         assert!(super::looks_like_password_field_label("交易密码"));
         assert!(super::looks_like_password_field_label("资金密码"));
         assert!(super::looks_like_password_field_label("Password"));
+        assert!(super::looks_like_password_field_label("Account Password"));
+        assert!(super::looks_like_password_field_label("Email Password"));
+        assert!(super::looks_like_password_field_label("Verify Password"));
         assert!(super::looks_like_password_field_label("loginPassword"));
         assert!(super::looks_like_password_field_label("trade_pwd"));
         assert!(super::looks_like_password_field_label("Enter passcode"));
@@ -2442,9 +3492,14 @@ mod tests {
     fn linux_atspi_role_and_native_auth_prompt_classifiers_work_safely() {
         use super::{
             is_atspi_password_role_id, is_atspi_password_role_or_label, is_atspi_text_entry_role_id,
-            is_linux_password_prompt_window, ATSPI_ROLE_COMBO_BOX, ATSPI_ROLE_ENTRY,
-            ATSPI_ROLE_PASSWORD_TEXT, ATSPI_ROLE_TEXT,
+            is_linux_password_prompt_window, ATSPI_GDBUS_CONN_FLAGS, ATSPI_ROLE_COMBO_BOX,
+            ATSPI_ROLE_ENTRY, ATSPI_ROLE_PASSWORD_TEXT, ATSPI_ROLE_TEXT,
         };
+
+        // Regression guard for #165: AUTHENTICATION_CLIENT (1) | MESSAGE_BUS_CONNECTION (8) == 9;
+        // bit 2 (AUTHENTICATION_SERVER) is mutually exclusive and breaks GLib AT-SPI2 connection!
+        assert_eq!(ATSPI_GDBUS_CONN_FLAGS, 1 | 8);
+        assert_eq!(ATSPI_GDBUS_CONN_FLAGS & 2, 0);
 
         assert!(is_atspi_password_role_id(ATSPI_ROLE_PASSWORD_TEXT));
         assert!(is_atspi_password_role_id(40));
@@ -2473,5 +3528,479 @@ mod tests {
         assert!(!is_linux_password_prompt_window("Navigator firefox", "Authentication Required"));
         assert!(!is_linux_password_prompt_window("brave-browser Brave-browser", "Autenticação necessária"));
         assert!(!is_linux_password_prompt_window("kitty kitty", "sudo"));
+    }
+
+    #[test]
+    fn macos_browser_bundle_id_classifier_covers_common_browsers() {
+        assert!(super::is_macos_browser_bundle_id("com.apple.Safari"));
+        assert!(super::is_macos_browser_bundle_id("com.google.Chrome"));
+        assert!(super::is_macos_browser_bundle_id("com.microsoft.edgemac"));
+        assert!(super::is_macos_browser_bundle_id("org.mozilla.firefox"));
+        assert!(super::is_macos_browser_bundle_id("company.thebrowser.browser"));
+        assert!(super::is_macos_browser_bundle_id("company.thebrowser.dia"));
+        assert!(super::is_macos_browser_bundle_id("ai.perplexity.comet"));
+        assert!(super::is_macos_browser_bundle_id("app.zen-browser.zen"));
+        assert!(super::is_macos_browser_bundle_id("com.brave.browser"));
+        assert!(super::is_macos_browser_bundle_id("com.tencent.qqbrowser"));
+        assert!(super::is_macos_browser_bundle_id("com.alibaba.quark"));
+        assert!(super::is_macos_browser_bundle_id("com.bytedance.doubao"));
+        assert!(!super::is_macos_browser_bundle_id("com.apple.Notes"));
+        assert!(!super::is_macos_browser_bundle_id("com.microsoft.Word"));
+        assert!(!super::is_macos_browser_bundle_id("com.autodesk.AutoCAD"));
+    }
+
+    #[test]
+    fn skips_cross_process_uia_during_games_except_browsers_and_embedded_web() {
+        use super::should_skip_uia_for_game;
+
+        // In-game 3D viewport -> skip cross-process UIA / MSAA / AX completely
+        assert!(should_skip_uia_for_game(true, false, false));
+
+        // Alt-Tabbed from game to browser during game_detect's grace window -> DO NOT skip
+        assert!(!should_skip_uia_for_game(true, true, false));
+        assert!(!should_skip_uia_for_game(true, true, true));
+
+        // Embedded Chromium/WebView login inside game launcher (`Chrome_RenderWidgetHostHWND`) -> DO NOT skip
+        assert!(!should_skip_uia_for_game(true, false, true));
+
+        // No game active -> never skip regardless of browser / embedded-web flags
+        assert!(!should_skip_uia_for_game(false, false, false));
+        assert!(!should_skip_uia_for_game(false, true, false));
+        assert!(!should_skip_uia_for_game(false, false, true));
+        assert!(!should_skip_uia_for_game(false, true, true));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn ths_login_latch_handles_popups_flickers_and_main_window_transition() {
+        use std::time::{Duration, Instant};
+        let mut latch = None;
+        let t0 = Instant::now();
+        let ths_pid = 4242;
+        let own_pid = 9999;
+
+        // Idle login dialog with no recent input does NOT trigger latch
+        assert!(!super::win_impl::update_ths_login_latch(
+            &mut latch,
+            ths_pid,
+            "happ.exe",
+            "HwndWrapper[happ;;guid-1]",
+            "同花顺远航版 - 登录",
+            false,
+            false,
+            t0,
+        ));
+        assert!(latch.is_none());
+
+        // Recent key/click on OSR login dialog triggers PID-bound latch
+        assert!(super::win_impl::update_ths_login_latch(
+            &mut latch,
+            ths_pid,
+            "happ.exe",
+            "HwndWrapper[happ;;guid-1]",
+            "同花顺远航版 - 登录",
+            false,
+            true,
+            t0,
+        ));
+        assert!(latch.is_some());
+
+        // Same-PID WPF account dropdown popup (empty title, different HWND/GUID) refreshes latch
+        let t1 = t0 + Duration::from_secs(1);
+        assert!(super::win_impl::update_ths_login_latch(
+            &mut latch,
+            ths_pid,
+            "happ.exe",
+            "HwndWrapper[happ;;guid-popup]",
+            "",
+            false,
+            false,
+            t1,
+        ));
+
+        // Accidental brief click on topmost KuroCat (< 1.8s debounce) holds latch steady
+        let t2 = t1 + Duration::from_millis(800);
+        assert!(super::win_impl::update_ths_login_latch(
+            &mut latch,
+            own_pid,
+            "",
+            "TAURI_WINDOW",
+            "",
+            false,
+            false,
+            t2,
+        ));
+
+        // Deliberate focus away beyond 1.8s releases latch cleanly (never stuck!)
+        let t3 = t1 + Duration::from_millis(2000);
+        assert!(!super::win_impl::update_ths_login_latch(
+            &mut latch,
+            own_pid,
+            "",
+            "TAURI_WINDOW",
+            "",
+            false,
+            false,
+            t3,
+        ));
+        assert!(latch.is_none());
+
+        // Re-trigger latch, then transition to titled main trading window -> unlocks IMMEDIATELY!
+        let t4 = t3 + Duration::from_millis(200);
+        assert!(super::win_impl::update_ths_login_latch(
+            &mut latch,
+            ths_pid,
+            "happ.exe",
+            "HwndWrapper[happ;;guid-2]",
+            "登录",
+            false,
+            true,
+            t4,
+        ));
+        assert!(!super::win_impl::update_ths_login_latch(
+            &mut latch,
+            ths_pid,
+            "happ.exe",
+            "HwndWrapper[happ;;guid-main]",
+            "同花顺远航版",
+            false,
+            true,
+            t4 + Duration::from_millis(100),
+        ));
+        assert!(latch.is_none());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_own_process_focus_updates_fg_hwnd_and_clears_click_cache() {
+        let browser_hwnd: isize = 0x1111;
+        let kuro_hwnd: isize = 0x2222;
+        let mut last_fg_hwnd: isize = browser_hwnd;
+
+        // Staying in the same browser window preserves the cached OOPIF click coordinate.
+        assert!(!super::win_impl::sync_fg_hwnd_for_click_cache(
+            &mut last_fg_hwnd,
+            browser_hwnd,
+            false,
+        ));
+        assert_eq!(last_fg_hwnd, browser_hwnd);
+
+        // Clicking KuroCat updates `last_fg_hwnd` and clears any stale click coordinate.
+        assert!(super::win_impl::sync_fg_hwnd_for_click_cache(
+            &mut last_fg_hwnd,
+            kuro_hwnd,
+            true,
+        ));
+        assert_eq!(last_fg_hwnd, kuro_hwnd);
+
+        // Repeated own-process clicks/polls still clear the cached click coordinate.
+        assert!(super::win_impl::sync_fg_hwnd_for_click_cache(
+            &mut last_fg_hwnd,
+            kuro_hwnd,
+            true,
+        ));
+        assert_eq!(last_fg_hwnd, kuro_hwnd);
+
+        // Returning to the original browser window sees the HWND transition and clears again.
+        assert!(super::win_impl::sync_fg_hwnd_for_click_cache(
+            &mut last_fg_hwnd,
+            browser_hwnd,
+            false,
+        ));
+        assert_eq!(last_fg_hwnd, browser_hwnd);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_classic_edit_es_password_and_em_probe_work_on_real_hwnds() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DestroyWindow, GetWindowLongPtrW, SendMessageW, GWL_STYLE,
+        };
+        const ES_MULTILINE_STYLE: u32 = 0x0004;
+        const ES_PASSWORD_STYLE: u32 = 0x0020;
+        const EM_SETPASSWORDCHAR: u32 = 0x00CC;
+
+        let class: Vec<u16> = "EDIT\0".encode_utf16().collect();
+        let empty: Vec<u16> = "\0".encode_utf16().collect();
+        let mut det = super::win_impl::UiaDetector::new().expect("init UIA");
+
+        unsafe {
+            // 1. Standard ES_PASSWORD edit control -> detected via style bit AND EM_GETPASSWORDCHAR
+            let h_pwd = CreateWindowExW(
+                0,
+                class.as_ptr(),
+                empty.as_ptr(),
+                ES_PASSWORD_STYLE,
+                0,
+                0,
+                200,
+                28,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null(),
+            );
+            assert!(!h_pwd.is_null(), "CreateWindowExW(ES_PASSWORD) failed");
+            let style_pwd = GetWindowLongPtrW(h_pwd, GWL_STYLE);
+            assert_ne!(style_pwd & (ES_PASSWORD_STYLE as isize), 0);
+            assert!(super::win_impl::test_probe_em_password_char(&mut det, h_pwd));
+            let _ = DestroyWindow(h_pwd);
+
+            // 2. Normal single-line Edit -> NOT password; after EM_SETPASSWORDCHAR('*') -> IS password!
+            let h_plain = CreateWindowExW(
+                0,
+                class.as_ptr(),
+                empty.as_ptr(),
+                0,
+                0,
+                0,
+                200,
+                28,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null(),
+            );
+            assert!(!h_plain.is_null(), "CreateWindowExW(plain EDIT) failed");
+            assert!(!super::win_impl::test_probe_em_password_char(&mut det, h_plain));
+            let _ = DestroyWindow(h_plain);
+
+            let h_custom_mask = CreateWindowExW(
+                0,
+                class.as_ptr(),
+                empty.as_ptr(),
+                0,
+                0,
+                0,
+                200,
+                28,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null(),
+            );
+            assert!(!h_custom_mask.is_null(), "CreateWindowExW(custom mask) failed");
+            SendMessageW(h_custom_mask, EM_SETPASSWORDCHAR, '*' as usize, 0);
+            assert!(super::win_impl::test_probe_em_password_char(
+                &mut det,
+                h_custom_mask
+            ));
+            let _ = DestroyWindow(h_custom_mask);
+
+            // 3. Multiline Edit -> ES_MULTILINE bit set, never misclassified as password
+            let h_multi = CreateWindowExW(
+                0,
+                class.as_ptr(),
+                empty.as_ptr(),
+                ES_MULTILINE_STYLE,
+                0,
+                0,
+                200,
+                120,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null(),
+            );
+            assert!(!h_multi.is_null(), "CreateWindowExW(multiline EDIT) failed");
+            let style_multi = GetWindowLongPtrW(h_multi, GWL_STYLE);
+            assert_ne!(style_multi & (ES_MULTILINE_STYLE as isize), 0);
+            assert!(!super::win_impl::test_probe_em_password_char(&mut det, h_multi));
+            let _ = DestroyWindow(h_multi);
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "Launches local Chrome/Edge to verify real Windows UIA/MSAA web password detection"]
+    fn live_windows_browsers_password_detection() {
+        use std::path::Path;
+        use std::process::Command;
+        use std::time::Duration;
+        use windows::Win32::UI::Accessibility::TreeScope_Descendants;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            EnumWindows, GetWindowTextW, IsWindowVisible,
+        };
+
+        let html_path = std::env::temp_dir().join("kurocat_live_pwd_test.html");
+        let html = r#"<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8"><title>KuroCat Live Rust UIA Test</title></head><body>
+          <input id="p1" type="password" autofocus />
+          <input id="p2" type="password" placeholder="请输入密码" />
+          <label for="p3">密码</label><input id="p3" type="password" />
+          <input id="p4" type="text" placeholder="请输入账号密码" />
+          <label for="p5">Account Password</label><input id="p5" type="text" />
+          <input id="p6" type="text" aria-label="交易密码" />
+          <iframe id="f7" style="width:400px;height:70px" srcdoc="<html><body><input id='p7' type='password' placeholder='iframe pwd' /></body></html>"></iframe>
+          <div id="sh"></div>
+          <input id="n1" type="search" placeholder="搜索密码管理器" />
+          <input id="n2" type="text" placeholder="请输入账号或手机号" />
+          <input id="n3" type="text" placeholder="请输入验证码" />
+          <script>
+            const sr = document.getElementById('sh').attachShadow({mode:'open'});
+            sr.innerHTML = '<input id="p8" type="password" placeholder="shadow pwd" />';
+          </script>
+        </body></html>"#;
+        std::fs::write(&html_path, html).expect("write temp test html");
+        let url = format!("file:///{}", html_path.to_string_lossy().replace('\\', "/"));
+
+        unsafe extern "system" fn find_test_win(
+            hwnd: windows_sys::Win32::Foundation::HWND,
+            lparam: isize,
+        ) -> i32 {
+            if IsWindowVisible(hwnd) != 0 {
+                let mut buf = [0u16; 256];
+                let len = GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
+                if len > 0 {
+                    let title = String::from_utf16_lossy(&buf[..len as usize]);
+                    if title.contains("KuroCat Live Rust UIA Test") {
+                        *(lparam as *mut windows_sys::Win32::Foundation::HWND) = hwnd;
+                        return 0;
+                    }
+                }
+            }
+            1
+        }
+
+        let browsers = [
+            ("Chrome", r"C:\Program Files\Google\Chrome\Application\chrome.exe"),
+            ("Edge", r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"),
+        ];
+        let cases = [
+            ("p1", true),
+            ("p2", true),
+            ("p3", true),
+            ("p4", true),
+            ("p5", true),
+            ("p6", true),
+            ("p7", true),
+            ("p8", true),
+            ("n1", false),
+            ("n2", false),
+            ("n3", false),
+        ];
+
+        let mut det = super::win_impl::UiaDetector::new().expect("init UIA");
+        let mut tested = 0;
+
+        for (label, exe) in browsers {
+            if !Path::new(exe).exists() {
+                continue;
+            }
+            tested += 1;
+            let prof = std::env::temp_dir().join(format!("kurocat_live_prof_{}", label.to_lowercase()));
+            let _ = std::fs::remove_dir_all(&prof);
+            let child = Command::new(exe)
+                .arg(format!("--user-data-dir={}", prof.display()))
+                .arg("--no-first-run")
+                .arg("--no-default-browser-check")
+                .arg(format!("--app={}", url))
+                .spawn()
+                .expect("spawn browser");
+
+            let mut win_hwnd: windows_sys::Win32::Foundation::HWND = std::ptr::null_mut();
+            for _ in 0..30 {
+                std::thread::sleep(Duration::from_millis(250));
+                unsafe {
+                    let _ = EnumWindows(Some(find_test_win), &mut win_hwnd as *mut _ as isize);
+                }
+                if !win_hwnd.is_null() {
+                    break;
+                }
+            }
+            assert!(!win_hwnd.is_null(), "{label} test window did not appear");
+            std::thread::sleep(Duration::from_millis(500));
+
+            // 1. Verify find_web_render_target_hwnd locates Chrome_RenderWidgetHostHWND & wakes it once!
+            let wake_start = std::time::Instant::now();
+            let (rwh, has_child) = super::win_impl::test_find_and_wake(&mut det, win_hwnd);
+            assert!(has_child, "{label} should expose Chrome_RenderWidgetHostHWND child");
+            assert!(!rwh.is_null(), "{label} rwh should be non-null");
+
+            // 2. Poll until Blink finishes serializing the DOM accessibility tree (typically 100-500ms)
+            //    and verify RootWebArea (Document) is classified as outer container (`leaf=false`) while
+            //    all 11 web inputs (including iframe + Shadow DOM) classify with 100% accuracy!
+            unsafe {
+                let cond_p1 =
+                    super::win_impl::test_uia_aid_cond(&det, "p1").expect("CreatePropertyCondition");
+                let mut search_root = None;
+                for _ in 0..16 {
+                    std::thread::sleep(Duration::from_millis(150));
+                    if let Ok(root) = super::win_impl::test_uia_root(&det, win_hwnd) {
+                        if root.FindFirst(TreeScope_Descendants, &cond_p1).is_ok() {
+                            search_root = Some(("win_hwnd", root));
+                            break;
+                        }
+                    }
+                    if let Ok(rwh_root) = super::win_impl::test_uia_root(&det, rwh) {
+                        if rwh_root.FindFirst(TreeScope_Descendants, &cond_p1).is_ok() {
+                            search_root = Some(("rwh", rwh_root));
+                            break;
+                        }
+                    }
+                }
+                let Some((where_found, search_root)) = search_root else {
+                    let _ = Command::new("taskkill")
+                        .args(["/F", "/T", "/PID", &child.id().to_string()])
+                        .output();
+                    let _ = std::fs::remove_dir_all(&prof);
+                    panic!("{label} p1 NOT found under win_hwnd OR rwh after wake!");
+                };
+                println!(
+                    "[{label}] DOM woke via {where_found} in {}ms",
+                    wake_start.elapsed().as_millis()
+                );
+
+                // Verify outer Document container returns (is_pwd=false, resolved_leaf=false)
+                if let Ok(doc_cond) = super::win_impl::test_uia_aid_cond(&det, "RootWebArea") {
+                    if let Ok(doc_el) = search_root.FindFirst(TreeScope_Descendants, &doc_cond) {
+                        let (doc_pwd, doc_leaf) = det.inspect_uia_element(&doc_el, rwh);
+                        println!("[{label}] RootWebArea(Document): got={doc_pwd} leaf={doc_leaf}");
+                        assert!(!doc_pwd, "{label} RootWebArea must not be password");
+                        assert!(!doc_leaf, "{label} RootWebArea(Document) must NOT be treated as leaf");
+                    }
+                }
+
+                for (aid, expected) in cases {
+                    let cond = super::win_impl::test_uia_aid_cond(&det, aid).expect("CreatePropertyCondition");
+                    let el = search_root
+                        .FindFirst(TreeScope_Descendants, &cond)
+                        .unwrap_or_else(|e| panic!("{label} FindFirst({aid}) failed: {e:?}"));
+                    let (got, resolved_leaf) = det.inspect_uia_element(&el, rwh);
+                    println!("[{label}] #{aid}: expected={expected} got={got} leaf={resolved_leaf}");
+                    assert!(resolved_leaf, "{label} #{aid} should resolve as leaf");
+                    assert_eq!(got, expected, "{label} #{aid} mismatch");
+
+                    // Also verify strict ElementFromPoint OOPIF rescue on native password inputs
+                    // (#p1, #p7 iframe) and non-password negatives (#n1, #n2, #n3) + wrong PID guard!
+                    if matches!(aid, "p1" | "p7" | "n1" | "n2" | "n3") {
+                        if let Ok(rc) = el.CurrentBoundingRectangle() {
+                            let cx = rc.left + (rc.right - rc.left) / 2;
+                            let cy = rc.top + (rc.bottom - rc.top) / 2;
+                            let mut win_pid: u32 = 0;
+                            let _ = windows_sys::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId(
+                                win_hwnd,
+                                &mut win_pid,
+                            );
+                            let pt_got =
+                                det.uia_point_is_password_in_window(win_hwnd, win_pid, cx, cy);
+                            println!("[{label}] ElementFromPoint(#{aid} @ {cx},{cy}): got={pt_got} expected={expected}");
+                            assert_eq!(pt_got, expected, "{label} ElementFromPoint(#{aid}) mismatch");
+                            assert!(
+                                !det.uia_point_is_password_in_window(win_hwnd, win_pid.wrapping_add(1), cx, cy),
+                                "{label} ElementFromPoint must reject wrong PID"
+                            );
+                        }
+                    }
+                }
+            }
+
+            let _ = Command::new("taskkill")
+                .args(["/F", "/T", "/PID", &child.id().to_string()])
+                .output();
+            let _ = std::fs::remove_dir_all(&prof);
+        }
+
+        let _ = std::fs::remove_file(&html_path);
+        assert!(tested > 0, "Expected at least one browser installed on host");
     }
 }

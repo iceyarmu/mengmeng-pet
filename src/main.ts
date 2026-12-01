@@ -1,5 +1,5 @@
 import type { MusicSwaySample } from './musicSway';
-import './style.css';
+import './pet.css';
 import type { PadPoint } from './trackpad';
 import { syncDeskOptions } from './deskOptions';
 import { invoke } from '@tauri-apps/api/core';
@@ -8,11 +8,10 @@ import { currentMonitor, getCurrentWindow } from '@tauri-apps/api/window';
 import { applyBubbleHeadroom, layoutStatusBadge, layoutStatusBubble } from './agentBubbleLayout';
 import {
   DEFAULT_TAIL_KEY_IDS,
-  KuroCatEngine,
   type KeyboardOrientation,
-  type PeekEdge,
   type TailKeyMode,
-} from './catEngine';
+} from './tailKeyTypes';
+import type { KuroCatEngine, PeekEdge } from './catEngine';
 import { catAudio } from './audio';
 import { AgentCompanionController, formatBubbleSummary, type AgentCompanionEvent } from './agentCompanion';
 import { applyPetInteraction, type PetInteractionEvent } from './petInteraction';
@@ -43,7 +42,9 @@ import {
   isWindowsPlatform,
   localizeBreedName,
   normalizeLanguageSetting,
+  onLocaleLoaded,
   setActiveLocale,
+  setActiveLocaleAsync,
   t,
 } from './i18n';
 
@@ -163,9 +164,11 @@ let appVersion = '5.1.5';
 let latestUpdateInfo: UpdateInfo | null = null;
 let updateBusy = false;
 let dismissedVersion: string | null = loadDismissedVersion();
-let currentToastKind: 'update' | 'admin' | 'transient' | null = null;
+let currentToastKind: 'update' | 'admin' | 'wayland' | 'transient' | null = null;
 let toastAutoHideTimer: number | null = null;
 const ADMIN_HINT_DISMISSED_KEY = 'kurocat_admin_game_hint_dismissed';
+const WAYLAND_HINT_DISMISSED_KEY = 'kurocat_wayland_input_hint_dismissed';
+const WAYLAND_INPUT_FIX_CMD = 'sudo usermod -aG input "$USER"';
 let adminHintShownThisSession = false;
 let sliderDragging = false;
 let opacitySliderDragging = false;
@@ -240,15 +243,15 @@ let canvas3dContextMenuListener: ((e: MouseEvent) => void) | null = null;
 let canvas3dDblClickListener: (() => void) | null = null;
 let canvas3dDirty = false;
 let settingsPatchSeq = 0;
-const menuEl = document.getElementById('context-menu') as HTMLDivElement;
-const breedPillsEl = document.getElementById('breed-pills') as HTMLDivElement;
-const scaleSliderEl = document.getElementById('scale-slider') as HTMLInputElement;
-const scaleValueEl = document.getElementById('scale-value') as HTMLButtonElement;
-const opacitySliderEl = document.getElementById('opacity-slider') as HTMLInputElement | null;
-const opacityValueEl = document.getElementById('opacity-value') as HTMLButtonElement | null;
-const volumeSliderEl = document.getElementById('volume-slider') as HTMLInputElement | null;
-const volumeValueEl = document.getElementById('volume-value') as HTMLButtonElement | null;
-const btnVolumeMuteEl = document.getElementById('btn-volume-mute') as HTMLButtonElement | null;
+let menuEl: HTMLDivElement | null = null;
+let breedPillsEl: HTMLDivElement | null = null;
+let scaleSliderEl: HTMLInputElement | null = null;
+let scaleValueEl: HTMLButtonElement | null = null;
+let opacitySliderEl: HTMLInputElement | null = null;
+let opacityValueEl: HTMLButtonElement | null = null;
+let volumeSliderEl: HTMLInputElement | null = null;
+let volumeValueEl: HTMLButtonElement | null = null;
+let btnVolumeMuteEl: HTMLButtonElement | null = null;
 const updateToastEl = document.getElementById('update-toast') as HTMLDivElement;
 const updateToastTextEl = document.getElementById('update-toast-text') as HTMLSpanElement;
 const btnToastInstallEl = document.getElementById('btn-toast-install') as HTMLButtonElement;
@@ -261,13 +264,57 @@ const tailPickerTitleEl = document.getElementById('tail-picker-title') as HTMLSp
 const tailPresetButtons = tailPickerBarEl.querySelectorAll<HTMLButtonElement>('.tail-picker-presets [data-tailpreset]');
 const btnTailDoneEl = document.getElementById('btn-tail-done') as HTMLButtonElement;
 const btnTailCancelEl = document.getElementById('btn-tail-cancel') as HTMLButtonElement;
-const tailModeBadgeEl = document.getElementById('tail-mode-badge') as HTMLSpanElement;
-const tailKeysCountEl = document.getElementById('tail-keys-count') as HTMLSpanElement;
 const agentBubbleStack = document.getElementById('agent-bubble-stack');
-const nameTagRowEl = document.getElementById('nametag-row') as HTMLDivElement | null;
-const nameTagInputEl = document.getElementById('nametag-input') as HTMLInputElement | null;
-const nameTagClearBtnEl = document.getElementById('nametag-clear-btn') as HTMLButtonElement | null;
-const nameTagMatRowEl = document.getElementById('nametag-mat-row') as HTMLDivElement | null;
+let tailModeBadgeEl: HTMLSpanElement | null = null;
+let tailKeysCountEl: HTMLSpanElement | null = null;
+let nameTagSwitch: HTMLInputElement | null = null;
+let nameTagRowEl: HTMLDivElement | null = null;
+let nameTagInputEl: HTMLInputElement | null = null;
+let nameTagClearBtnEl: HTMLButtonElement | null = null;
+let nameTagMatRowEl: HTMLDivElement | null = null;
+let inlineMenuListenersBound = false;
+let bindInlineMenuSliderListeners: (() => void) | null = null;
+let bindInlineMenuActionListeners: (() => void) | null = null;
+let inlineMenuMountPromise: Promise<HTMLDivElement | null> | null = null;
+
+async function ensureInlineContextMenuMounted(): Promise<HTMLDivElement | null> {
+  if (menuEl) return menuEl;
+  if (inlineMenuMountPromise) return inlineMenuMountPromise;
+  inlineMenuMountPromise = (async () => {
+    const tpl = document.getElementById('context-menu-tpl') as HTMLTemplateElement | null;
+    if (!tpl) return null;
+    await import('./style.css');
+    document.body.appendChild(tpl.content.cloneNode(true));
+    menuEl = document.getElementById('context-menu') as HTMLDivElement | null;
+    breedPillsEl = document.getElementById('breed-pills') as HTMLDivElement | null;
+    scaleSliderEl = document.getElementById('scale-slider') as HTMLInputElement | null;
+    scaleValueEl = document.getElementById('scale-value') as HTMLButtonElement | null;
+    opacitySliderEl = document.getElementById('opacity-slider') as HTMLInputElement | null;
+    opacityValueEl = document.getElementById('opacity-value') as HTMLButtonElement | null;
+    volumeSliderEl = document.getElementById('volume-slider') as HTMLInputElement | null;
+    volumeValueEl = document.getElementById('volume-value') as HTMLButtonElement | null;
+    btnVolumeMuteEl = document.getElementById('btn-volume-mute') as HTMLButtonElement | null;
+    tailModeBadgeEl = document.getElementById('tail-mode-badge') as HTMLSpanElement | null;
+    tailKeysCountEl = document.getElementById('tail-keys-count') as HTMLSpanElement | null;
+    nameTagSwitch = document.querySelector<HTMLInputElement>('#nametag-enabled');
+    nameTagRowEl = document.getElementById('nametag-row') as HTMLDivElement | null;
+    nameTagInputEl = document.getElementById('nametag-input') as HTMLInputElement | null;
+    nameTagClearBtnEl = document.getElementById('nametag-clear-btn') as HTMLButtonElement | null;
+    nameTagMatRowEl = document.getElementById('nametag-mat-row') as HTMLDivElement | null;
+    if (!isWindowsPlatform()) {
+      const shortcutBtn = document.getElementById('btn-desktop-shortcut');
+      if (shortcutBtn) shortcutBtn.style.display = 'none';
+    }
+    if (menuEl && !inlineMenuListenersBound) {
+      inlineMenuListenersBound = true;
+      bindInlineMenuSliderListeners?.();
+      bindInlineMenuActionListeners?.();
+    }
+    syncMenuUI();
+    return menuEl;
+  })();
+  return inlineMenuMountPromise;
+}
 let nameTagComposing = false;
 let nameTagDebounceTimer: number | null = null;
 let lastSyncedTagBreed = '';
@@ -277,7 +324,14 @@ const treatHudPillEl = document.getElementById('treat-hud-pill') as HTMLDivEleme
 const treatHudDotEl = document.getElementById('treat-hud-dot') as HTMLSpanElement | null;
 const treatHudTextEl = document.getElementById('treat-hud-text') as HTMLSpanElement | null;
 const treatHudBarFillEl = document.getElementById('treat-hud-bar-fill') as HTMLSpanElement | null;
-const engine = new KuroCatEngine(canvas);
+// Lazy-loaded 2D Canvas engine (NEVER imported or instantiated in default 3D mode -> saves JS parse/bytecode + 2D canvas surface!)
+let engine: KuroCatEngine | null = null;
+let loading2dPromise: Promise<KuroCatEngine | null> | null = null;
+let dispose2dTimer: number | null = null;
+const IDLE_2D_DISPOSE_MS = 12000;
+let currentPeekEdge: PeekEdge = 'none';
+let currentPeekPreviewEdge: PeekEdge = 'none';
+let win7AfterRenderHook: (() => void) | null = null;
 const isTauriRuntime = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 const stageHost: HandoverStageHost | undefined =
   isTauriRuntime && isWindowsPlatform()
@@ -300,9 +354,18 @@ const stageHost: HandoverStageHost | undefined =
     : undefined;
 let appliedCatId: string | null = null;
 let appliedCatSkin: CatSkinConfig | null = null;
-engine.onDeepSleep = () => {
-  void invoke('trim_idle_memory').catch(() => {});
-};
+
+function setAllPeekEdge(edge: PeekEdge): void {
+  currentPeekEdge = edge;
+  engine?.setPeekEdge(edge);
+  engine3d?.setPeekEdge(edge);
+}
+
+function setAllPeekPreview(edge: PeekEdge): void {
+  currentPeekPreviewEdge = edge;
+  engine?.setPeekPreview(edge);
+  engine3d?.setPeekPreview(edge);
+}
 
 let lastPetSyncAt = 0;
 let lastDragVelSyncAt = 0;
@@ -317,7 +380,6 @@ function syncPetInteractionToLive(ev: PetInteractionEvent): void {
   }
   void invoke('broadcast_pet_interaction', { payload: ev, excludeMain: true }).catch(() => {});
 }
-engine.onInteractionSync = syncPetInteractionToLive;
 
 let treatModeActive = false;
 let treatActiveFlavor: TreatFlavor = 'tuna';
@@ -334,7 +396,7 @@ function normalizeTreatFlavor(raw: string | undefined): TreatFlavor {
   return 'tuna';
 }
 
-function getActiveTreatEngine(): KuroCatEngine | KuroCatEngine3D {
+function getActiveTreatEngine(): KuroCatEngine | KuroCatEngine3D | null {
   return active3d && engine3d ? engine3d : engine;
 }
 
@@ -385,7 +447,7 @@ function cleanupTreatModeDesktop(stopEngines: boolean): void {
   canvas3d.classList.remove('treat-mode');
   if (stopEngines) {
     suppressTreatEndSync = true;
-    engine.stopTreatMode();
+    engine?.stopTreatMode();
     engine3d?.stopTreatMode();
     suppressTreatEndSync = false;
   }
@@ -430,9 +492,8 @@ function startTreatModeDesktop(flavor?: string): void {
   }
   closeContextMenu();
   if (tailPickerOpen) closeTailPicker();
-  if (engine.getPeekEdge() !== 'none' || (engine3d?.getPeekEdge() ?? 'none') !== 'none') {
-    engine.setPeekEdge('none');
-    engine3d?.setPeekEdge('none');
+  if (currentPeekEdge !== 'none' || (engine?.getPeekEdge() ?? 'none') !== 'none' || (engine3d?.getPeekEdge() ?? 'none') !== 'none') {
+    setAllPeekEdge('none');
     scheduleAgentBubbleLayout();
     void invoke('set_peek_edge', { edge: 'none' }).catch(() => {});
   }
@@ -448,17 +509,18 @@ function startTreatModeDesktop(flavor?: string): void {
 
   suppressTreatEndSync = true;
   if (active3d && engine3d) {
-    engine.stopTreatMode();
+    engine?.stopTreatMode();
     engine3d.startTreatMode(resolved);
   } else {
     engine3d?.stopTreatMode();
-    engine.startTreatMode(resolved);
+    engine?.startTreatMode(resolved);
   }
   suppressTreatEndSync = false;
-  renderTreatHud(getActiveTreatEngine().getTreatStatus());
+  const activeTreatEngine = getActiveTreatEngine();
+  if (activeTreatEngine) {
+    renderTreatHud(activeTreatEngine.getTreatStatus());
+  }
 }
-
-engine.onTreatUpdate = (st) => handleTreatEngineUpdate('2d', st);
 
 // Lazy-loaded Three.js 3D engine (NEVER imported when user stays in 2D mode -> +0 MB overhead!)
 let engine3d: KuroCatEngine3D | null = null;
@@ -518,7 +580,7 @@ const agentCompanion = new AgentCompanionController({
 });
 
 function resizePetSurfaces(): void {
-  engine.resize();
+  engine?.resize();
   engine3d?.resize();
 }
 
@@ -563,6 +625,7 @@ async function fitAgentBubbleToWindow(el: HTMLElement | null): Promise<void> {
     return;
   }
   const use3d = Boolean(active3d && engine3d && !canvas3d.classList.contains('hidden'));
+  if (!use3d && !engine) return;
   const canvasEl = use3d ? canvas3d : canvas;
   const collapsed = el.classList.contains('is-collapsed');
   const { extra } = collapsed
@@ -570,11 +633,11 @@ async function fitAgentBubbleToWindow(el: HTMLElement | null): Promise<void> {
         el,
         canvasEl.clientWidth,
         canvasEl.clientHeight,
-        use3d ? engine3d!.restBadgeCornerCss() : engine.restBadgeCornerCss(),
+        use3d ? engine3d!.restBadgeCornerCss() : engine!.restBadgeCornerCss(),
       )
     : layoutStatusBubble(
         el,
-        use3d ? engine3d!.restEarTopCssY() : engine.restEarTopCssY(),
+        use3d ? engine3d!.restEarTopCssY() : engine!.restEarTopCssY(),
         canvasEl.clientHeight,
         use3d,
       );
@@ -606,7 +669,7 @@ async function fitAgentBubbleToWindow(el: HTMLElement | null): Promise<void> {
 
 window.addEventListener('resize', () => {
   engine3d?.resize();
-  engine.resize();
+  engine?.resize();
   void fitAgentBubbleToWindow(agentBubbleStack);
 });
 window.addEventListener('pagehide', () => engine3d?.cancelHandover());
@@ -639,8 +702,18 @@ function bindCanvas3dListeners(el: HTMLCanvasElement): void {
         active3d = false;
         canvas3d.classList.add('hidden');
         canvas.classList.remove('hidden');
-        engine.resize();
-        engine.start();
+        if (engine) {
+          syncEngine2DState();
+          engine.start();
+        } else {
+          void ensureEngine2D().then((loaded) => {
+            if (!loaded || active3d) return;
+            canvas3d.classList.add('hidden');
+            canvas.classList.remove('hidden');
+            syncEngine2DState();
+            loaded.start();
+          });
+        }
       }
       window.setTimeout(() => {
         if (wants3DNow() && !engine3d && !loading3dPromise) {
@@ -666,7 +739,7 @@ function replaceCanvas3d(): HTMLCanvasElement {
   fresh.id = 'pet-canvas-3d';
   fresh.className = old.className;
   fresh.style.opacity = old.style.opacity;
-  fresh.classList.remove('pet-hover', 'pet-dragging');
+  fresh.classList.remove('pet-hover', 'pet-dragging', 'webgl-probe-init');
   old.replaceWith(fresh);
   canvas3d = fresh;
   canvas3dDirty = false;
@@ -805,15 +878,140 @@ function syncEngine3DState(): void {
   engine3d.setTailKeyConfig(tailMode, tailIds);
   engine3d.setPrivacyMode(privacyActive);
   engine3d.setEyeGazeMode(settings.eyeGazeMode === 'window' ? 'window' : 'screen');
-  engine3d.setFpsCap(settings.fpsCap === 30 ? 30 : 0);
-  engine3d.setPeekEdge(engine.getPeekEdge());
+  engine3d.setFpsCap(settings.fpsCap === 30 ? 30 : settings.fpsCap === 60 ? 60 : 0);
+  engine3d.setPeekEdge(currentPeekEdge);
+  engine3d.setPeekPreview(currentPeekPreviewEdge);
   engine3d.resize();
   if (devMusicDemo) engine3d.setMusicSwayDemo(true);
+}
+
+function syncEngine2DState(): void {
+  if (!engine) return;
+  const activeCat = catList.find((c) => c.id === settings.catBreed) ?? catList[0];
+  const nextCatId = activeCat?.id || 'black';
+  const kbLayout: KeyboardLayoutId = normalizeKeyboardLayout(settings.keyboardLayout);
+  const kbOrient: KeyboardOrientation = settings.keyboardOrientation === 'viewer' ? 'viewer' : 'cat';
+  const tailMode: TailKeyMode =
+    settings.tailKeyMode === 'custom' ||
+    settings.tailKeyMode === 'edge' ||
+    settings.tailKeyMode === 'off'
+      ? settings.tailKeyMode
+      : 'smart';
+  const tailIds = Array.isArray(settings.tailKeyIds) ? settings.tailKeyIds : [...DEFAULT_TAIL_KEY_IDS];
+  const collarColor: CollarColorId =
+    settings.collarColor === 'red' ||
+    settings.collarColor === 'blue' ||
+    settings.collarColor === 'pink' ||
+    settings.collarColor === 'green'
+      ? settings.collarColor
+      : 'none';
+  const eyeGazeMode: 'screen' | 'window' = settings.eyeGazeMode === 'window' ? 'window' : 'screen';
+  const fpsCapNum = settings.fpsCap === 30 ? 30 : settings.fpsCap === 60 ? 60 : 0;
+
+  engine.syncPrivacyLabel();
+  engine.showKeyBubbles = settings.showKeyBubbles;
+  engine.setCatAppearance(nextCatId, activeCat);
+  engine.setHeadphones(shouldWearHeadphonesNow());
+  engine.setNameTag(
+    buildNameTagConfigForCat({
+      catId: activeCat?.id ?? settings.catBreed,
+      customCatName: activeCat?.name,
+      builtin: activeCat?.builtin !== false,
+      collarColor,
+      catNameTags: settings.catNameTags,
+    }),
+  );
+  engine.setTabletActive(shouldUseTabletNow());
+  engine.setGamepadActive(shouldUseGamepadNow());
+  engine.setGameActive(gameActive || gpuEcoActive);
+  if (!settings.trackpadEnabled) lastPadPoints = [];
+  engine.setTrackpad(settings.trackpadEnabled === true);
+  engine.onTrackpad(lastPadPoints);
+  engine.setKeyboardConfig(kbLayout, kbOrient, settings.whiteKeyboard === true);
+  engine.setTailKeyConfig(tailMode, tailIds);
+  engine.setPrivacyMode(privacyActive);
+  engine.setEyeGazeMode(eyeGazeMode);
+  engine.setFpsCap(fpsCapNum);
+  engine.setPeekEdge(currentPeekEdge);
+  engine.setPeekPreview(currentPeekPreviewEdge);
+  if (!sliderDragging) {
+    engine.setRenderScale(settings.scale);
+  }
+  if (tailPickerOpen) {
+    engine.setTailPickerActive(true, tailPickerSelection);
+  }
+  engine?.resize();
+}
+
+function disposeEngine2D(): void {
+  if (!engine) return;
+  const old = engine;
+  engine = null;
+  old.onDeepSleep = null;
+  old.onInteractionSync = null;
+  old.onTreatUpdate = null;
+  old.onAfterRender = null;
+  old.stop();
+  old.releaseCachedResources();
+  canvas.width = 1;
+  canvas.height = 1;
+  canvas.classList.add('hidden');
+}
+
+function cancelPending2dDispose(): void {
+  if (dispose2dTimer !== null) {
+    window.clearTimeout(dispose2dTimer);
+    dispose2dTimer = null;
+  }
+}
+
+function schedule2dDisposeIf3D(): void {
+  cancelPending2dDispose();
+  if (!engine || !active3d || tailPickerOpen || !wants3DNow()) return;
+  dispose2dTimer = window.setTimeout(() => {
+    dispose2dTimer = null;
+    if (engine && active3d && !tailPickerOpen && wants3DNow()) {
+      disposeEngine2D();
+      void invoke('trim_idle_memory').catch(() => {});
+    }
+  }, IDLE_2D_DISPOSE_MS);
+}
+
+function ensureEngine2D(): Promise<KuroCatEngine | null> {
+  if (engine) return Promise.resolve(engine);
+  if (loading2dPromise) return loading2dPromise;
+  loading2dPromise = import('./catEngine')
+    .then(({ KuroCatEngine }) => {
+      if (engine) return engine;
+      const created = new KuroCatEngine(canvas);
+      created.onDeepSleep = () => {
+        void invoke('trim_idle_memory').catch(() => {});
+      };
+      created.onInteractionSync = syncPetInteractionToLive;
+      created.onTreatUpdate = (st) => handleTreatEngineUpdate('2d', st);
+      if (win7AfterRenderHook) {
+        created.onAfterRender = win7AfterRenderHook;
+      }
+      lastTreatFedCount2d = 0;
+      engine = created;
+      if (devMusicDemo) created.setMusicSwayDemo(true);
+      syncEngine2DState();
+      return created;
+    })
+    .catch((err) => {
+      console.error('Failed to lazy-load 2D engine:', err);
+      return null;
+    })
+    .finally(() => {
+      loading2dPromise = null;
+    });
+  return loading2dPromise;
 }
 
 function activateRenderEngine(): void {
   const want3d = wants3DNow();
   if (!want3d) {
+    cancelPending2dDispose();
     if (active3d) {
       if (treatModeActive) {
         suppressTreatEndSync = true;
@@ -821,11 +1019,15 @@ function activateRenderEngine(): void {
         suppressTreatEndSync = false;
       }
       engine3d?.stop();
+      canvas3d.classList.remove('webgl-probe-init');
       canvas3d.classList.add('hidden');
-      canvas.classList.remove('hidden');
-      engine.resize();
-      engine.start();
       active3d = false;
+    }
+    canvas3d.classList.remove('webgl-probe-init');
+    canvas.classList.remove('hidden');
+    if (engine) {
+      syncEngine2DState();
+      engine.start();
       scheduleAgentBubbleLayout();
       if (treatModeActive) {
         suppressTreatEndSync = true;
@@ -833,6 +1035,27 @@ function activateRenderEngine(): void {
         suppressTreatEndSync = false;
         renderTreatHud(engine.getTreatStatus());
       }
+      if (tailPickerOpen) {
+        syncTailPickerSelection();
+      }
+    } else {
+      void ensureEngine2D().then((loaded) => {
+        if (!loaded || wants3DNow()) return;
+        canvas3d.classList.add('hidden');
+        canvas.classList.remove('hidden');
+        syncEngine2DState();
+        loaded.start();
+        scheduleAgentBubbleLayout();
+        if (treatModeActive) {
+          suppressTreatEndSync = true;
+          loaded.startTreatMode(treatActiveFlavor);
+          suppressTreatEndSync = false;
+          renderTreatHud(loaded.getTreatStatus());
+        }
+        if (tailPickerOpen) {
+          syncTailPickerSelection();
+        }
+      });
     }
     schedule3dDisposeIf2D();
     return;
@@ -847,17 +1070,19 @@ function activateRenderEngine(): void {
   if (engine3d) {
     syncEngine3DState();
     if (!active3d) {
-      if (treatModeActive) {
-        suppressTreatEndSync = true;
-        engine.stopTreatMode();
-        suppressTreatEndSync = false;
+      if (engine) {
+        if (treatModeActive) {
+          suppressTreatEndSync = true;
+          engine.stopTreatMode();
+          suppressTreatEndSync = false;
+        }
+        engine.stop();
+        engine.releaseCachedResources();
+        canvas.width = 1;
+        canvas.height = 1;
       }
-      engine.stop();
-      engine.releaseCachedResources();
-      canvas.width = 1;
-      canvas.height = 1;
       canvas.classList.add('hidden');
-      canvas3d.classList.remove('hidden');
+      canvas3d.classList.remove('hidden', 'webgl-probe-init');
       engine3d.resize();
       engine3d.start();
       active3d = true;
@@ -869,6 +1094,7 @@ function activateRenderEngine(): void {
         renderTreatHud(engine3d.getTreatStatus());
       }
     }
+    schedule2dDisposeIf3D();
     return;
   }
 
@@ -880,6 +1106,21 @@ function activateRenderEngine(): void {
       .then(({ KuroCatEngine3D }) => {
         if (canvas3dDirty) {
           replaceCanvas3d();
+        }
+        // WebKitGTK with ON_DEMAND hardware acceleration can fail or lose WebGL context
+        // when getContext() is called on a `display: none` (0x0) canvas. Give #pet-canvas-3d
+        // a real non-zero invisible layout box during context acquisition.
+        const wasHidden = canvas3d.classList.contains('hidden');
+        if (wasHidden) {
+          canvas3d.classList.remove('hidden');
+          canvas3d.classList.add('webgl-probe-init');
+        }
+        const stage = canvas3d.parentElement;
+        const initW = Math.max(1, stage ? stage.clientWidth : canvas3d.clientWidth || window.innerWidth || 420);
+        const initH = Math.max(1, stage ? stage.clientHeight : canvas3d.clientHeight || window.innerHeight || 440);
+        if (canvas3d.width < 2 || canvas3d.height < 2) {
+          canvas3d.width = initW;
+          canvas3d.height = initH;
         }
         const created = new KuroCatEngine3D(canvas3d, { embedded: false, stageHost });
         if (created.isContextLost()) {
@@ -897,14 +1138,14 @@ function activateRenderEngine(): void {
         activateRenderEngine();
       })
       .catch((err) => {
-        console.warn('3D WebGL unavailable, keeping 2D mode:', err);
+        console.warn('[KuroCat-3D] unavailable, falling back to 2D mode:', err);
         webgl3dUnavailable = true;
         active3d = false;
         replaceCanvas3d();
+        canvas3d.classList.remove('webgl-probe-init');
         canvas3d.classList.add('hidden');
         canvas.classList.remove('hidden');
-        engine.resize();
-        engine.start();
+        activateRenderEngine();
       })
       .finally(() => {
         loading3dPromise = null;
@@ -1018,7 +1259,7 @@ let musicSwayHint = '';
 const devMusicDemo = import.meta.env.DEV && new URLSearchParams(window.location.search).has('musicDemo');
 
 function applyMusicSample(sample: MusicSwaySample): void {
-  engine.setMusicSwaySample(sample);
+  engine?.setMusicSwaySample(sample);
   engine3d?.setMusicSwaySample(sample);
 }
 
@@ -1054,26 +1295,9 @@ async function refreshMusicSwayCapability(): Promise<void> {
 function syncMenuUI(): void {
   setActiveLocale(settings.language, resolvedBackendLocale);
   applyDomTranslations();
+  engine3d?.syncPrivacyLabel();
+  engine?.syncPrivacyLabel();
 
-  const btnRestartAdmin = document.getElementById('btn-restart-admin') as HTMLButtonElement | null;
-  const adminRestartLabel = document.getElementById('admin-restart-label');
-  const adminText = t(adminStatus.elevated ? 'menu.admin_ready' : 'menu.admin_restart');
-  if (btnRestartAdmin) {
-    btnRestartAdmin.classList.toggle('hidden', !adminStatus.supported);
-    btnRestartAdmin.disabled = adminStatus.elevated;
-  }
-  if (adminRestartLabel) {
-    adminRestartLabel.textContent = adminText;
-  }
-
-  const setCheck = (id: string, on: boolean) => {
-    const el = document.getElementById(id);
-    if (el) el.textContent = on ? '✓' : '';
-  };
-  setCheck('chk-privacy', settings.privacyPasswordGuard !== false);
-  setCheck('chk-bubbles', settings.showKeyBubbles);
-  setCheck('chk-music-sway', Boolean(settings.musicSway) && musicSwaySupported);
-  syncMusicSwayControl();
   const bubblesCollapsed = settings.statusBubblesCollapsed === true;
   const statusBubblesLabel = document.getElementById('status-bubbles-label');
   if (statusBubblesLabel) {
@@ -1084,33 +1308,8 @@ function syncMenuUI(): void {
   agentCompanion.setCollapseLabel(t('menu.collapse_bubbles'));
   agentCompanion.setSummaryText((counts, latest) => formatBubbleSummary(t, counts, latest));
   agentCompanion.setCollapsed(bubblesCollapsed);
-  setCheck('chk-lock', settings.clickThroughLocked);
-  setCheck('chk-sound', settings.soundEnabled);
-  setCheck('chk-idle-purr', Boolean(settings.idlePurrEnabled));
-  setCheck('chk-typing-sound', Boolean(settings.typingSoundEnabled));
-  document
-    .getElementById('chk-switch-animation')
-    ?.setAttribute('aria-checked', String(settings.laoWuHandover !== false));
-  setCheck('chk-mute', Boolean(settings.soundMuted) || normalizeVolume(settings.soundVolume) <= 0.001);
-  setCheck('chk-top', settings.alwaysOnTop);
-  setCheck('chk-yield-fullscreen', Boolean(settings.yieldOnFullscreen));
-  setCheck('chk-autostart', settings.autostart);
-  setCheck('chk-autostart-admin', Boolean(settings.autostart && settings.autostartAdmin));
-  const btnAutostartAdmin = document.getElementById('btn-autostart-admin') as HTMLButtonElement | null;
-  if (btnAutostartAdmin) {
-    btnAutostartAdmin.classList.toggle('hidden', !adminStatus.supported);
-  }
-  setCheck('chk-mcp', settings.mcpEnabled);
-
-  if (!sliderDragging) {
-    updateScaleSliderVisual(settings.scale);
-  }
   if (!opacitySliderDragging) {
-    updateOpacitySliderVisual(settings.opacity);
     applyPetOpacity(settings.opacity);
-  }
-  if (!volumeSliderDragging) {
-    updateVolumeSliderVisual(settings.soundVolume, settings.soundMuted);
   }
 
   const kbLayout: KeyboardLayoutId = normalizeKeyboardLayout(settings.keyboardLayout);
@@ -1122,35 +1321,7 @@ function syncMenuUI(): void {
       ? settings.tailKeyMode
       : 'smart';
   const tailIds = Array.isArray(settings.tailKeyIds) ? settings.tailKeyIds : [...DEFAULT_TAIL_KEY_IDS];
-
-  syncDeskOptions(settings, isMacPlatform(), padUnavailable);
-  document.querySelectorAll<HTMLButtonElement>('[data-kblayout]').forEach((btn) => {
-    btn.classList.toggle('active', btn.dataset.kblayout === kbLayout);
-  });
-  document.querySelectorAll<HTMLButtonElement>('[data-kborient]').forEach((btn) => {
-    btn.classList.toggle('active', btn.dataset.kborient === kbOrient);
-  });
-  document.querySelectorAll<HTMLButtonElement>('[data-tailmode]').forEach((btn) => {
-    btn.classList.toggle('active', btn.dataset.tailmode === tailMode);
-  });
-  const fpsCapStr = settings.fpsCap === 30 ? '30' : '0';
-  document.querySelectorAll<HTMLButtonElement>('[data-fpscap]').forEach((btn) => {
-    btn.classList.toggle('active', btn.dataset.fpscap === fpsCapStr);
-  });
-  const langSetting = normalizeLanguageSetting(settings.language);
-  document.querySelectorAll<HTMLButtonElement>('[data-lang]').forEach((btn) => {
-    btn.classList.toggle('active', btn.dataset.lang === langSetting);
-  });
-  if (tailModeBadgeEl) {
-    tailModeBadgeEl.textContent = t(`menu.tail_badge_${tailMode}`);
-  }
-  if (tailKeysCountEl) {
-    tailKeysCountEl.textContent = t('menu.tail_keys_count', { count: tailIds.length });
-  }
   const activeCat = catList.find((c) => c.id === settings.catBreed) ?? catList[0];
-  renderBreedPills();
-
-  const renderMode: DesktopRenderMode = settings.renderMode === '2d' ? '2d' : '3d';
   const collarColor: CollarColorId =
     settings.collarColor === 'red' ||
     settings.collarColor === 'blue' ||
@@ -1158,120 +1329,201 @@ function syncMenuUI(): void {
     settings.collarColor === 'green'
       ? settings.collarColor
       : 'none';
-  document.querySelectorAll<HTMLButtonElement>('[data-rendermode]').forEach((btn) => {
-    btn.classList.toggle('active', btn.dataset.rendermode === renderMode);
-  });
-  document.querySelectorAll<HTMLButtonElement>('[data-collar]').forEach((btn) => {
-    btn.classList.toggle('active', btn.dataset.collar === collarColor);
-  });
   const isDafeiyu = settings.catBreed === 'dafeiyu';
-  const curBreedId = (settings.catBreed || 'black').trim();
-  const activeTagEntry: CatNameTagEntry = resolveCatNameTagEntry(
-    curBreedId,
-    settings.catNameTags,
-    activeCat?.name,
-    activeCat?.builtin !== false,
-  );
-  const breedSwitched = lastSyncedTagBreed !== curBreedId;
-  lastSyncedTagBreed = curBreedId;
+  const eyeGazeMode: 'screen' | 'window' = settings.eyeGazeMode === 'window' ? 'window' : 'screen';
   if (isDafeiyu && treatModeActive) {
     cleanupTreatModeDesktop(true);
   }
-  const legacyTreatBtnEl = document.getElementById('btn-legacy-feed-treat');
-  if (legacyTreatBtnEl) {
-    legacyTreatBtnEl.classList.toggle('hidden', isDafeiyu);
-  }
-  const renderModeRowEl = document.getElementById('render-mode-row');
-  if (renderModeRowEl) {
-    renderModeRowEl.classList.toggle('hidden', isDafeiyu);
-  }
-  const collarRowEl = document.getElementById('collar-row');
-  if (collarRowEl) {
-    collarRowEl.classList.toggle('hidden', isDafeiyu);
-  }
-  if (nameTagRowEl) {
-    nameTagRowEl.classList.toggle('hidden', isDafeiyu);
-  }
-  if (
-    nameTagInputEl &&
-    (breedSwitched || (!nameTagComposing && document.activeElement !== nameTagInputEl))
-  ) {
-    nameTagInputEl.value = activeTagEntry.name;
-  }
-  if (nameTagClearBtnEl) {
-    const displayedVal = nameTagInputEl ? nameTagInputEl.value.trim() : activeTagEntry.name;
-    nameTagClearBtnEl.classList.toggle('hidden', displayedVal.length === 0);
-  }
-  if (nameTagMatRowEl) {
-    nameTagMatRowEl.classList.toggle(
-      'hidden',
-      isDafeiyu || activeTagEntry.name.length === 0 || collarColor === 'none',
+
+  if (menuEl) {
+    const btnRestartAdmin = document.getElementById('btn-restart-admin') as HTMLButtonElement | null;
+    const adminRestartLabel = document.getElementById('admin-restart-label');
+    const adminText = t(adminStatus.elevated ? 'menu.admin_ready' : 'menu.admin_restart');
+    if (btnRestartAdmin) {
+      btnRestartAdmin.classList.toggle('hidden', !adminStatus.supported);
+      btnRestartAdmin.disabled = adminStatus.elevated;
+    }
+    if (adminRestartLabel) {
+      adminRestartLabel.textContent = adminText;
+    }
+
+    const setCheck = (id: string, on: boolean) => {
+      const el = document.getElementById(id);
+      if (el) el.textContent = on ? '✓' : '';
+    };
+    setCheck('chk-privacy', settings.privacyPasswordGuard !== false);
+    setCheck('chk-bubbles', settings.showKeyBubbles);
+    setCheck('chk-music-sway', Boolean(settings.musicSway) && musicSwaySupported);
+    syncMusicSwayControl();
+    setCheck('chk-lock', settings.clickThroughLocked);
+    setCheck('chk-sound', settings.soundEnabled);
+    setCheck('chk-idle-purr', Boolean(settings.idlePurrEnabled));
+    setCheck('chk-typing-sound', Boolean(settings.typingSoundEnabled));
+    document
+      .getElementById('chk-switch-animation')
+      ?.setAttribute('aria-checked', String(settings.laoWuHandover !== false));
+    setCheck('chk-mute', Boolean(settings.soundMuted) || normalizeVolume(settings.soundVolume) <= 0.001);
+    setCheck('chk-top', settings.alwaysOnTop);
+    setCheck('chk-yield-fullscreen', Boolean(settings.yieldOnFullscreen));
+    setCheck('chk-autostart', settings.autostart);
+    setCheck('chk-autostart-admin', Boolean(settings.autostart && settings.autostartAdmin));
+    const btnAutostartAdmin = document.getElementById('btn-autostart-admin') as HTMLButtonElement | null;
+    if (btnAutostartAdmin) {
+      btnAutostartAdmin.classList.toggle('hidden', !adminStatus.supported);
+    }
+    setCheck('chk-mcp', settings.mcpEnabled);
+
+    if (!sliderDragging) {
+      updateScaleSliderVisual(settings.scale);
+    }
+    if (!opacitySliderDragging) {
+      updateOpacitySliderVisual(settings.opacity);
+    }
+    if (!volumeSliderDragging) {
+      updateVolumeSliderVisual(settings.soundVolume, settings.soundMuted);
+    }
+
+    syncDeskOptions(settings, isMacPlatform(), padUnavailable);
+    menuEl.querySelectorAll<HTMLButtonElement>('[data-kblayout]').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.kblayout === kbLayout);
+    });
+    menuEl.querySelectorAll<HTMLButtonElement>('[data-kborient]').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.kborient === kbOrient);
+    });
+    menuEl.querySelectorAll<HTMLButtonElement>('[data-tailmode]').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.tailmode === tailMode);
+    });
+    const fpsCapStr = settings.fpsCap === 30 ? '30' : '0';
+    menuEl.querySelectorAll<HTMLButtonElement>('[data-fpscap]').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.fpscap === fpsCapStr);
+    });
+    const langSetting = normalizeLanguageSetting(settings.language);
+    menuEl.querySelectorAll<HTMLButtonElement>('[data-lang]').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.lang === langSetting);
+    });
+    if (tailModeBadgeEl) {
+      tailModeBadgeEl.textContent = t(`menu.tail_badge_${tailMode}`);
+    }
+    if (tailKeysCountEl) {
+      tailKeysCountEl.textContent = t('menu.tail_keys_count', { count: tailIds.length });
+    }
+    renderBreedPills();
+
+    const renderMode: DesktopRenderMode = settings.renderMode === '2d' ? '2d' : '3d';
+    menuEl.querySelectorAll<HTMLButtonElement>('[data-rendermode]').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.rendermode === renderMode);
+    });
+    menuEl.querySelectorAll<HTMLButtonElement>('[data-collar]').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.collar === collarColor);
+    });
+    const curBreedId = (settings.catBreed || 'black').trim();
+    const activeTagEntry: CatNameTagEntry = resolveCatNameTagEntry(
+      curBreedId,
+      settings.catNameTags,
+      activeCat?.name,
+      activeCat?.builtin !== false,
     );
-  }
-  document.querySelectorAll<HTMLButtonElement>('[data-tagmat]').forEach((btn) => {
-    const isActive = btn.dataset.tagmat === activeTagEntry.material;
-    btn.classList.toggle('active', isActive);
-    btn.setAttribute('aria-checked', isActive ? 'true' : 'false');
-  });
+    const breedSwitched = lastSyncedTagBreed !== curBreedId;
+    lastSyncedTagBreed = curBreedId;
+    const legacyTreatBtnEl = document.getElementById('btn-legacy-feed-treat');
+    if (legacyTreatBtnEl) {
+      legacyTreatBtnEl.classList.toggle('hidden', isDafeiyu);
+    }
+    const renderModeRowEl = document.getElementById('render-mode-row');
+    if (renderModeRowEl) {
+      renderModeRowEl.classList.toggle('hidden', isDafeiyu);
+    }
+    const collarRowEl = document.getElementById('collar-row');
+    if (collarRowEl) {
+      collarRowEl.classList.toggle('hidden', isDafeiyu);
+    }
+    if (nameTagSwitch) nameTagSwitch.checked = !activeTagEntry.hidden;
+    if (nameTagInputEl?.parentElement) nameTagInputEl.parentElement.hidden = !!activeTagEntry.hidden;
+    if (nameTagRowEl) {
+      nameTagRowEl.classList.toggle('hidden', isDafeiyu);
+    }
+    if (
+      nameTagInputEl &&
+      (breedSwitched || (!nameTagComposing && document.activeElement !== nameTagInputEl))
+    ) {
+      nameTagInputEl.value = activeTagEntry.name;
+    }
+    if (nameTagClearBtnEl) {
+      const displayedVal = nameTagInputEl ? nameTagInputEl.value.trim() : activeTagEntry.name;
+      nameTagClearBtnEl.classList.toggle('hidden', displayedVal.length === 0);
+    }
+    if (nameTagMatRowEl) {
+      nameTagMatRowEl.classList.toggle(
+        'hidden',
+        isDafeiyu || !!activeTagEntry.hidden || activeTagEntry.name.length === 0 || collarColor === 'none',
+      );
+    }
+    menuEl.querySelectorAll<HTMLButtonElement>('[data-tagmat]').forEach((btn) => {
+      const isActive = btn.dataset.tagmat === activeTagEntry.material;
+      btn.classList.toggle('active', isActive);
+      btn.setAttribute('aria-checked', isActive ? 'true' : 'false');
+    });
 
-  const headphoneMode: HeadphoneMode =
-    settings.headphoneMode === 'auto' || settings.headphoneMode === 'on'
-      ? settings.headphoneMode
-      : 'off';
-  document.querySelectorAll<HTMLButtonElement>('[data-headphonemode]').forEach((btn) => {
-    btn.classList.toggle('active', btn.dataset.headphonemode === headphoneMode);
-  });
-  const headphoneRowEl = document.getElementById('headphone-row');
-  if (headphoneRowEl) {
-    headphoneRowEl.classList.toggle('hidden', settings.catBreed === 'dafeiyu');
+    const headphoneMode: HeadphoneMode =
+      settings.headphoneMode === 'auto' || settings.headphoneMode === 'on'
+        ? settings.headphoneMode
+        : 'off';
+    menuEl.querySelectorAll<HTMLButtonElement>('[data-headphonemode]').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.headphonemode === headphoneMode);
+    });
+    const headphoneRowEl = document.getElementById('headphone-row');
+    if (headphoneRowEl) {
+      headphoneRowEl.classList.toggle('hidden', isDafeiyu);
+    }
+
+    const tabletMode =
+      settings.tabletMode === 'mouse' || settings.tabletMode === 'tablet'
+        ? settings.tabletMode
+        : 'auto';
+    menuEl.querySelectorAll<HTMLButtonElement>('[data-tabletmode]').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.tabletmode === tabletMode);
+    });
+    const tabletRowEl = document.getElementById('tablet-row');
+    if (tabletRowEl) {
+      tabletRowEl.classList.toggle('hidden', isDafeiyu);
+    }
+
+    const gamepadMode =
+      settings.gamepadMode === 'off' || settings.gamepadMode === 'on'
+        ? settings.gamepadMode
+        : 'auto';
+    menuEl.querySelectorAll<HTMLButtonElement>('[data-gamepadmode]').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.gamepadmode === gamepadMode);
+    });
+
+    menuEl.querySelectorAll<HTMLButtonElement>('[data-eyegazemode]').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.eyegazemode === eyeGazeMode);
+    });
+    const eyeGazeRowEl = document.getElementById('eye-gaze-row');
+    if (eyeGazeRowEl) {
+      eyeGazeRowEl.classList.toggle('hidden', isDafeiyu);
+    }
+    const gamepadRowEl = document.getElementById('gamepad-row');
+    if (gamepadRowEl) {
+      gamepadRowEl.classList.toggle('hidden', isDafeiyu);
+    }
+
+    const headerEl = document.getElementById('menu-header');
+    if (headerEl && activeCat) {
+      headerEl.textContent = formatHeaderCatName(activeCat);
+      headerEl.style.color = activeCat.accentColor || '#c8f538';
+    }
+
+    const updateLabelEl = document.getElementById('update-btn-label');
+    if (updateLabelEl) {
+      updateLabelEl.textContent = t('menu.check_update', { ver: appVersion }).replace(/\s*v[\d.]+$/i, '');
+    }
   }
 
-  const tabletMode =
-    settings.tabletMode === 'mouse' || settings.tabletMode === 'tablet'
-      ? settings.tabletMode
-      : 'auto';
-  document.querySelectorAll<HTMLButtonElement>('[data-tabletmode]').forEach((btn) => {
-    btn.classList.toggle('active', btn.dataset.tabletmode === tabletMode);
-  });
-  const tabletRowEl = document.getElementById('tablet-row');
-  if (tabletRowEl) {
-    tabletRowEl.classList.toggle('hidden', settings.catBreed === 'dafeiyu');
+  const fpsCapNum = settings.fpsCap === 30 ? 30 : settings.fpsCap === 60 ? 60 : 0;
+  if (engine) {
+    engine.showKeyBubbles = settings.showKeyBubbles;
   }
-
-  const gamepadMode =
-    settings.gamepadMode === 'off' || settings.gamepadMode === 'on'
-      ? settings.gamepadMode
-      : 'auto';
-  document.querySelectorAll<HTMLButtonElement>('[data-gamepadmode]').forEach((btn) => {
-    btn.classList.toggle('active', btn.dataset.gamepadmode === gamepadMode);
-  });
-
-  const eyeGazeMode: 'screen' | 'window' = settings.eyeGazeMode === 'window' ? 'window' : 'screen';
-  document.querySelectorAll<HTMLButtonElement>('[data-eyegazemode]').forEach((btn) => {
-    btn.classList.toggle('active', btn.dataset.eyegazemode === eyeGazeMode);
-  });
-  const eyeGazeRowEl = document.getElementById('eye-gaze-row');
-  if (eyeGazeRowEl) {
-    eyeGazeRowEl.classList.toggle('hidden', settings.catBreed === 'dafeiyu');
-  }
-  const gamepadRowEl = document.getElementById('gamepad-row');
-  if (gamepadRowEl) {
-    gamepadRowEl.classList.toggle('hidden', settings.catBreed === 'dafeiyu');
-  }
-
-  const headerEl = document.getElementById('menu-header');
-  if (headerEl && activeCat) {
-    headerEl.textContent = formatHeaderCatName(activeCat);
-    headerEl.style.color = activeCat.accentColor || '#c8f538';
-  }
-
-  const updateLabelEl = document.getElementById('update-btn-label');
-  if (updateLabelEl) {
-    updateLabelEl.textContent = t('menu.check_update', { ver: appVersion }).replace(/\s*v[\d.]+$/i, '');
-  }
-
-  const fpsCapNum = settings.fpsCap === 30 ? 30 : 0;
-  engine.showKeyBubbles = settings.showKeyBubbles;
   const nextCatId = activeCat?.id || 'black';
   const prevCatId = appliedCatId;
   const prevCatSkin = appliedCatSkin;
@@ -1279,7 +1531,9 @@ function syncMenuUI(): void {
   const draggingNow =
     canvas.classList.contains('pet-dragging') || canvas3d.classList.contains('pet-dragging');
   const peekingNow =
-    engine.getPeekEdge() !== 'none' || (engine3d?.getPeekEdge() ?? 'none') !== 'none';
+    currentPeekEdge !== 'none' ||
+    (engine?.getPeekEdge() ?? 'none') !== 'none' ||
+    (engine3d?.getPeekEdge() ?? 'none') !== 'none';
   const allowHandover =
     settings.laoWuHandover !== false &&
     !privacyActive &&
@@ -1288,7 +1542,7 @@ function syncMenuUI(): void {
     !draggingNow &&
     !peekingNow;
 
-  engine.setCatAppearance(nextCatId, activeCat);
+  engine?.setCatAppearance(nextCatId, activeCat);
   if (!allowHandover || !wants3DNow()) {
     engine3d?.cancelHandover();
   } else if (
@@ -1304,8 +1558,8 @@ function syncMenuUI(): void {
   appliedCatId = nextCatId;
   appliedCatSkin = activeCat ? { ...activeCat } : null;
 
-  engine.setHeadphones(shouldWearHeadphonesNow());
-  engine.setNameTag(
+  engine?.setHeadphones(shouldWearHeadphonesNow());
+  engine?.setNameTag(
     buildNameTagConfigForCat({
       catId: activeCat?.id ?? settings.catBreed,
       customCatName: activeCat?.name,
@@ -1314,21 +1568,21 @@ function syncMenuUI(): void {
       catNameTags: settings.catNameTags,
     }),
   );
-  engine.setTabletActive(shouldUseTabletNow());
+  engine?.setTabletActive(shouldUseTabletNow());
   engine3d?.setTabletActive(shouldUseTabletNow());
-  engine.setGamepadActive(shouldUseGamepadNow());
+  engine?.setGamepadActive(shouldUseGamepadNow());
   engine3d?.setGamepadActive(shouldUseGamepadNow());
   if (!settings.trackpadEnabled) lastPadPoints = [];
-  engine.setTrackpad(settings.trackpadEnabled === true);
-  engine.onTrackpad(lastPadPoints);
-  engine.setKeyboardConfig(kbLayout, kbOrient, settings.whiteKeyboard === true);
-  engine.setTailKeyConfig(tailMode, tailIds);
-  engine.setEyeGazeMode(eyeGazeMode);
+  engine?.setTrackpad(settings.trackpadEnabled === true);
+  engine?.onTrackpad(lastPadPoints);
+  engine?.setKeyboardConfig(kbLayout, kbOrient, settings.whiteKeyboard === true);
+  engine?.setTailKeyConfig(tailMode, tailIds);
+  engine?.setEyeGazeMode(eyeGazeMode);
   engine3d?.setEyeGazeMode(eyeGazeMode);
-  engine.setFpsCap(fpsCapNum);
+  engine?.setFpsCap(fpsCapNum);
   engine3d?.setFpsCap(fpsCapNum);
   if (!sliderDragging) {
-    engine.setRenderScale(settings.scale);
+    engine?.setRenderScale(settings.scale);
   }
   catAudio.setMasterVolume(normalizeVolume(settings.soundVolume));
   catAudio.setMuted(Boolean(settings.soundMuted));
@@ -1341,7 +1595,7 @@ function syncMenuUI(): void {
 }
 
 function syncWindowInteractiveState(): void {
-  const open = !menuEl.classList.contains('hidden');
+  const open = Boolean(menuEl && !menuEl.classList.contains('hidden'));
   void invoke('set_menu_open', { open });
 }
 
@@ -1362,6 +1616,7 @@ function syncTailPickerBounds(): void {
     (rect.right - baseLeft) / baseW,
     (rect.bottom - baseTop) / baseH,
   ];
+  if (!engine) return;
   void invoke('set_tail_picker_bounds', {
     bounds: {
       toolbar: normalized(tailPickerBarEl.getBoundingClientRect()),
@@ -1380,12 +1635,12 @@ function syncTailPickerSelection(): void {
     const presetKeys = getTailPresetKeys(button.dataset.tailpreset ?? '', layout);
     button.setAttribute('aria-pressed', String(isTailPresetSelected(presetKeys)));
   }
-  engine.setTailPickerActive(true, tailPickerSelection);
+  engine?.setTailPickerActive(true, tailPickerSelection);
   syncTailPickerBounds();
 }
 
 function closeContextMenu(): void {
-  if (!menuEl.classList.contains('hidden')) {
+  if (menuEl && !menuEl.classList.contains('hidden')) {
     menuEl.classList.add('hidden');
     syncWindowInteractiveState();
     syncWin7OverlayFn?.(false);
@@ -1398,22 +1653,25 @@ function openContextMenu(clientX: number, clientY: number): void {
     cleanupTreatModeDesktop(true);
   }
   // Always pop the dedicated non-overlapping side menu window beside the cat so it NEVER blocks the pet!
-  if (!menuEl.classList.contains('hidden')) {
+  if (menuEl && !menuEl.classList.contains('hidden')) {
     menuEl.classList.add('hidden');
     syncWindowInteractiveState();
     syncWin7OverlayFn?.(false);
   }
   void invoke('open_context_menu').catch(() => {
     // Defensive fallback to inline menu if side-window creation ever fails on an unsupported WM
-    menuEl.classList.remove('hidden');
-    const mw = menuEl.offsetWidth || 236;
-    const mh = menuEl.offsetHeight || 360;
-    const left = Math.max(8, Math.min(window.innerWidth - mw - 8, clientX));
-    const top = Math.max(8, Math.min(window.innerHeight - mh - 8, clientY));
-    menuEl.style.left = `${left}px`;
-    menuEl.style.top = `${top}px`;
-    syncWindowInteractiveState();
-    syncWin7OverlayFn?.(true);
+    void ensureInlineContextMenuMounted().then((el) => {
+      if (!el) return;
+      el.classList.remove('hidden');
+      const mw = el.offsetWidth || 236;
+      const mh = el.offsetHeight || 360;
+      const left = Math.max(8, Math.min(window.innerWidth - mw - 8, clientX));
+      const top = Math.max(8, Math.min(window.innerHeight - mh - 8, clientY));
+      el.style.left = `${left}px`;
+      el.style.top = `${top}px`;
+      syncWindowInteractiveState();
+      syncWin7OverlayFn?.(true);
+    });
   });
 }
 
@@ -1430,6 +1688,7 @@ async function openTailPicker(): Promise<void> {
     tailPickerOpen = true;
     closeContextMenu();
     tailPickerBarEl.classList.remove('hidden');
+    await ensureEngine2D();
     syncMenuUI();
     requestAnimationFrame(() => syncWin7OverlayFn?.(true));
   } catch (error) {
@@ -1446,7 +1705,7 @@ function closeTailPicker(): void {
   tailPickerSelection.clear();
   tailPickerBarEl.classList.add('hidden');
   canvas.classList.remove('tail-key-hover');
-  engine.setTailPickerActive(false);
+  engine?.setTailPickerActive(false);
   syncTailPickerBounds();
   activateRenderEngine();
   syncWin7OverlayFn?.(false);
@@ -1652,6 +1911,37 @@ function saveAdminHintDismissed(): void {
   }
 }
 
+function isWaylandHintDismissed(): boolean {
+  try {
+    return window.localStorage.getItem(WAYLAND_HINT_DISMISSED_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function saveWaylandHintDismissed(): void {
+  try {
+    window.localStorage.setItem(WAYLAND_HINT_DISMISSED_KEY, '1');
+  } catch {
+    // ignore storage errors
+  }
+}
+
+async function copyTextToClipboard(text: string): Promise<void> {
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    await navigator.clipboard.writeText(text);
+    return;
+  }
+  const ta = document.createElement('textarea');
+  ta.value = text;
+  ta.style.position = 'fixed';
+  ta.style.opacity = '0';
+  document.body.appendChild(ta);
+  ta.select();
+  document.execCommand('copy');
+  document.body.removeChild(ta);
+}
+
 function showPendingUpdateToast(): boolean {
   if (
     updateBusy ||
@@ -1675,7 +1965,11 @@ function hideUpdateToast(restorePendingUpdate = false): void {
   }
   const prevKind = currentToastKind;
   currentToastKind = null;
-  if (restorePendingUpdate && (prevKind === 'transient' || prevKind === 'admin') && showPendingUpdateToast()) {
+  if (
+    restorePendingUpdate &&
+    (prevKind === 'transient' || prevKind === 'admin' || prevKind === 'wayland') &&
+    showPendingUpdateToast()
+  ) {
     return;
   }
   if (!updateToastEl.classList.contains('hidden')) {
@@ -1691,10 +1985,11 @@ function showUpdateToast(
     showInstall?: boolean;
     showUnlock?: boolean;
     showAdmin?: boolean;
+    adminLabel?: string;
     showOpen?: boolean;
     autoHideMs?: number;
     busy?: boolean;
-    kind?: 'update' | 'admin' | 'transient';
+    kind?: 'update' | 'admin' | 'wayland' | 'transient';
   } = {},
 ): void {
   if (toastAutoHideTimer !== null) {
@@ -1706,7 +2001,10 @@ function showUpdateToast(
   btnToastInstallEl.classList.toggle('hidden', !options.showInstall);
   btnToastInstallEl.disabled = Boolean(options.busy);
   btnToastUnlockEl.classList.toggle('hidden', !options.showUnlock);
-  btnToastAdminEl?.classList.toggle('hidden', !options.showAdmin);
+  if (btnToastAdminEl) {
+    btnToastAdminEl.textContent = options.adminLabel ?? t('toast.btn_admin');
+    btnToastAdminEl.classList.toggle('hidden', !options.showAdmin);
+  }
   btnToastOpenEl.classList.toggle('hidden', !options.showOpen);
   updateToastEl.classList.remove('hidden');
   void invoke('set_update_banner_open', { open: true });
@@ -1815,15 +2113,6 @@ async function triggerManualUpdateCheck(): Promise<void> {
 }
 
 async function bootstrap(): Promise<void> {
-  engine.start();
-  if (devMusicDemo) engine.setMusicSwayDemo(true);
-
-  // Hide Windows-only desktop shortcut button on non-Windows platforms (macOS / Linux)
-  if (!isWindowsPlatform()) {
-    const shortcutBtn = document.getElementById('btn-desktop-shortcut');
-    if (shortcutBtn) shortcutBtn.style.display = 'none';
-  }
-
   try {
     const [loadedSettings, loadedCats, loadedVer, resolvedLoc, loadedAdmin] = await Promise.all([
       invoke<AppSettings>('get_settings'),
@@ -1849,10 +2138,19 @@ async function bootstrap(): Promise<void> {
     if (resolvedLoc) {
       resolvedBackendLocale = resolvedLoc;
     }
+    await setActiveLocaleAsync(settings.language, resolvedBackendLocale);
+    onLocaleLoaded(() => {
+      syncMenuUI();
+    });
     syncMenuUI();
     void refreshMusicSwayCapability();
   } catch (err) {
     console.error('Failed to load settings or cats:', err);
+    await setActiveLocaleAsync(settings.language, resolvedBackendLocale);
+    onLocaleLoaded(() => {
+      syncMenuUI();
+    });
+    syncMenuUI();
   }
 
   await listen<UpdateProgressEvent>('kuro-update-status', (ev) => {
@@ -1872,6 +2170,14 @@ async function bootstrap(): Promise<void> {
 
   btnToastAdminEl?.addEventListener('click', (e) => {
     e.stopPropagation();
+    if (currentToastKind === 'wayland') {
+      void copyTextToClipboard(WAYLAND_INPUT_FIX_CMD).catch(() => {});
+      showUpdateToast(`✓ ${t('menu.copied_hint')}: ${WAYLAND_INPUT_FIX_CMD}`, {
+        autoHideMs: 4200,
+        kind: 'transient',
+      });
+      return;
+    }
     hideUpdateToast(false);
     void invoke('restart_as_admin');
   });
@@ -1891,10 +2197,32 @@ async function bootstrap(): Promise<void> {
     } else if (currentToastKind === 'admin') {
       saveAdminHintDismissed();
       hideUpdateToast(true);
+    } else if (currentToastKind === 'wayland') {
+      saveWaylandHintDismissed();
+      hideUpdateToast(true);
     } else {
       hideUpdateToast(true);
     }
   });
+
+  // On Linux Wayland without readable `/dev/input/event*` (#178), show a one-time dismissible
+  // toast with a 1-click copyable fix command (`sudo usermod -aG input "$USER"`).
+  if (!isWindowsPlatform() && !isMacPlatform() && !isWaylandHintDismissed()) {
+    window.setTimeout(() => {
+      void invoke<{ linuxWaylandInputHint?: boolean }>('get_admin_status')
+        .then((st) => {
+          if (st?.linuxWaylandInputHint && !updateBusy && currentToastKind === null) {
+            showUpdateToast(`🐧 ${t('toast.wayland_input_hint')}`, {
+              showAdmin: true,
+              adminLabel: t('toast.wayland_copy_cmd'),
+              autoHideMs: 16000,
+              kind: 'wayland',
+            });
+          }
+        })
+        .catch(() => {});
+    }, 2200);
+  }
 
   window.addEventListener('resize', () => {
     if (
@@ -1916,23 +2244,25 @@ async function bootstrap(): Promise<void> {
     syncMenuUI();
   }
 
+  bindInlineMenuSliderListeners = () => {
   if (scaleSliderEl) {
-    scaleSliderEl.addEventListener('pointerdown', () => {
+    const slider = scaleSliderEl;
+    slider.addEventListener('pointerdown', () => {
       sliderDragging = true;
     });
-    scaleSliderEl.addEventListener('input', () => {
+    slider.addEventListener('input', () => {
       sliderDragging = true;
-      const nextScale = Math.max(0.2, Math.min(1.5, Number(scaleSliderEl.value) / 100));
+      const nextScale = Math.max(0.2, Math.min(1.5, Number(slider.value) / 100));
       updateScaleSliderVisual(nextScale);
-      engine.setRenderScale(nextScale);
+      engine?.setRenderScale(nextScale);
     });
     const commitSliderScale = () => {
       sliderDragging = false;
-      const nextScale = Math.max(0.2, Math.min(1.5, Number(scaleSliderEl.value) / 100));
+      const nextScale = Math.max(0.2, Math.min(1.5, Number(slider.value) / 100));
       void applySettingsPatch({ scale: nextScale });
     };
-    scaleSliderEl.addEventListener('change', commitSliderScale);
-    scaleSliderEl.addEventListener('pointerup', () => {
+    slider.addEventListener('change', commitSliderScale);
+    slider.addEventListener('pointerup', () => {
       sliderDragging = false;
     });
   }
@@ -1947,23 +2277,24 @@ async function bootstrap(): Promise<void> {
   }
 
   if (opacitySliderEl) {
-    opacitySliderEl.addEventListener('pointerdown', () => {
+    const slider = opacitySliderEl;
+    slider.addEventListener('pointerdown', () => {
       opacitySliderDragging = true;
     });
-    opacitySliderEl.addEventListener('input', () => {
+    slider.addEventListener('input', () => {
       opacitySliderDragging = true;
-      const nextOpacity = Math.max(0.2, Math.min(1.0, Number(opacitySliderEl.value) / 100));
+      const nextOpacity = Math.max(0.2, Math.min(1.0, Number(slider.value) / 100));
       updateOpacitySliderVisual(nextOpacity);
       applyPetOpacity(nextOpacity);
       void invoke('preview_opacity', { opacity: nextOpacity }).catch(() => {});
     });
     const commitSliderOpacity = () => {
       opacitySliderDragging = false;
-      const nextOpacity = Math.max(0.2, Math.min(1.0, Number(opacitySliderEl.value) / 100));
+      const nextOpacity = Math.max(0.2, Math.min(1.0, Number(slider.value) / 100));
       void applySettingsPatch({ opacity: nextOpacity });
     };
-    opacitySliderEl.addEventListener('change', commitSliderOpacity);
-    opacitySliderEl.addEventListener('pointerup', () => {
+    slider.addEventListener('change', commitSliderOpacity);
+    slider.addEventListener('pointerup', () => {
       opacitySliderDragging = false;
     });
   }
@@ -1980,12 +2311,13 @@ async function bootstrap(): Promise<void> {
   }
 
   if (volumeSliderEl) {
-    volumeSliderEl.addEventListener('pointerdown', () => {
+    const slider = volumeSliderEl;
+    slider.addEventListener('pointerdown', () => {
       volumeSliderDragging = true;
     });
-    volumeSliderEl.addEventListener('input', () => {
+    slider.addEventListener('input', () => {
       volumeSliderDragging = true;
-      const nextVol = Math.max(0, Math.min(1, Number(volumeSliderEl.value) / 100));
+      const nextVol = Math.max(0, Math.min(1, Number(slider.value) / 100));
       const nextMuted = nextVol <= 0.001;
       updateVolumeSliderVisual(nextVol, nextMuted);
       catAudio.setMasterVolume(nextVol);
@@ -1993,12 +2325,12 @@ async function bootstrap(): Promise<void> {
     });
     const commitSliderVolume = () => {
       volumeSliderDragging = false;
-      const nextVol = Math.max(0, Math.min(1, Number(volumeSliderEl.value) / 100));
+      const nextVol = Math.max(0, Math.min(1, Number(slider.value) / 100));
       const nextMuted = nextVol <= 0.001;
       void applySettingsPatch({ soundVolume: nextVol, soundMuted: nextMuted });
     };
-    volumeSliderEl.addEventListener('change', commitSliderVolume);
-    volumeSliderEl.addEventListener('pointerup', () => {
+    slider.addEventListener('change', commitSliderVolume);
+    slider.addEventListener('pointerup', () => {
       volumeSliderDragging = false;
     });
   }
@@ -2016,6 +2348,7 @@ async function bootstrap(): Promise<void> {
       void applySettingsPatch({ soundVolume: nextVol, soundMuted: false });
     });
   }
+  };
 
   await listen<MusicSwaySample>('music-sway', (ev) => {
     if (settings.musicSway) applyMusicSample(ev.payload);
@@ -2079,18 +2412,18 @@ async function bootstrap(): Promise<void> {
     lastTreatDomMoveAt = performance.now();
     lastTreatClientX = e.clientX;
     lastTreatClientY = e.clientY;
-    getActiveTreatEngine().setTreatPointer(e.clientX, e.clientY, treatPointerDown);
+    getActiveTreatEngine()?.setTreatPointer(e.clientX, e.clientY, treatPointerDown);
   });
 
   window.addEventListener('mouseup', (e) => {
     if (!treatModeActive || e.button !== 0 || !treatPointerDown) return;
     treatPointerDown = false;
-    getActiveTreatEngine().setTreatPointer(e.clientX, e.clientY, false);
+    getActiveTreatEngine()?.setTreatPointer(e.clientX, e.clientY, false);
   });
 
   await listen<number>('kuro-scale-preview', (ev) => {
     if (typeof ev.payload === 'number' && Number.isFinite(ev.payload)) {
-      engine.setRenderScale(Math.max(0.2, Math.min(1.5, ev.payload)));
+      engine?.setRenderScale(Math.max(0.2, Math.min(1.5, ev.payload)));
     }
   });
 
@@ -2182,7 +2515,7 @@ async function bootstrap(): Promise<void> {
     const hit =
       active3d && engine3d
         ? engine3d.hitTestKeyAtClientPoint(clientX, clientY)
-        : engine.hitTestKeyAtClientPoint(clientX, clientY);
+        : engine?.hitTestKeyAtClientPoint(clientX, clientY) ?? null;
     return hit && hit.vkCodes.length > 0 ? hit : null;
   };
 
@@ -2208,7 +2541,7 @@ async function bootstrap(): Promise<void> {
       catAudio.playKeyUp(vk, computeKeySoundPan(vk));
     }
     if (active3d && engine3d) engine3d.onKeyUp(vk);
-    engine.onKeyUp(vk);
+    engine?.onKeyUp(vk);
   };
 
   const pressVirtualKey = (spec: KeySpec, autoReleaseMs?: number) => {
@@ -2222,7 +2555,7 @@ async function bootstrap(): Promise<void> {
       catAudio.playKeyDown(vk, computeKeySoundPan(vk));
     }
     if (active3d && engine3d) engine3d.onKeyDown(vk, false, true);
-    else engine.onKeyDown(vk, false, true);
+    else engine?.onKeyDown(vk, false, true);
     if (typeof autoReleaseMs === 'number' && autoReleaseMs > 0) {
       virtualKeyAutoReleaseTimer = window.setTimeout(() => {
         virtualKeyAutoReleaseTimer = null;
@@ -2238,10 +2571,10 @@ async function bootstrap(): Promise<void> {
     const hitTag =
       active3d && engine3d
         ? engine3d.hitTestNameTagAtClientPoint(clientX, clientY)
-        : engine.hitTestNameTagAtClientPoint(clientX, clientY);
+        : engine?.hitTestNameTagAtClientPoint(clientX, clientY) ?? false;
     if (hitTag) {
       if (active3d && engine3d) engine3d.callCatByName();
-      else engine.callCatByName();
+      else engine?.callCatByName();
       if (!privacyActive) {
         syncPetInteractionToLive({ kind: 'callName' });
       }
@@ -2250,7 +2583,7 @@ async function bootstrap(): Promise<void> {
     const zone =
       active3d && engine3d
         ? engine3d.onCatTapAtClientPoint(clientX, clientY)
-        : engine.onCatTapAtClientPoint(clientX, clientY);
+        : engine?.onCatTapAtClientPoint(clientX, clientY) ?? null;
     if (zone && !privacyActive) {
       syncPetInteractionToLive({ kind: 'tap', zone });
     }
@@ -2278,7 +2611,7 @@ async function bootstrap(): Promise<void> {
           catAudio.playKeyDown(p.vk, computeKeySoundPan(p.vk));
         }
         if (active3d && engine3d) engine3d.onKeyDown(p.vk, p.repeat);
-        else engine.onKeyDown(p.vk, p.repeat);
+        else engine?.onKeyDown(p.vk, p.repeat);
         break;
       case 'keyUp':
         if (!tailPickerOpen && settings.typingSoundEnabled) {
@@ -2286,13 +2619,13 @@ async function bootstrap(): Promise<void> {
         }
         if (active3d || tailPickerOpen) engine3d?.onKeyUp(p.vk);
         if (!active3d) {
-          engine.onKeyUp(p.vk);
+          engine?.onKeyUp(p.vk);
         }
         break;
       case 'trackpad':
         lastPadPoints = p.points;
         if (active3d && engine3d) engine3d.onTrackpad(p.points);
-        else engine.onTrackpad(p.points);
+        else engine?.onTrackpad(p.points);
         break;
       case 'mouseMove': {
         const moveNow = performance.now();
@@ -2312,14 +2645,14 @@ async function bootstrap(): Promise<void> {
             const vx = hasPx ? (curX - prevX) / 28 : (curX - prevX) * 68;
             const vy = hasPx ? (curY - prevY) / 28 : (curY - prevY) * 40;
             if (active3d && engine3d) engine3d.updateDragVelocity(vx, vy);
-            else engine.updateDragVelocity(vx, vy);
+            else engine?.updateDragVelocity(vx, vy);
             if (!privacyActive) {
               syncPetInteractionToLive({ kind: 'drag', active: true, vx, vy });
             }
           }
         }
         if (active3d && engine3d) engine3d.onGlobalMouseMove(p.nx, p.ny);
-        else engine.onGlobalMouseMove(p.nx, p.ny);
+        else engine?.onGlobalMouseMove(p.nx, p.ny);
         break;
       }
       case 'mouseDown':
@@ -2337,13 +2670,13 @@ async function bootstrap(): Promise<void> {
           catAudio.playMouseDown(p.button);
         }
         if (active3d && engine3d) engine3d.onMouseDown(p.button, p.point);
-        else engine.onMouseDown(p.button, p.point);
+        else engine?.onMouseDown(p.button, p.point);
         break;
       case 'mouseUp':
         if (p.button === 'left') {
           if (treatModeActive && treatPointerDown) {
             treatPointerDown = false;
-            getActiveTreatEngine().setTreatPointer(lastTreatClientX, lastTreatClientY, false);
+            getActiveTreatEngine()?.setTreatPointer(lastTreatClientX, lastTreatClientY, false);
           }
           resolveLinuxMouseUp?.();
           // IMPORTANT: Do NOT cancel pending tap here! The global OS hook delivers `mouseUp`
@@ -2362,16 +2695,16 @@ async function bootstrap(): Promise<void> {
           catAudio.playMouseUp(p.button);
         }
         if (active3d && engine3d) engine3d.onMouseUp(p.button);
-        else engine.onMouseUp(p.button);
+        else engine?.onMouseUp(p.button);
         break;
       case 'mouseWheel':
         agentCompanion.notifyRealUserInput();
         if (active3d && engine3d) engine3d.onMouseWheel(p.delta);
-        else engine.onMouseWheel(p.delta);
+        else engine?.onMouseWheel(p.delta);
         break;
       case 'privacyTyping':
         if (active3d && engine3d) engine3d.onPrivacyTyping();
-        else engine.onPrivacyTyping();
+        else engine?.onPrivacyTyping();
         break;
     }
   });
@@ -2384,7 +2717,7 @@ async function bootstrap(): Promise<void> {
   await listen<number | null>('kuro-bubble-headroom-reset', (ev) => {
     const nextEpoch = typeof ev.payload === 'number' && Number.isFinite(ev.payload) ? ev.payload : undefined;
     resetBubbleHeadroomCss(nextEpoch);
-    engine.resize();
+    engine?.resize();
     engine3d?.resize();
     scheduleAgentBubbleLayout();
   });
@@ -2398,7 +2731,7 @@ async function bootstrap(): Promise<void> {
         cleanupTreatModeDesktop(true);
       }
     }
-    engine.setPrivacyMode(privacyActive);
+    engine?.setPrivacyMode(privacyActive);
     engine3d?.setPrivacyMode(privacyActive);
     agentCompanion.setPrivacyMode(privacyActive);
   });
@@ -2412,7 +2745,7 @@ async function bootstrap(): Promise<void> {
     if (tailPickerOpen) {
       closeTailPicker();
     }
-    if (!menuEl.classList.contains('hidden')) {
+    if (menuEl && !menuEl.classList.contains('hidden')) {
       closeContextMenu();
     }
   };
@@ -2435,22 +2768,23 @@ async function bootstrap(): Promise<void> {
 
   await listen<PetInteractionEvent>('kuro-pet-interaction', (ev) => {
     if (!ev.payload || privacyActive) return;
-    applyPetInteraction(active3d && engine3d ? engine3d : engine, Boolean(active3d && engine3d), ev.payload);
+    const target = active3d && engine3d ? engine3d : engine;
+    if (target) {
+      applyPetInteraction(target, Boolean(active3d && engine3d), ev.payload);
+    }
   });
 
   await listen<string>('kuro-peek-edge', (ev) => {
     const raw = ev.payload;
     const edge: PeekEdge = raw === 'left' || raw === 'right' ? raw : 'none';
-    engine.setPeekEdge(edge);
-    engine3d?.setPeekEdge(edge);
+    setAllPeekEdge(edge);
     scheduleAgentBubbleLayout();
   });
 
   await listen<string>('kuro-peek-preview', (ev) => {
     const raw = ev.payload;
     const edge: PeekEdge = raw === 'left' || raw === 'right' ? raw : 'none';
-    engine.setPeekPreview(edge);
-    engine3d?.setPeekPreview(edge);
+    setAllPeekPreview(edge);
   });
 
   await listen<{ clientX?: number; clientY?: number }>('kuro-native-tap', (ev) => {
@@ -2484,24 +2818,22 @@ async function bootstrap(): Promise<void> {
       lastDragGlobalY = null;
       canvas.classList.add('pet-dragging');
       canvas3d.classList.add('pet-dragging');
-      engine.setPeekPreview('none');
-      engine3d?.setPeekPreview('none');
-      if (engine.getPeekEdge() !== 'none' || (engine3d?.getPeekEdge() ?? 'none') !== 'none') {
-        engine.setPeekEdge('none');
-        engine3d?.setPeekEdge('none');
+      setAllPeekPreview('none');
+      if (currentPeekEdge !== 'none' || (engine?.getPeekEdge() ?? 'none') !== 'none' || (engine3d?.getPeekEdge() ?? 'none') !== 'none') {
+        setAllPeekEdge('none');
         scheduleAgentBubbleLayout();
       }
       if (active3d && engine3d) engine3d.setDragging(true);
-      else engine.setDragging(true);
+      else engine?.setDragging(true);
       if (!privacyActive) syncPetInteractionToLive({ kind: 'drag', active: true });
     } else if (!dragInFlight) {
       lastDragGlobalX = null;
       lastDragGlobalY = null;
       canvas.classList.remove('pet-dragging');
       canvas3d.classList.remove('pet-dragging');
-      engine.setDragging(false);
+      engine?.setDragging(false);
       engine3d?.setDragging(false);
-      engine.onMouseUp('left');
+      engine?.onMouseUp('left');
       engine3d?.onMouseUp('left');
       syncPetInteractionToLive({ kind: 'drag', active: false });
       scheduleAgentBubbleLayout();
@@ -2516,9 +2848,9 @@ async function bootstrap(): Promise<void> {
     gameActive = Boolean(activeGame);
     gpuEcoActive = Boolean(activeGpuEco) || gameActive;
     const wearNow = shouldWearHeadphonesNow();
-    engine.setGameActive(gameActive || gpuEcoActive);
+    engine?.setGameActive(gameActive || gpuEcoActive);
     engine3d?.setGameActive(gameActive || gpuEcoActive);
-    engine.setHeadphones(wearNow);
+    engine?.setHeadphones(wearNow);
     engine3d?.setHeadphones(wearNow);
     scheduleAgentBubbleLayout();
   } catch {
@@ -2528,7 +2860,7 @@ async function bootstrap(): Promise<void> {
   try {
     tabletActive = await invoke<boolean>('get_tablet_active');
     const useTablet = shouldUseTabletNow();
-    engine.setTabletActive(useTablet);
+    engine?.setTabletActive(useTablet);
     engine3d?.setTabletActive(useTablet);
   } catch {
     // non-Tauri or older backend
@@ -2537,17 +2869,17 @@ async function bootstrap(): Promise<void> {
   await listen<{ active?: boolean; source?: string | null }>('kuro-tablet-active', (ev) => {
     tabletActive = Boolean(ev.payload?.active);
     const useTablet = shouldUseTabletNow();
-    engine.setTabletActive(useTablet);
+    engine?.setTabletActive(useTablet);
     engine3d?.setTabletActive(useTablet);
   });
 
   try {
     gamepadActive = await invoke<boolean>('get_gamepad_active');
     const useGp = shouldUseGamepadNow();
-    engine.setGamepadActive(useGp);
+    engine?.setGamepadActive(useGp);
     engine3d?.setGamepadActive(useGp);
     const wearNow = shouldWearHeadphonesNow();
-    engine.setHeadphones(wearNow);
+    engine?.setHeadphones(wearNow);
     engine3d?.setHeadphones(wearNow);
     scheduleAgentBubbleLayout();
   } catch {
@@ -2570,16 +2902,16 @@ async function bootstrap(): Promise<void> {
     gamepadActive = Boolean(p.active);
     if (gamepadActive !== prevActive) {
       const useGp = shouldUseGamepadNow();
-      engine.setGamepadActive(useGp);
+      engine?.setGamepadActive(useGp);
       engine3d?.setGamepadActive(useGp);
       const wearNow = shouldWearHeadphonesNow();
-      engine.setHeadphones(wearNow);
+      engine?.setHeadphones(wearNow);
       engine3d?.setHeadphones(wearNow);
     }
     if (shouldUseGamepadNow()) {
       agentCompanion.notifyRealUserInput();
       if (active3d && engine3d) engine3d.onGamepadState(p);
-      else engine.onGamepadState(p);
+      else engine?.onGamepadState(p);
     }
   });
 
@@ -2587,9 +2919,9 @@ async function bootstrap(): Promise<void> {
     gameActive = Boolean(ev.payload?.active);
     gpuEcoActive = Boolean(ev.payload?.gpuEco) || gameActive;
     const wearNow = shouldWearHeadphonesNow();
-    engine.setGameActive(gameActive || gpuEcoActive);
+    engine?.setGameActive(gameActive || gpuEcoActive);
     engine3d?.setGameActive(gameActive || gpuEcoActive);
-    engine.setHeadphones(wearNow);
+    engine?.setHeadphones(wearNow);
     engine3d?.setHeadphones(wearNow);
     scheduleAgentBubbleLayout();
 
@@ -2636,7 +2968,7 @@ async function bootstrap(): Promise<void> {
         if (treatModeActive && performance.now() - lastTreatDomMoveAt > 60) {
           lastTreatClientX = cx;
           lastTreatClientY = cy;
-          getActiveTreatEngine().setTreatPointer(cx, cy, treatPointerDown);
+          getActiveTreatEngine()?.setTreatPointer(cx, cy, treatPointerDown);
         }
         syncKeyboardHoverCursor(hitTestClickableKey(cx, cy, altOverride) !== null);
         if (
@@ -2675,7 +3007,7 @@ async function bootstrap(): Promise<void> {
       prevNearLocalGaze;
     if (needsWindowCursor) {
       if (active3d && engine3d) engine3d.onWindowCursor(c.relX, c.relY, c.overCat);
-      else engine.onWindowCursor(c.relX, c.relY, c.overCat);
+      else engine?.onWindowCursor(c.relX, c.relY, c.overCat);
     }
 
     prevInsideWindow = handledInside;
@@ -2705,11 +3037,11 @@ async function bootstrap(): Promise<void> {
       const zone =
         active3d && engine3d
           ? engine3d.hitTestCatZoneAtClientPoint(e.clientX, e.clientY)
-          : engine.hitTestCatZoneAtClientPoint(e.clientX, e.clientY);
+          : engine?.hitTestCatZoneAtClientPoint(e.clientX, e.clientY) ?? null;
       const interactive = !settings.clickThroughLocked || altOverride || e.altKey;
       const overCat = interactive && zone !== null;
       if (active3d && engine3d) engine3d.onWindowCursor(relX, relY, overCat);
-      else engine.onWindowCursor(relX, relY, overCat);
+      else engine?.onWindowCursor(relX, relY, overCat);
       if (overCat !== lastPetHover) {
         lastPetHover = overCat;
         canvas.classList.toggle('pet-hover', overCat);
@@ -2719,7 +3051,7 @@ async function bootstrap(): Promise<void> {
     window.addEventListener('mouseleave', () => {
       if (performance.now() - lastBackendCursorAt < 500) return;
       if (active3d && engine3d) engine3d.onWindowCursor(-1, -1, false);
-      else engine.onWindowCursor(-1, -1, false);
+      else engine?.onWindowCursor(-1, -1, false);
       if (lastPetHover) {
         lastPetHover = false;
         canvas.classList.remove('pet-hover');
@@ -2732,8 +3064,8 @@ async function bootstrap(): Promise<void> {
     lastPointerClientX = e.clientX;
     lastPointerClientY = e.clientY;
     if (tailPickerOpen) {
-      const hit = engine.hitTestKeyAtClientPoint(e.clientX, e.clientY);
-      engine.setTailPickerHover(hit ? hit.id : null);
+      const hit = engine?.hitTestKeyAtClientPoint(e.clientX, e.clientY) ?? null;
+      engine?.setTailPickerHover(hit ? hit.id : null);
       canvas.classList.toggle('tail-key-hover', Boolean(hit));
       syncKeyboardHoverCursor(false);
       return;
@@ -2757,7 +3089,7 @@ async function bootstrap(): Promise<void> {
     syncKeyboardHoverCursor(false);
     engine3d?.onNameTagPointerMove(-9999, -9999);
     if (tailPickerOpen) {
-      engine.setTailPickerHover(null);
+      engine?.setTailPickerHover(null);
       canvas.classList.remove('tail-key-hover');
     }
   };
@@ -2802,16 +3134,16 @@ async function bootstrap(): Promise<void> {
     // Let backend `start_pet_drag` (Win/macOS) or `wait_linux_drag_end` (Linux X11) atomically read & clear
     // `state.peek_edge` so `pulled_from_edge` suppression has zero IPC race conditions.
     const wasPeeking =
-      engine.getPeekEdge() !== 'none' || (engine3d?.getPeekEdge() ?? 'none') !== 'none';
-    engine.setPeekPreview('none');
-    engine3d?.setPeekPreview('none');
+      currentPeekEdge !== 'none' ||
+      (engine?.getPeekEdge() ?? 'none') !== 'none' ||
+      (engine3d?.getPeekEdge() ?? 'none') !== 'none';
+    setAllPeekPreview('none');
     if (wasPeeking) {
-      engine.setPeekEdge('none');
-      engine3d?.setPeekEdge('none');
+      setAllPeekEdge('none');
       scheduleAgentBubbleLayout();
     }
     if (active3d && engine3d) engine3d.setDragging(true);
-    else engine.setDragging(true);
+    else engine?.setDragging(true);
     if (!privacyActive) syncPetInteractionToLive({ kind: 'drag', active: true });
     let usedFallbackDrag = false;
     try {
@@ -2849,9 +3181,9 @@ async function bootstrap(): Promise<void> {
       lastDragGlobalY = null;
       canvas.classList.remove('pet-dragging');
       canvas3d.classList.remove('pet-dragging');
-      engine.setDragging(false);
+      engine?.setDragging(false);
       engine3d?.setDragging(false);
-      engine.onMouseUp('left');
+      engine?.onMouseUp('left');
       engine3d?.onMouseUp('left');
       syncPetInteractionToLive({ kind: 'drag', active: false });
       if (usedFallbackDrag) {
@@ -2860,8 +3192,7 @@ async function bootstrap(): Promise<void> {
       void invoke<string>('sync_peek_edge_after_drag')
         .then((raw) => {
           const edge: PeekEdge = raw === 'left' || raw === 'right' ? raw : 'none';
-          engine.setPeekEdge(edge);
-          engine3d?.setPeekEdge(edge);
+          setAllPeekEdge(edge);
           scheduleAgentBubbleLayout();
           return invoke('save_window_pos');
         })
@@ -2882,11 +3213,11 @@ async function bootstrap(): Promise<void> {
       lastTreatDomMoveAt = performance.now();
       lastTreatClientX = e.clientX;
       lastTreatClientY = e.clientY;
-      getActiveTreatEngine().setTreatPointer(e.clientX, e.clientY, true);
+      getActiveTreatEngine()?.setTreatPointer(e.clientX, e.clientY, true);
       return;
     }
     if (tailPickerOpen) {
-      const hit = engine.hitTestKeyAtClientPoint(e.clientX, e.clientY);
+      const hit = engine?.hitTestKeyAtClientPoint(e.clientX, e.clientY) ?? null;
       if (hit) {
         e.preventDefault();
         e.stopPropagation();
@@ -2958,11 +3289,11 @@ async function bootstrap(): Promise<void> {
       const hitTag =
         active3d && engine3d
           ? engine3d.hitTestNameTagAtClientPoint(downX, downY)
-          : engine.hitTestNameTagAtClientPoint(downX, downY);
+          : engine?.hitTestNameTagAtClientPoint(downX, downY) ?? false;
       const zone =
         active3d && engine3d
           ? engine3d.hitTestCatZoneAtClientPoint(downX, downY)
-          : engine.hitTestCatZoneAtClientPoint(downX, downY);
+          : engine?.hitTestCatZoneAtClientPoint(downX, downY) ?? null;
       if (!hitTag && zone !== 'nose' && zone !== 'tail') {
         await runPetWindowDrag();
         return;
@@ -3133,9 +3464,8 @@ async function bootstrap(): Promise<void> {
   canvas3dContextMenuListener = handleCanvasContextMenu;
   canvas.addEventListener('contextmenu', handleCanvasContextMenu);
   const handleCanvasDblClick = () => {
-    if (engine.getPeekEdge() !== 'none' || (engine3d?.getPeekEdge() ?? 'none') !== 'none') {
-      engine.setPeekEdge('none');
-      engine3d?.setPeekEdge('none');
+    if (currentPeekEdge !== 'none' || (engine?.getPeekEdge() ?? 'none') !== 'none' || (engine3d?.getPeekEdge() ?? 'none') !== 'none') {
+      setAllPeekEdge('none');
       scheduleAgentBubbleLayout();
       void invoke('set_peek_edge', { edge: 'none' }).catch(() => {});
     }
@@ -3143,6 +3473,23 @@ async function bootstrap(): Promise<void> {
   canvas3dDblClickListener = handleCanvasDblClick;
   canvas.addEventListener('dblclick', handleCanvasDblClick);
   bindCanvas3dListeners(canvas3d);
+
+  // Cross-platform browser accelerator blocker (macOS WKWebView & Linux WebKitGTK lack Windows SetAreBrowserAcceleratorKeysEnabled)
+  window.addEventListener(
+    'keydown',
+    (e) => {
+      if (tailPickerOpen) return;
+      const k = e.key.toLowerCase();
+      const mod = e.ctrlKey || e.metaKey;
+      const isReload = e.key === 'F5' || (mod && k === 'r');
+      const isBrowserChrome = mod && (k === 'p' || k === 'f' || k === 'g' || k === '+' || k === '-' || k === '=' || k === '0');
+      const isHistoryNav = e.altKey && !mod && (e.key === 'ArrowLeft' || e.key === 'ArrowRight');
+      if (isReload || isBrowserChrome || isHistoryNav) {
+        e.preventDefault();
+      }
+    },
+    true,
+  );
 
   // Side menu window auto-closes on its own focus loss; do NOT close on main blur (clicking the menu blurs main!)
   window.addEventListener('keydown', (e) => {
@@ -3174,6 +3521,7 @@ async function bootstrap(): Promise<void> {
     }
     const flush = () => {
       nameTagDebounceTimer = null;
+      if (!nameTagInputEl) return;
       const curId = (settings.catBreed || 'black').trim();
       if (curId === 'dafeiyu') return;
       const activeCat = catList.find((c) => c.id === curId) ?? catList[0];
@@ -3197,7 +3545,7 @@ async function bootstrap(): Promise<void> {
       const patch: Partial<AppSettings> = {
         catNameTags: {
           ...(settings.catNameTags ?? {}),
-          [curId]: { name: clean, material: curEntry.material },
+          [curId]: { ...curEntry, name: clean },
         },
       };
       if (clean.length > 0 && curCollar === 'none') {
@@ -3212,40 +3560,51 @@ async function bootstrap(): Promise<void> {
     }
   };
 
+  bindInlineMenuActionListeners = () => {
+  nameTagSwitch?.addEventListener('change', () => {
+    const id = settings.catBreed || 'black';
+    const cat = catList.find((c) => c.id === id);
+    const entry = resolveCatNameTagEntry(id, settings.catNameTags, cat?.name, cat?.builtin !== false);
+    void applySettingsPatch({
+      catNameTags: { ...settings.catNameTags, [id]: { ...entry, hidden: !nameTagSwitch?.checked } },
+    });
+  });
+
   if (nameTagInputEl) {
-    nameTagInputEl.addEventListener('compositionstart', () => {
+    const input = nameTagInputEl;
+    input.addEventListener('compositionstart', () => {
       nameTagComposing = true;
     });
-    nameTagInputEl.addEventListener('compositionend', () => {
+    input.addEventListener('compositionend', () => {
       nameTagComposing = false;
       commitFallbackNameTagInput(true);
     });
-    nameTagInputEl.addEventListener('input', () => {
+    input.addEventListener('input', () => {
       if (nameTagComposing) {
         if (nameTagClearBtnEl) {
-          nameTagClearBtnEl.classList.toggle('hidden', nameTagInputEl.value.trim().length === 0);
+          nameTagClearBtnEl.classList.toggle('hidden', input.value.trim().length === 0);
         }
         return;
       }
       commitFallbackNameTagInput(false);
     });
-    nameTagInputEl.addEventListener('blur', () => {
+    input.addEventListener('blur', () => {
       if (nameTagComposing) return;
-      const clean = sanitizeTagName(nameTagInputEl.value);
-      nameTagInputEl.value = clean;
+      const clean = sanitizeTagName(input.value);
+      input.value = clean;
       commitFallbackNameTagInput(true);
     });
-    nameTagInputEl.addEventListener('keydown', (e) => {
+    input.addEventListener('keydown', (e) => {
       if (e.key === 'Enter' && !e.isComposing && !nameTagComposing) {
         e.preventDefault();
-        const clean = sanitizeTagName(nameTagInputEl.value);
-        nameTagInputEl.value = clean;
+        const clean = sanitizeTagName(input.value);
+        input.value = clean;
         commitFallbackNameTagInput(true);
-        nameTagInputEl.blur();
+        input.blur();
       } else if (e.key === 'Escape') {
         e.stopPropagation();
         if (!e.isComposing && !nameTagComposing) {
-          nameTagInputEl.blur();
+          input.blur();
         }
       }
     });
@@ -3274,13 +3633,13 @@ async function bootstrap(): Promise<void> {
       void applySettingsPatch({
         catNameTags: {
           ...(settings.catNameTags ?? {}),
-          [curId]: { name: '', material: curEntry.material },
+          [curId]: { ...curEntry, name: '' },
         },
       });
     });
   }
 
-  menuEl.addEventListener('click', (e) => {
+  menuEl?.addEventListener('click', (e) => {
     const target = (e.target as HTMLElement).closest<HTMLElement>(
       '[data-action], [data-scale], [data-breed], [data-rendermode], [data-collar], [data-tagmat], [data-headphonemode], [data-tabletmode], [data-gamepadmode], [data-eyegazemode], [data-kblayout], [data-kborient], [data-pointer], [data-finish], [data-tailmode], [data-fpscap], [data-lang]',
     );
@@ -3354,7 +3713,7 @@ async function bootstrap(): Promise<void> {
         void applySettingsPatch({
           catNameTags: {
             ...(settings.catNameTags ?? {}),
-            [curId]: { name: curEntry.name, material: tagMatAttr },
+            [curId]: { ...curEntry, material: tagMatAttr },
           },
         });
       }
@@ -3529,6 +3888,7 @@ async function bootstrap(): Promise<void> {
         break;
     }
   });
+  };
 
   // On Windows 7/8 (where Microsoft WebView2 does not support DirectComposition alpha),
   // stream the live 2D Canvas RGBA pixels via zero-copy binary IPC to a native Win32
@@ -3671,7 +4031,10 @@ async function bootstrap(): Promise<void> {
         });
       };
 
-      engine.onAfterRender = presentWin7Frame;
+      win7AfterRenderHook = presentWin7Frame;
+      if (engine) {
+        engine.onAfterRender = presentWin7Frame;
+      }
       // Kick initial presentation immediately & keep overlay bounds in sync if toast/menu resizes
       setTimeout(presentWin7Frame, 30);
       setInterval(() => syncWin7Overlay(false), 200);

@@ -44,16 +44,31 @@ object KuroI18n {
 
     fun skinName(ctx: Context, id: String): String = t(ctx, "skin.$id")
 
+    private fun appVersionTag(ctx: Context): String {
+        return try {
+            @Suppress("DEPRECATION")
+            val vn = ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName
+            if (!vn.isNullOrBlank()) "v$vn" else "v5.1.7"
+        } catch (_: Throwable) {
+            "v5.1.7"
+        }
+    }
+
     fun t(ctx: Context, key: String): String {
         val loc = resolveLocale(ctx)
-        return STRINGS[loc]?.get(key)
+        val raw = STRINGS[loc]?.get(key)
             ?: STRINGS["en-US"]?.get(key)
             ?: STRINGS["zh-CN"]?.get(key)
             ?: key
+        return if (key == "subtitle" && raw.contains("{ver}")) {
+            raw.replace("{ver}", appVersionTag(ctx))
+        } else {
+            raw
+        }
     }
 
     private val ZH_CN = mapOf(
-        "subtitle" to "v5.1.5 · 透明悬浮打字桌宠 · 免费开源",
+        "subtitle" to "{ver} · 透明悬浮打字桌宠 · 免费开源",
         "skins_badge" to "7款皮肤",
         "waking" to "🐈‍⬛ 正在唤醒小黑猫...",
         "preview_hint" to "实时预览 · 点键盘敲键 / 摸头 / 喂猫条",
@@ -77,7 +92,7 @@ object KuroI18n {
         "render_3d" to "3D 立体",
         "render_3d_flat" to "3D 扁平",
         "render_2d" to "2D 轻量",
-        "label_collar" to "小猫项圈（3D）",
+        "label_collar" to "小猫项圈",
         "collar_none" to "无",
         "collar_red" to "红",
         "collar_blue" to "蓝",
@@ -87,6 +102,9 @@ object KuroI18n {
         "treat_tuna" to "🐟 金枪鱼",
         "treat_salmon" to "🧡 三文鱼",
         "treat_chicken" to "🍗 鸡肉",
+        "treat_bonito" to "🌊 鲣鱼",
+        "sw_nametag_title" to "🐟 小鱼猫牌",
+        "sw_nametag_desc" to "关闭后仅保留项圈与铃铛（按每只猫独立记忆）",
         "btn_feed_start" to "开始喂猫条",
         "btn_feed_stop" to "结束喂食",
         "toast_treat_dafeiyu" to "大肥鱼不吃猫条，先切回任意猫咪吧",
@@ -159,7 +177,7 @@ object KuroI18n {
     )
 
     private val ZH_TW = mapOf(
-        "subtitle" to "v5.1.5 · 透明懸浮打字桌寵 · 免費開源",
+        "subtitle" to "{ver} · 透明懸浮打字桌寵 · 免費開源",
         "skins_badge" to "7款外觀",
         "waking" to "🐈‍⬛ 正在喚醒小黑貓...",
         "preview_hint" to "即時預覽 · 點鍵盤敲鍵 / 摸頭 / 餵貓條",
@@ -183,7 +201,7 @@ object KuroI18n {
         "render_3d" to "3D 立體",
         "render_3d_flat" to "3D 扁平",
         "render_2d" to "2D 輕量",
-        "label_collar" to "小貓項圈（3D）",
+        "label_collar" to "小貓項圈",
         "collar_none" to "無",
         "collar_red" to "紅",
         "collar_blue" to "藍",
@@ -193,6 +211,9 @@ object KuroI18n {
         "treat_tuna" to "🐟 鮪魚",
         "treat_salmon" to "🧡 鮭魚",
         "treat_chicken" to "🍗 雞肉",
+        "treat_bonito" to "🌊 鰹魚",
+        "sw_nametag_title" to "🐟 小魚貓牌",
+        "sw_nametag_desc" to "關閉後僅保留項圈與鈴鐺（依每隻貓獨立記憶）",
         "btn_feed_start" to "開始餵貓條",
         "btn_feed_stop" to "結束餵食",
         "toast_treat_dafeiyu" to "大肥魚不吃貓條，先切回任意貓咪吧",
@@ -265,7 +286,7 @@ object KuroI18n {
     )
 
     private val EN_US = mapOf(
-        "subtitle" to "v5.1.5 · Transparent Typing Overlay Pet · Open Source",
+        "subtitle" to "{ver} · Transparent Typing Overlay Pet · Open Source",
         "skins_badge" to "7 Skins",
         "waking" to "🐈‍⬛ Waking KuroCat...",
         "preview_hint" to "Live Preview · Tap keys, pet head, or feed treat",
@@ -289,7 +310,7 @@ object KuroI18n {
         "render_3d" to "3D",
         "render_3d_flat" to "3D Flat",
         "render_2d" to "2D Lite",
-        "label_collar" to "Cat Collar (3D)",
+        "label_collar" to "Cat Collar",
         "collar_none" to "None",
         "collar_red" to "Red",
         "collar_blue" to "Blue",
@@ -299,6 +320,9 @@ object KuroI18n {
         "treat_tuna" to "🐟 Tuna",
         "treat_salmon" to "🧡 Salmon",
         "treat_chicken" to "🍗 Chicken",
+        "treat_bonito" to "🌊 Bonito",
+        "sw_nametag_title" to "🐟 Fish Name Tag",
+        "sw_nametag_desc" to "Turn off to wear collar & bell only (saved per cat)",
         "btn_feed_start" to "Feed Treat",
         "btn_feed_stop" to "Stop Feeding",
         "toast_treat_dafeiyu" to "Switch to a cat skin to feed treats!",
@@ -371,7 +395,7 @@ object KuroI18n {
     )
 
     private val JA_JP = EN_US + mapOf(
-        "subtitle" to "v5.1.5 · 透過タイピングデスクトップペット · 無料オープンソース",
+        "subtitle" to "{ver} · 透過タイピングデスクトップペット · 無料オープンソース",
         "skins_badge" to "7種類",
         "waking" to "🐈‍⬛ 黒猫を起こしています...",
         "preview_hint" to "プレビュー · キー押下 / なでる / おやつ",
@@ -393,7 +417,7 @@ object KuroI18n {
         "render_3d" to "3D 立体",
         "render_3d_flat" to "3D フラット",
         "render_2d" to "2D 軽量",
-        "label_collar" to "首輪（3D）",
+        "label_collar" to "首輪",
         "collar_none" to "なし",
         "collar_red" to "赤",
         "collar_blue" to "青",
@@ -403,6 +427,9 @@ object KuroI18n {
         "treat_tuna" to "🐟 まぐろ",
         "treat_salmon" to "🧡 サーモン",
         "treat_chicken" to "🍗 チキン",
+        "treat_bonito" to "🌊 かつお",
+        "sw_nametag_title" to "🐟 お魚ネームタグ",
+        "sw_nametag_desc" to "オフにすると首輪と鈴のみ表示（猫ごとに保存）",
         "btn_feed_start" to "おやつをあげる",
         "btn_feed_stop" to "終了",
         "card_style" to "キーボード配列・向き・サイズ",
@@ -448,7 +475,7 @@ object KuroI18n {
     )
 
     private val KO_KR = EN_US + mapOf(
-        "subtitle" to "v5.1.5 · 투명 타이핑 오버레이 펫 · 무료 오픈소스",
+        "subtitle" to "{ver} · 투명 타이핑 오버레이 펫 · 무료 오픈소스",
         "skins_badge" to "스킨 7종",
         "waking" to "🐈‍⬛ 검은 고양이 깨우는 중...",
         "preview_hint" to "실시간 미리보기 · 키보드 탭 / 쓰다듬기 / 간식",
@@ -468,7 +495,7 @@ object KuroI18n {
         "render_3d" to "3D 입체",
         "render_3d_flat" to "3D 플랫",
         "render_2d" to "2D 라이트",
-        "label_collar" to "목걸이 (3D)",
+        "label_collar" to "목걸이",
         "collar_none" to "없음",
         "collar_red" to "빨강",
         "collar_blue" to "파랑",
@@ -478,6 +505,9 @@ object KuroI18n {
         "treat_tuna" to "🐟 참치",
         "treat_salmon" to "🧡 연어",
         "treat_chicken" to "🍗 닭고기",
+        "treat_bonito" to "🌊 가다랑어",
+        "sw_nametag_title" to "🐟 물고기 이름표",
+        "sw_nametag_desc" to "끄면 목걸이와 방울만 표시 (고양이별 저장)",
         "btn_feed_start" to "간식 주기",
         "btn_feed_stop" to "그만 주기",
         "card_style" to "키보드 배열 · 방향 · 크기",
@@ -521,7 +551,7 @@ object KuroI18n {
     )
 
     private val ES_ES = EN_US + mapOf(
-        "subtitle" to "v5.1.5 · Mascota flotante transparente · Código abierto",
+        "subtitle" to "{ver} · Mascota flotante transparente · Código abierto",
         "skins_badge" to "7 Aspectos",
         "btn_start" to "🚀 Iniciar mascota flotante",
         "btn_stop" to "⏹ Detener mascota flotante",
@@ -532,8 +562,11 @@ object KuroI18n {
         "btn_ready" to "Listo",
         "card_skin" to "Aspecto, renderizado y premios",
         "label_render" to "Modo de renderizado",
-        "label_collar" to "Collar (3D)",
+        "label_collar" to "Collar",
         "label_treat" to "Dar premio",
+        "treat_bonito" to "🌊 Bonito",
+        "sw_nametag_title" to "🐟 Chapa de pez",
+        "sw_nametag_desc" to "Desactiva para llevar solo el collar y cascabel",
         "btn_feed_start" to "Dar premio",
         "btn_feed_stop" to "Detener",
         "card_style" to "Teclado, orientación y tamaño",
@@ -566,7 +599,7 @@ object KuroI18n {
     )
 
     private val PT_BR = EN_US + mapOf(
-        "subtitle" to "v5.1.5 · Pet flutuante transparente · Código aberto",
+        "subtitle" to "{ver} · Pet flutuante transparente · Código aberto",
         "skins_badge" to "7 Visuais",
         "btn_start" to "🚀 Iniciar pet flutuante",
         "btn_stop" to "⏹ Parar pet flutuante",
@@ -577,8 +610,11 @@ object KuroI18n {
         "btn_ready" to "Pronto",
         "card_skin" to "Aparência, render e petisco",
         "label_render" to "Modo de renderização",
-        "label_collar" to "Coleira (3D)",
+        "label_collar" to "Coleira",
         "label_treat" to "Dar petisco",
+        "treat_bonito" to "🌊 Bonito",
+        "sw_nametag_title" to "🐟 Plaquinha de peixe",
+        "sw_nametag_desc" to "Desative para usar apenas a coleira e guizo",
         "btn_feed_start" to "Dar petisco",
         "btn_feed_stop" to "Parar",
         "card_style" to "Teclado, orientação e tamanho",
@@ -611,7 +647,7 @@ object KuroI18n {
     )
 
     private val RU_RU = EN_US + mapOf(
-        "subtitle" to "v5.1.5 · Прозрачный питомец поверх окон · Open Source",
+        "subtitle" to "{ver} · Прозрачный питомец поверх окон · Open Source",
         "skins_badge" to "7 скинов",
         "btn_start" to "🚀 Запустить питомца",
         "btn_stop" to "⏹ Остановить питомца",
@@ -622,8 +658,11 @@ object KuroI18n {
         "btn_ready" to "Готово",
         "card_skin" to "Внешний вид, рендер и лакомство",
         "label_render" to "Режим рендера",
-        "label_collar" to "Ошейник (3D)",
+        "label_collar" to "Ошейник",
         "label_treat" to "Покормить лакомством",
+        "treat_bonito" to "🌊 Тунец-бонито",
+        "sw_nametag_title" to "🐟 Жетон-рыбка",
+        "sw_nametag_desc" to "Отключите, чтобы оставить только ошейник с бубенчиком",
         "btn_feed_start" to "Покормить",
         "btn_feed_stop" to "Завершить",
         "card_style" to "Клавиатура, ориентация и размер",
@@ -657,7 +696,7 @@ object KuroI18n {
     )
 
     private val DE_DE = EN_US + mapOf(
-        "subtitle" to "v5.1.5 · Transparentes Overlay-Haustier · Open Source",
+        "subtitle" to "{ver} · Transparentes Overlay-Haustier · Open Source",
         "skins_badge" to "7 Skins",
         "btn_start" to "🚀 Haustier starten",
         "btn_stop" to "⏹ Haustier stoppen",
@@ -668,8 +707,11 @@ object KuroI18n {
         "btn_ready" to "Bereit",
         "card_skin" to "Aussehen, Render & Leckerli",
         "label_render" to "Render-Modus",
-        "label_collar" to "Halsband (3D)",
+        "label_collar" to "Halsband",
         "label_treat" to "Leckerli füttern",
+        "treat_bonito" to "🌊 Bonito",
+        "sw_nametag_title" to "🐟 Fisch-Namensmarke",
+        "sw_nametag_desc" to "Ausschalten, um nur Halsband & Glöckchen zu tragen",
         "btn_feed_start" to "Füttern",
         "btn_feed_stop" to "Beenden",
         "card_style" to "Tastatur, Ausrichtung & Größe",

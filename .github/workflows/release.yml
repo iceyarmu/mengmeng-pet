@@ -7,6 +7,10 @@ on:
       - 'v*'
   workflow_dispatch:
     inputs:
+      windows_only:
+        description: 'Only build Windows x64 package'
+        type: boolean
+        default: false
       linux_only:
         description: 'Only build Linux (x86_64 + ARM64) packages'
         type: boolean
@@ -15,13 +19,23 @@ on:
         description: 'Only build macOS Universal (10.15+) packages'
         type: boolean
         default: false
+      signpath_policy:
+        description: 'SignPath Windows signing policy (auto = release-signing on v* tags, test-signing on manual dispatch)'
+        type: choice
+        options:
+          - auto
+          - test-signing
+          - release-signing
+          - none
+        default: auto
       release_tag:
-        description: 'Optional tag label for artifact naming (e.g. v4.7.0)'
+        description: 'Optional tag label for artifact naming (e.g. v5.1.7)'
         type: string
         default: ''
 
 permissions:
   contents: write
+  actions: read
 
 env:
   MAIN_BUILD_TAG: main-${{ github.run_number }}
@@ -51,18 +65,162 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Build Tauri app (Windows x64 - 65% Classic Installer)
-        run: npm run tauri -- build --bundles nsis
+      - name: Resolve SignPath signing policy
+        id: signpath_cfg
+        shell: pwsh
+        env:
+          SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+          SIGNPATH_RELEASE_ENABLED: ${{ vars.SIGNPATH_RELEASE_ENABLED }}
+          INPUT_POLICY: ${{ inputs.signpath_policy }}
+          GITHUB_REF: ${{ github.ref }}
+        run: |
+          $hasToken = -not [string]::IsNullOrWhiteSpace($env:SIGNPATH_API_TOKEN)
+          $releaseEnabled = ($env:SIGNPATH_RELEASE_ENABLED -eq 'true')
+          $policy = if ([string]::IsNullOrWhiteSpace($env:INPUT_POLICY) -or $env:INPUT_POLICY -eq 'auto') {
+            if ($env:GITHUB_REF -like 'refs/tags/v*') {
+              if ($releaseEnabled) { 'release-signing' } else { 'none' }
+            } elseif ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch') {
+              'test-signing'
+            } else {
+              'none'
+            }
+          } else {
+            $env:INPUT_POLICY
+          }
+          $enabled = ($hasToken -and $policy -ne 'none')
+          "enabled=$($enabled.ToString().ToLower())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "policy=$policy" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          Write-Host "SignPath config: enabled=$enabled policy=$policy hasToken=$hasToken releaseEnabled=$releaseEnabled"
+
+      - name: Build Tauri app binary (Windows x64)
+        run: npm run tauri -- build --no-bundle
+
+      - name: Upload unsigned Windows executable for SignPath
+        if: steps.signpath_cfg.outputs.enabled == 'true'
+        id: upload-unsigned-exe
+        uses: actions/upload-artifact@v4
+        with:
+          name: kurocat-windows-x64-unsigned-exe
+          path: src-tauri/target/release/KuroCat.exe
+          retention-days: 1
+
+      - name: Sign Windows executable with SignPath
+        if: steps.signpath_cfg.outputs.enabled == 'true'
+        id: sign-exe
+        uses: SignPath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: fdef69d3-799e-4659-8742-3d7031f38376
+          project-slug: KuroCat
+          signing-policy-slug: ${{ steps.signpath_cfg.outputs.policy }}
+          artifact-configuration-slug: windows-zip
+          github-artifact-id: ${{ steps.upload-unsigned-exe.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: signed-exe
+
+      - name: Apply and verify signed Windows executable
+        if: steps.signpath_cfg.outputs.enabled == 'true'
+        shell: pwsh
+        env:
+          SIGNPATH_POLICY: ${{ steps.signpath_cfg.outputs.policy }}
+        run: |
+          $signed = Get-ChildItem -Path "signed-exe" -Filter "KuroCat.exe" -Recurse | Select-Object -First 1
+          if (-not $signed) {
+            Write-Error "Signed KuroCat.exe not found under signed-exe/"
+            Get-ChildItem -Path "signed-exe" -Recurse | Format-Table FullName, Length
+            exit 1
+          }
+          Copy-Item -Force $signed.FullName "src-tauri/target/release/KuroCat.exe"
+          $sig = Get-AuthenticodeSignature "src-tauri/target/release/KuroCat.exe"
+          Write-Host "KuroCat.exe signature: Status=$($sig.Status) Subject=$($sig.SignerCertificate.Subject) Thumbprint=$($sig.SignerCertificate.Thumbprint)"
+          if ($null -eq $sig.SignerCertificate -or $sig.Status -eq 'NotSigned' -or $sig.Status -eq 'HashMismatch') {
+            Write-Error "Invalid Authenticode signature on KuroCat.exe: $($sig.Status) - $($sig.StatusMessage)"
+            exit 1
+          }
+          if ($env:SIGNPATH_POLICY -eq 'release-signing' -and $sig.Status -ne 'Valid') {
+            Write-Error "Release signature on KuroCat.exe must be Valid, got $($sig.Status): $($sig.StatusMessage)"
+            exit 1
+          }
+
+      - name: Bundle Windows NSIS installer (preserving signed KuroCat.exe)
+        run: npm run tauri -- bundle --bundles nsis --no-binary-patching
 
       - name: Rename Windows installer asset
         shell: pwsh
+        env:
+          INPUT_TAG: ${{ inputs.release_tag }}
         run: |
-          $tag = if ($env:GITHUB_EVENT_NAME -eq 'push' -and $env:GITHUB_REF -eq 'refs/heads/main') { $env:MAIN_BUILD_TAG }
-                 elseif ($env:GITHUB_REF_NAME -match '^v') { $env:GITHUB_REF_NAME } else { 'latest' }
+          $tag = if ($env:GITHUB_EVENT_NAME -eq 'push' -and $env:GITHUB_REF -eq 'refs/heads/main') {
+            $env:MAIN_BUILD_TAG
+          } elseif (-not [string]::IsNullOrWhiteSpace($env:INPUT_TAG)) {
+            $env:INPUT_TAG
+          } elseif ($env:GITHUB_REF_NAME -match '^v') {
+            $env:GITHUB_REF_NAME
+          } else {
+            "v$(node -p "require('./package.json').version")"
+          }
           $ver = $tag.TrimStart('v')
           $nsis = Get-ChildItem "src-tauri/target/release/bundle/nsis/*-setup.exe" | Select-Object -First 1
-          if (!$nsis) { throw 'Windows NSIS installer missing' }
-          Copy-Item $nsis.FullName "KuroCat-$ver-x64-setup.exe"
+          if (-not $nsis) {
+            Write-Error "NSIS installer not found under src-tauri/target/release/bundle/nsis/"
+            exit 1
+          }
+          Copy-Item -Force $nsis.FullName "KuroCat-$ver-x64-setup.exe"
+          Write-Host "Prepared installer: KuroCat-$ver-x64-setup.exe"
+
+      - name: Upload unsigned Windows NSIS installer for SignPath
+        if: steps.signpath_cfg.outputs.enabled == 'true'
+        id: upload-unsigned-installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: kurocat-windows-x64-unsigned-installer
+          path: KuroCat-*-x64-setup.exe
+          retention-days: 1
+
+      - name: Sign Windows NSIS installer with SignPath
+        if: steps.signpath_cfg.outputs.enabled == 'true'
+        id: sign-installer
+        uses: SignPath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: fdef69d3-799e-4659-8742-3d7031f38376
+          project-slug: KuroCat
+          signing-policy-slug: ${{ steps.signpath_cfg.outputs.policy }}
+          artifact-configuration-slug: windows-zip
+          github-artifact-id: ${{ steps.upload-unsigned-installer.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: signed-installer
+
+      - name: Apply and verify signed Windows NSIS installer
+        if: steps.signpath_cfg.outputs.enabled == 'true'
+        shell: pwsh
+        env:
+          SIGNPATH_POLICY: ${{ steps.signpath_cfg.outputs.policy }}
+        run: |
+          $signed = Get-ChildItem -Path "signed-installer" -Filter "KuroCat-*-x64-setup.exe" -Recurse | Select-Object -First 1
+          if (-not $signed) {
+            Write-Error "Signed installer not found under signed-installer/"
+            Get-ChildItem -Path "signed-installer" -Recurse | Format-Table FullName, Length
+            exit 1
+          }
+          Copy-Item -Force $signed.FullName $signed.Name
+          $sig = Get-AuthenticodeSignature $signed.Name
+          Write-Host "$($signed.Name) signature: Status=$($sig.Status) Subject=$($sig.SignerCertificate.Subject) Thumbprint=$($sig.SignerCertificate.Thumbprint)"
+          if ($null -eq $sig.SignerCertificate -or $sig.Status -eq 'NotSigned' -or $sig.Status -eq 'HashMismatch') {
+            Write-Error "Invalid Authenticode signature on $($signed.Name): $($sig.Status) - $($sig.StatusMessage)"
+            exit 1
+          }
+          if ($env:SIGNPATH_POLICY -eq 'release-signing' -and $sig.Status -ne 'Valid') {
+            Write-Error "Release signature on $($signed.Name) must be Valid, got $($sig.Status): $($sig.StatusMessage)"
+            exit 1
+          }
+          # Re-verify inner KuroCat.exe stayed signed through bundling
+          $exeSig = Get-AuthenticodeSignature "src-tauri/target/release/KuroCat.exe"
+          Write-Host "Post-bundle KuroCat.exe signature: Status=$($exeSig.Status) Thumbprint=$($exeSig.SignerCertificate.Thumbprint)"
+          if ($null -eq $exeSig.SignerCertificate -or $exeSig.Status -eq 'NotSigned' -or $exeSig.Status -eq 'HashMismatch') {
+            Write-Error "Inner KuroCat.exe signature was broken during bundling!"
+            exit 1
+          }
 
       - name: Upload Windows artifacts
         uses: actions/upload-artifact@v4
@@ -81,7 +239,7 @@ jobs:
             KuroCat-*-x64-setup.exe
 
   build-macos:
-    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.linux_only) }}
+    if: ${{ !(github.event_name == 'workflow_dispatch' && (inputs.linux_only || inputs.windows_only)) }}
     runs-on: macos-latest
     steps:
       - name: Checkout repository
@@ -176,7 +334,7 @@ jobs:
       - name: Download desktop installers
         uses: actions/download-artifact@v4
         with:
-          pattern: kurocat-*
+          pattern: "kurocat-{windows-x64,macos-universal}"
           path: packages
           merge-multiple: true
 
@@ -209,7 +367,7 @@ jobs:
           gh release edit "$tag" --draft=false
 
   build-linux:
-    if: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main') && !(github.event_name == 'workflow_dispatch' && inputs.macos_only) }}
+    if: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main') && !(github.event_name == 'workflow_dispatch' && (inputs.macos_only || inputs.windows_only)) }}
     strategy:
       fail-fast: false
       matrix:
@@ -323,7 +481,7 @@ jobs:
             KuroCat-*-linux-${{ matrix.arch }}.AppImage
 
   build-linux-kylin-v10:
-    if: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main') && !(github.event_name == 'workflow_dispatch' && inputs.macos_only) }}
+    if: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main') && !(github.event_name == 'workflow_dispatch' && (inputs.macos_only || inputs.windows_only)) }}
     strategy:
       fail-fast: false
       matrix:
@@ -350,6 +508,8 @@ jobs:
             libgtk-3-dev \
             libwebkit2gtk-4.0-dev \
             libappindicator3-1 \
+            libgl1-mesa-dri \
+            libegl1-mesa \
             xvfb \
             xauth \
             xz-utils
@@ -377,10 +537,10 @@ jobs:
           "$HOME/.cargo/bin/rustc" --version
           "$HOME/.cargo/bin/cargo" --version
 
-      - name: Build frontend dist/
+      - name: Build frontend dist/ (WebGL2 + WebGL1 Linux/Kylin bundle)
         run: |
           npm ci
-          npm run build
+          npm run build:linux
 
       - name: Run Kylin V10 Rust unit tests
         run: cargo test --manifest-path src-kylin/Cargo.toml
@@ -401,13 +561,32 @@ jobs:
           chmod +x scripts/build-kylin-v10-deb.sh
           bash scripts/build-kylin-v10-deb.sh "$TAG" "${{ matrix.arch }}"
 
-      - name: Headless Xvfb runtime smoke test
+      - name: Headless Xvfb runtime smoke test (live WebKitGTK-4.0 3D WebGL + software fallback)
         run: |
+          echo "=== [Smoke 1/2] Live WebGL 3D on WebKitGTK-4.0 (Mesa llvmpipe) ==="
+          rm -rf /tmp/kurocat-smoke-3d
+          mkdir -p /tmp/kurocat-smoke-3d
+          timeout 12 xvfb-run -a -s "-screen 0 1280x720x24 +extension GLX" \
+            env XDG_CONFIG_HOME=/tmp/kurocat-smoke-3d LIBGL_ALWAYS_SOFTWARE=1 KUROCAT_DEVTOOLS=1 \
+            ./src-kylin/target/release/KuroCat > /tmp/kylin-smoke-3d.log 2>&1 || true
+          cat /tmp/kylin-smoke-3d.log
+          grep -q 'GTK3 + WebKitGTK-4.0 initialized' /tmp/kylin-smoke-3d.log
+          grep -q 'local bridge listening' /tmp/kylin-smoke-3d.log
+          grep -q '\[KuroCat-3D\] initialized:' /tmp/kylin-smoke-3d.log
+          if grep -q 'THREE.WebGLProgram: Shader Error' /tmp/kylin-smoke-3d.log; then
+            echo "ERROR: WebGL shader compilation error detected!" >&2
+            exit 1
+          fi
+
+          echo "=== [Smoke 2/2] Software-render 2D fallback ==="
+          rm -rf /tmp/kurocat-smoke-sw
+          mkdir -p /tmp/kurocat-smoke-sw
           timeout 8 xvfb-run -a -s "-screen 0 1280x720x24" \
-            env KUROCAT_SOFTWARE_RENDER=1 ./src-kylin/target/release/KuroCat > /tmp/kylin-smoke.log 2>&1 || true
-          cat /tmp/kylin-smoke.log
-          grep -q 'GTK3 + WebKitGTK-4.0 initialized' /tmp/kylin-smoke.log
-          grep -q 'local bridge listening' /tmp/kylin-smoke.log
+            env XDG_CONFIG_HOME=/tmp/kurocat-smoke-sw KUROCAT_SOFTWARE_RENDER=1 \
+            ./src-kylin/target/release/KuroCat > /tmp/kylin-smoke-sw.log 2>&1 || true
+          cat /tmp/kylin-smoke-sw.log
+          grep -q 'GTK3 + WebKitGTK-4.0 initialized' /tmp/kylin-smoke-sw.log
+          grep -q 'local bridge listening' /tmp/kylin-smoke-sw.log
 
       - name: Upload Kylin V10 artifacts
         uses: actions/upload-artifact@v4

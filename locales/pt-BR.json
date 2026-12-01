@@ -5,6 +5,14 @@
     "code": "pt-BR"
   },
   "menu": {
+    "status_bubbles_expanded": "Balões expandidos",
+    "status_bubbles_collapsed": "Balões recolhidos",
+    "collapse_bubbles": "Ocultar",
+    "summary_waiting": "{n} aguardando",
+    "summary_error": "{n} com erro",
+    "summary_done": "{n} concluídas",
+    "summary_running": "{n} em andamento",
+    "summary_join": ", ",
     "header": "🐈‍⬛ KuroCat",
     "close_title": "Fechar menu (Esc)",
     "tab_appearance": "🐱 Mascote",
@@ -60,6 +68,7 @@
     "admin_restart": "Reiniciar como administrador (Jogos)",
     "admin_ready": "✓ Executando como administrador",
     "mac_input_diag": "Diagnóstico de monitoramento de entrada",
+    "wayland_input_hint": "Entrada global Wayland (copiar comando e refazer login)",
     "section_mcp": "Servidor IA e MCP",
     "section_obs": "Fonte OBS",
     "copy_obs_short": "Copiar URL da fonte",
@@ -192,7 +201,12 @@
     "display_primary": "Principal",
     "display_nth": "Monitor {n}"
   },
+  "privacy": {
+    "keys_hidden": "🔒 Senha · teclas ocultas",
+    "keys_hidden_dafeiyu": "🔒 Não vejo nada · teclas ocultas"
+  },
   "breeds": {
+    "xiong-xiong": "🧸 Ursinho",
     "black": "Gato Preto",
     "ragdoll": "Ragdoll",
     "orange-tabby": "Laranja Tigrado",
@@ -216,12 +230,16 @@
     "tail_picker_done": "Concluir",
     "btn_admin": "Modo Admin",
     "game_admin_hint": "Jogo em modo admin · eleve para sincronizar teclas",
+    "wayland_input_hint": "No Wayland, adicione o usuário ao grupo input e faça login novamente",
+    "wayland_copy_cmd": "Copiar cmd",
     "treat_hint_track": "Segure o clique perto da boca · Botão dir./Esc sair",
     "treat_hint_licking": "Lambendo feliz {pct}% 😋",
     "treat_hint_impatient": "💢 Aperte logo! Segure o clique esquerdo",
     "treat_hint_afterglow": "✨ Acabou tudinho! Super feliz 💛"
   },
   "tray": {
+    "status_bubbles_expanded": "Balões expandidos",
+    "status_bubbles_collapsed": "Balões recolhidos",
     "tooltip": "KuroCat",
     "tooltip_admin": "KuroCat (Admin · Pronto para jogos)",
     "open_menu": "Abrir painel de ajustes",

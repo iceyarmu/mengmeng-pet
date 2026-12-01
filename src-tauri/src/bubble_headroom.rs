@@ -476,31 +476,64 @@ fn apply_headroom_on_main(
         clamped_horiz_log,
     )
     .ok_or("Failed to apply macOS bubble headroom")?;
-    let mut guard = holder.0.lock().unwrap();
-    if let Some(exp) = expected_epoch {
-        if exp != guard.epoch {
-            return Ok(BubbleInsetsLog {
+    let stale_result = {
+        let mut guard = holder.0.lock().unwrap();
+        if let Some(exp) = expected_epoch {
+            if exp != guard.epoch {
+                Some(BubbleInsetsLog {
+                    epoch: guard.epoch,
+                    stale: true,
+                    ..guard.log
+                })
+            } else {
+                let actual_log = BubbleInsetsLog {
+                    top,
+                    left,
+                    right,
+                    epoch: guard.epoch,
+                    stale: false,
+                };
+                let actual_phys = BubbleInsetsPhys {
+                    top: (top * dpi).round() as i32,
+                    left: (left * dpi).round() as i32,
+                    right: (right * dpi).round() as i32,
+                };
+                guard.log = actual_log;
+                guard.phys = actual_phys;
+                return Ok(actual_log);
+            }
+        } else {
+            let actual_log = BubbleInsetsLog {
+                top,
+                left,
+                right,
                 epoch: guard.epoch,
-                stale: true,
-                ..guard.log
-            });
+                stale: false,
+            };
+            let actual_phys = BubbleInsetsPhys {
+                top: (top * dpi).round() as i32,
+                left: (left * dpi).round() as i32,
+                right: (right * dpi).round() as i32,
+            };
+            guard.log = actual_log;
+            guard.phys = actual_phys;
+            return Ok(actual_log);
         }
+    };
+    if let Some(stale) = stale_result {
+        // Epoch changed mid-flight (e.g. concurrent scale/layout resize): immediately revert any
+        // expansion we just applied on the main thread so the window frame never leaks stale aprons (#169).
+        if top > 0.0 || left > 0.0 || right > 0.0 {
+            let _ = crate::macos_window::set_window_bubble_insets(
+                &win,
+                (top, left, right),
+                0.0,
+                0.0,
+            );
+        }
+        return Ok(stale);
     }
-    let actual_log = BubbleInsetsLog {
-        top,
-        left,
-        right,
-        epoch: guard.epoch,
-        stale: false,
-    };
-    let actual_phys = BubbleInsetsPhys {
-        top: (top * dpi).round() as i32,
-        left: (left * dpi).round() as i32,
-        right: (right * dpi).round() as i32,
-    };
-    guard.log = actual_log;
-    guard.phys = actual_phys;
-    Ok(actual_log)
+    unreachable!()
 }
 
 #[tauri::command]

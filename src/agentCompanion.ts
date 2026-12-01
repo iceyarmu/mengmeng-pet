@@ -52,11 +52,23 @@ export interface AgentCompanionTarget {
   triggerTailPatDemo?(): void;
 }
 
-// Natural coding keystroke VKs (home-row letters, symbols, space, enter, backspace)
-const CODING_VKS: readonly number[] = [
-  0x41, 0x43, 0x44, 0x45, 0x46, 0x47, 0x49, 0x4c, 0x4d, 0x4e,
-  0x4f, 0x50, 0x52, 0x53, 0x54, 0x55, 0x56, 0x57, 0x58, 0x20,
-  0x20, 0x0d, 0x08, 0xbc, 0xbe,
+// Full-keyboard coding key pools split by left/right paw for natural randomized alternation
+const LEFT_CODING_VKS: readonly number[] = [
+  // Home / core letters (weighted higher)
+  0x41, 0x53, 0x44, 0x46, 0x47, 0x45, 0x52, 0x54, 0x43, 0x56,
+  0x41, 0x53, 0x44, 0x46, 0x45, 0x52, 0x54,
+  // Outer left letters & numbers
+  0x51, 0x57, 0x5a, 0x58, 0x42,
+  0x31, 0x32, 0x33, 0x34, 0x35,
+];
+
+const RIGHT_CODING_VKS: readonly number[] = [
+  // Home / core letters (weighted higher)
+  0x48, 0x4a, 0x4b, 0x4c, 0x49, 0x4f, 0x50, 0x55, 0x4e, 0x4d, 0x59,
+  0x49, 0x4c, 0x4e, 0x4f, 0x50, 0x55,
+  // Code punctuation & numbers (- = [ ] ; ' , . / 6-0)
+  0xba, 0xbc, 0xbe, 0xbf, 0xdb, 0xdd, 0xde, 0xbd, 0xbb,
+  0x36, 0x37, 0x38, 0x39, 0x30,
 ];
 
 export interface BubbleSummaryCounts {
@@ -217,6 +229,10 @@ export class AgentCompanionController {
   private releaseTimers = new Set<number>();
   private heldVirtualVks = new Set<number>();
   private burstRemaining = 0;
+  private burstMinDelayMs = 75;
+  private burstSpanDelayMs = 90;
+  private lastHand: 'L' | 'R' = 'L';
+  private lastVirtualVk = 0;
   private lastSoundAt = 0;
 
   constructor(opts: AgentCompanionOptions) {
@@ -380,11 +396,61 @@ export class AgentCompanionController {
     catAudio.playAgentNotice(kind);
   }
 
+  private resetTypingBurst(): void {
+    this.burstRemaining = 3 + Math.floor(Math.random() * 11);
+    const speedRoll = Math.random();
+    if (speedRoll < 0.35) {
+      // Fast inspired coding flurry
+      this.burstMinDelayMs = 52;
+      this.burstSpanDelayMs = 56;
+    } else if (speedRoll < 0.8) {
+      // Steady natural typing cadence
+      this.burstMinDelayMs = 80;
+      this.burstSpanDelayMs = 82;
+    } else {
+      // Deliberate / careful editing cadence
+      this.burstMinDelayMs = 135;
+      this.burstSpanDelayMs = 95;
+    }
+  }
+
+  private pickNextCodingVk(endOfBurst: boolean): number {
+    if (endOfBurst && Math.random() < 0.32 && !this.heldVirtualVks.has(0x0d)) {
+      this.lastVirtualVk = 0x0d;
+      return 0x0d;
+    }
+    const actionRoll = Math.random();
+    if (actionRoll < 0.08 && this.lastVirtualVk !== 0x20 && !this.heldVirtualVks.has(0x20)) {
+      this.lastVirtualVk = 0x20;
+      return 0x20;
+    }
+    if (actionRoll >= 0.08 && actionRoll < 0.115 && !this.heldVirtualVks.has(0x08)) {
+      this.lastVirtualVk = 0x08;
+      return 0x08;
+    }
+    const nextHand: 'L' | 'R' =
+      Math.random() < 0.68 ? (this.lastHand === 'L' ? 'R' : 'L') : this.lastHand;
+    const pool = nextHand === 'L' ? LEFT_CODING_VKS : RIGHT_CODING_VKS;
+    const allowRepeat = Math.random() < 0.04;
+    let chosen = pool[Math.floor(Math.random() * pool.length)];
+    for (let attempt = 0; attempt < 6; attempt++) {
+      const candidate = pool[Math.floor(Math.random() * pool.length)];
+      if (!this.heldVirtualVks.has(candidate) && (allowRepeat || candidate !== this.lastVirtualVk)) {
+        chosen = candidate;
+        break;
+      }
+    }
+    this.lastHand = nextHand;
+    this.lastVirtualVk = chosen;
+    return chosen;
+  }
+
   private startAutoTyping(): void {
     if (this.autoTyping) return;
     this.autoTyping = true;
-    this.burstRemaining = 5 + Math.floor(Math.random() * 7);
-    this.scheduleNextVirtualKey(40);
+    this.lastHand = Math.random() < 0.5 ? 'L' : 'R';
+    this.resetTypingBurst();
+    this.scheduleNextVirtualKey(40 + Math.floor(Math.random() * 80));
   }
 
   private stopAutoTyping(): void {
@@ -423,12 +489,13 @@ export class AgentCompanionController {
         return;
       }
 
+      const endOfBurst = this.burstRemaining <= 1;
       const target = this.getTarget();
       if (target) {
-        const vk = CODING_VKS[Math.floor(Math.random() * CODING_VKS.length)];
+        const vk = this.pickNextCodingVk(endOfBurst);
         target.onKeyDown(vk, false);
         this.heldVirtualVks.add(vk);
-        const holdMs = 55 + Math.floor(Math.random() * 55);
+        const holdMs = 42 + Math.floor(Math.random() * 73);
         const rid = window.setTimeout(() => {
           this.releaseTimers.delete(rid);
           if (this.heldVirtualVks.delete(vk)) {
@@ -440,10 +507,16 @@ export class AgentCompanionController {
 
       this.burstRemaining -= 1;
       if (this.burstRemaining <= 0) {
-        this.burstRemaining = 5 + Math.floor(Math.random() * 8);
-        this.scheduleNextVirtualKey(260 + Math.floor(Math.random() * 340));
+        this.resetTypingBurst();
+        const pauseMs =
+          Math.random() < 0.16
+            ? 950 + Math.floor(Math.random() * 800)
+            : 200 + Math.floor(Math.random() * 580);
+        this.scheduleNextVirtualKey(pauseMs);
       } else {
-        this.scheduleNextVirtualKey(75 + Math.floor(Math.random() * 105));
+        this.scheduleNextVirtualKey(
+          this.burstMinDelayMs + Math.floor(Math.random() * this.burstSpanDelayMs),
+        );
       }
     }, delayMs);
   }

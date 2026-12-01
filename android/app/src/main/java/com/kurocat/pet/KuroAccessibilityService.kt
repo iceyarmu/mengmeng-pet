@@ -35,18 +35,14 @@ import java.util.Locale
 class KuroAccessibilityService : AccessibilityService(), KuroPetListener {
 
     companion object {
-        // Explicit denylist mirrored from `src-tauri/src/privacy.rs` to prevent false positives on
-        // search bars, omniboxes, account/OTP fields, or chat/editor inputs.
+        // Explicit denylist mirrored from `src-tauri/src/privacy.rs` (#163) to prevent false
+        // positives on search bars, omniboxes, OTP fields, or chat/editor inputs while NEVER
+        // suppressing combined password fields like "账号密码" / "邮箱密码" / "Account Password".
         private val DENY_SUBSTRINGS = arrayOf(
             "搜索",
             "查找",
             "地址",
             "网址",
-            "用户名",
-            "账号",
-            "帐号",
-            "手机",
-            "邮箱",
             "验证码",
             "动态码",
             "短信",
@@ -61,13 +57,7 @@ class KuroAccessibilityService : AccessibilityService(), KuroPetListener {
             "find",
             "address",
             "url",
-            "username",
-            "user name",
-            "account",
-            "email",
-            "phone",
             "captcha",
-            "verify",
             "otp",
             "sms",
             "filter",

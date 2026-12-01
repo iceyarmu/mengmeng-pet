@@ -146,6 +146,7 @@ mod ffi {
         pub fn kuro_gtk_run_main();
         pub fn kuro_gtk_quit_main();
         pub fn kuro_webkit_version(maj: *mut u32, min: *mut u32, mic: *mut u32);
+        pub fn kuro_trim_memory();
         pub fn kuro_win_create(
             label: *const c_char,
             title: *const c_char,
@@ -326,6 +327,13 @@ pub fn webkit_version() -> (u32, u32, u32) {
     #[cfg(not(target_os = "linux"))]
     {
         (0, 0, 0)
+    }
+}
+
+pub fn trim_memory() {
+    #[cfg(target_os = "linux")]
+    unsafe {
+        ffi::kuro_trim_memory();
     }
 }
 

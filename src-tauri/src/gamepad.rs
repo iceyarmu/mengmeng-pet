@@ -2563,10 +2563,39 @@ mod win_impl {
     }
 }
 
+#[cfg(any(target_os = "linux", test))]
+fn parse_sysfs_hex_u16(raw: &str) -> Option<u16> {
+    let trimmed = raw.trim().trim_start_matches("0x").trim_start_matches("0X");
+    if trimmed.is_empty() {
+        return None;
+    }
+    u16::from_str_radix(trimmed, 16).ok()
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn looks_like_cad_spacemouse_name(raw_name: &str) -> bool {
+    let lower = raw_name.trim().to_ascii_lowercase();
+    if lower.is_empty() {
+        return false;
+    }
+    const MARKERS: &[&str] = &[
+        "3dconnexion",
+        "spacemouse",
+        "space mouse",
+        "spacenavigator",
+        "spacepilot",
+        "spaceexplorer",
+        "spaceball",
+        "cadmouse",
+    ];
+    MARKERS.iter().any(|m| lower.contains(m))
+}
+
 #[cfg(target_os = "linux")]
 mod linux_impl {
     use super::{
-        normalize_stick_axis, GamepadSnapshot, BTN_A, BTN_B, BTN_BACK, BTN_DOWN, BTN_LB, BTN_LEFT,
+        is_cad_spacemouse_vid_pid, looks_like_cad_spacemouse_name, normalize_stick_axis,
+        parse_sysfs_hex_u16, GamepadSnapshot, BTN_A, BTN_B, BTN_BACK, BTN_DOWN, BTN_LB, BTN_LEFT,
         BTN_RB, BTN_RIGHT, BTN_START, BTN_UP, BTN_X, BTN_Y, GAMEPAD_ACTIVE,
     };
     use std::fs::OpenOptions;
@@ -2576,6 +2605,27 @@ mod linux_impl {
     use std::sync::Arc;
     use std::time::{Duration, Instant};
     use tauri::{AppHandle, Emitter};
+
+    fn linux_js_is_cad_spacemouse(idx: usize) -> bool {
+        let base = format!("/sys/class/input/js{}/device", idx);
+        let vid = std::fs::read_to_string(format!("{}/id/vendor", base))
+            .ok()
+            .and_then(|s| parse_sysfs_hex_u16(&s));
+        let pid = std::fs::read_to_string(format!("{}/id/product", base))
+            .ok()
+            .and_then(|s| parse_sysfs_hex_u16(&s));
+        if let (Some(v), Some(p)) = (vid, pid) {
+            if is_cad_spacemouse_vid_pid(v, p) {
+                return true;
+            }
+        }
+        if let Ok(name) = std::fs::read_to_string(format!("{}/name", base)) {
+            if looks_like_cad_spacemouse_name(&name) {
+                return true;
+            }
+        }
+        false
+    }
 
     pub fn run_loop(app: AppHandle, paused_guard: Arc<AtomicBool>) {
         const O_NONBLOCK: i32 = 0x800;
@@ -2600,6 +2650,9 @@ mod linux_impl {
             if dev.is_none() && last_scan.elapsed() >= Duration::from_secs(2) {
                 last_scan = Instant::now();
                 for idx in 0..4 {
+                    if linux_js_is_cad_spacemouse(idx) {
+                        continue;
+                    }
                     let path = format!("/dev/input/js{}", idx);
                     if let Ok(f) = OpenOptions::new().read(true).custom_flags(O_NONBLOCK).open(&path)
                     {
@@ -2721,12 +2774,22 @@ mod mac_impl {
         classify_hid_vid_pid, GamepadSnapshot, HidControllerKind, HidElementDeviceState,
         GAMEPAD_ACTIVE,
     };
+    use block2::{Block, RcBlock};
+    use objc2_app_kit::{
+        NSWorkspace, NSWorkspaceDidWakeNotification, NSWorkspaceScreensDidWakeNotification,
+    };
+    use objc2_foundation::NSNotification;
     use std::collections::HashMap;
     use std::ffi::c_void;
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::{Arc, Condvar, Mutex};
+    use std::ptr::NonNull;
+    use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
+    use std::sync::{Arc, Condvar, Mutex, Once};
     use std::time::{Duration, Instant};
     use tauri::{AppHandle, Emitter};
+
+    static GAMEPAD_RUN_LOOP: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+    static GAMEPAD_RECONNECT_REQUESTED: AtomicBool = AtomicBool::new(false);
+    static GAMEPAD_WAKE_OBSERVER_INIT: Once = Once::new();
 
     type CFAllocatorRef = *const c_void;
     type CFArrayRef = *const c_void;
@@ -2759,12 +2822,16 @@ mod mac_impl {
     #[link(name = "CoreFoundation", kind = "framework")]
     extern "C" {
         static kCFRunLoopCommonModes: CFStringRef;
+        static kCFRunLoopDefaultMode: CFStringRef;
         static kCFTypeDictionaryKeyCallBacks: u8;
         static kCFTypeDictionaryValueCallBacks: u8;
         static kCFTypeArrayCallBacks: u8;
 
         fn CFRunLoopGetCurrent() -> CFRunLoopRef;
         fn CFRunLoopRun();
+        fn CFRunLoopStop(rl: CFRunLoopRef);
+        fn CFRunLoopPerformBlock(rl: CFRunLoopRef, mode: CFStringRef, block: &Block<dyn Fn()>);
+        fn CFRunLoopWakeUp(rl: CFRunLoopRef);
         fn CFStringCreateWithBytes(
             alloc: CFAllocatorRef,
             bytes: *const u8,
@@ -2825,7 +2892,13 @@ mod mac_impl {
             run_loop: CFRunLoopRef,
             run_loop_mode: CFStringRef,
         );
+        fn IOHIDManagerUnscheduleFromRunLoop(
+            manager: IOHIDManagerRef,
+            run_loop: CFRunLoopRef,
+            run_loop_mode: CFStringRef,
+        );
         fn IOHIDManagerOpen(manager: IOHIDManagerRef, options: IOOptionBits) -> IOReturn;
+        fn IOHIDManagerClose(manager: IOHIDManagerRef, options: IOOptionBits) -> IOReturn;
         fn IOHIDDeviceGetProperty(device: IOHIDDeviceRef, key: CFStringRef) -> CFTypeRef;
         fn IOHIDValueGetElement(value: IOHIDValueRef) -> IOHIDElementRef;
         fn IOHIDValueGetLength(value: IOHIDValueRef) -> isize;
@@ -3040,78 +3113,150 @@ mod mac_impl {
         }
     }
 
+    fn request_hid_reconnect() {
+        if GAMEPAD_RECONNECT_REQUESTED.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let rl = GAMEPAD_RUN_LOOP.load(Ordering::Acquire);
+        if !rl.is_null() {
+            let stop = RcBlock::new(|| unsafe {
+                if GAMEPAD_RECONNECT_REQUESTED.swap(false, Ordering::AcqRel) {
+                    CFRunLoopStop(CFRunLoopGetCurrent());
+                }
+            });
+            unsafe {
+                CFRunLoopPerformBlock(rl, kCFRunLoopDefaultMode, &stop);
+                CFRunLoopWakeUp(rl);
+            }
+        }
+    }
+
+    fn install_wake_observers() {
+        GAMEPAD_WAKE_OBSERVER_INIT.call_once(|| {
+            objc2::rc::autoreleasepool(|_| {
+                let center = NSWorkspace::sharedWorkspace().notificationCenter();
+                let observer = RcBlock::new(|_: NonNull<NSNotification>| request_hid_reconnect());
+                unsafe {
+                    for name in [
+                        NSWorkspaceDidWakeNotification,
+                        NSWorkspaceScreensDidWakeNotification,
+                    ] {
+                        center.addObserverForName_object_queue_usingBlock(
+                            Some(name),
+                            None,
+                            None,
+                            &observer,
+                        );
+                    }
+                }
+            });
+        });
+    }
+
     fn spawn_hid_runloop_thread(
         shared: Arc<(Mutex<MacHidShared>, Condvar)>,
         paused: Arc<AtomicBool>,
     ) {
+        install_wake_observers();
         std::thread::spawn(move || unsafe {
-            let mgr = IOHIDManagerCreate(std::ptr::null(), K_IO_HID_OPTIONS_TYPE_NONE);
-            if mgr.is_null() {
-                return;
-            }
-            let dicts = [
-                make_matching_dict(
-                    "DeviceUsagePage",
-                    "DeviceUsage",
-                    K_HID_PAGE_GENERIC_DESKTOP,
-                    K_HID_USAGE_GD_GAMEPAD,
-                ),
-                make_matching_dict(
-                    "DeviceUsagePage",
-                    "DeviceUsage",
-                    K_HID_PAGE_GENERIC_DESKTOP,
-                    K_HID_USAGE_GD_JOYSTICK,
-                ),
-                make_matching_dict(
-                    "DeviceUsagePage",
-                    "DeviceUsage",
-                    K_HID_PAGE_GENERIC_DESKTOP,
-                    K_HID_USAGE_GD_MULTI_AXIS,
-                ),
-                make_matching_dict(
-                    "PrimaryUsagePage",
-                    "PrimaryUsage",
-                    K_HID_PAGE_GENERIC_DESKTOP,
-                    K_HID_USAGE_GD_GAMEPAD,
-                ),
-                make_matching_dict(
-                    "PrimaryUsagePage",
-                    "PrimaryUsage",
-                    K_HID_PAGE_GENERIC_DESKTOP,
-                    K_HID_USAGE_GD_JOYSTICK,
-                ),
-            ];
-            let valid: Vec<*const c_void> = dicts.iter().copied().filter(|d| !d.is_null()).collect();
-            if !valid.is_empty() {
-                let arr = CFArrayCreate(
-                    std::ptr::null(),
-                    valid.as_ptr(),
-                    valid.len() as isize,
-                    &kCFTypeArrayCallBacks as *const u8 as *const c_void,
-                );
-                if !arr.is_null() {
-                    IOHIDManagerSetDeviceMatchingMultiple(mgr, arr);
-                    CFRelease(arr);
-                }
-            }
-            for d in dicts {
-                if !d.is_null() {
-                    CFRelease(d);
-                }
-            }
-
-            let ctx = Box::into_raw(Box::new(HidCallbackContext { shared, paused })) as *mut c_void;
-            IOHIDManagerRegisterDeviceMatchingCallback(mgr, Some(on_device_matched), ctx);
-            IOHIDManagerRegisterDeviceRemovalCallback(mgr, Some(on_device_removed), ctx);
-            IOHIDManagerRegisterInputValueCallback(mgr, Some(on_input_value), ctx);
+            let ctx = Box::into_raw(Box::new(HidCallbackContext {
+                shared: Arc::clone(&shared),
+                paused,
+            })) as *mut c_void;
             let rl = CFRunLoopGetCurrent();
-            IOHIDManagerScheduleWithRunLoop(mgr, rl, kCFRunLoopCommonModes);
-            if IOHIDManagerOpen(mgr, K_IO_HID_OPTIONS_TYPE_NONE) != K_IO_RETURN_SUCCESS {
+            GAMEPAD_RUN_LOOP.store(rl, Ordering::Release);
+
+            loop {
+                GAMEPAD_RECONNECT_REQUESTED.store(false, Ordering::Release);
+                let mgr = IOHIDManagerCreate(std::ptr::null(), K_IO_HID_OPTIONS_TYPE_NONE);
+                if mgr.is_null() {
+                    std::thread::sleep(Duration::from_secs(2));
+                    continue;
+                }
+                let dicts = [
+                    make_matching_dict(
+                        "DeviceUsagePage",
+                        "DeviceUsage",
+                        K_HID_PAGE_GENERIC_DESKTOP,
+                        K_HID_USAGE_GD_GAMEPAD,
+                    ),
+                    make_matching_dict(
+                        "DeviceUsagePage",
+                        "DeviceUsage",
+                        K_HID_PAGE_GENERIC_DESKTOP,
+                        K_HID_USAGE_GD_JOYSTICK,
+                    ),
+                    make_matching_dict(
+                        "DeviceUsagePage",
+                        "DeviceUsage",
+                        K_HID_PAGE_GENERIC_DESKTOP,
+                        K_HID_USAGE_GD_MULTI_AXIS,
+                    ),
+                    make_matching_dict(
+                        "PrimaryUsagePage",
+                        "PrimaryUsage",
+                        K_HID_PAGE_GENERIC_DESKTOP,
+                        K_HID_USAGE_GD_GAMEPAD,
+                    ),
+                    make_matching_dict(
+                        "PrimaryUsagePage",
+                        "PrimaryUsage",
+                        K_HID_PAGE_GENERIC_DESKTOP,
+                        K_HID_USAGE_GD_JOYSTICK,
+                    ),
+                ];
+                let valid: Vec<*const c_void> =
+                    dicts.iter().copied().filter(|d| !d.is_null()).collect();
+                if !valid.is_empty() {
+                    let arr = CFArrayCreate(
+                        std::ptr::null(),
+                        valid.as_ptr(),
+                        valid.len() as isize,
+                        &kCFTypeArrayCallBacks as *const u8 as *const c_void,
+                    );
+                    if !arr.is_null() {
+                        IOHIDManagerSetDeviceMatchingMultiple(mgr, arr);
+                        CFRelease(arr);
+                    }
+                }
+                for d in dicts {
+                    if !d.is_null() {
+                        CFRelease(d);
+                    }
+                }
+
+                IOHIDManagerRegisterDeviceMatchingCallback(mgr, Some(on_device_matched), ctx);
+                IOHIDManagerRegisterDeviceRemovalCallback(mgr, Some(on_device_removed), ctx);
+                IOHIDManagerRegisterInputValueCallback(mgr, Some(on_input_value), ctx);
+                IOHIDManagerScheduleWithRunLoop(mgr, rl, kCFRunLoopCommonModes);
+                if IOHIDManagerOpen(mgr, K_IO_HID_OPTIONS_TYPE_NONE) != K_IO_RETURN_SUCCESS {
+                    IOHIDManagerUnscheduleFromRunLoop(mgr, rl, kCFRunLoopCommonModes);
+                    CFRelease(mgr as CFTypeRef);
+                    std::thread::sleep(Duration::from_secs(2));
+                    continue;
+                }
+
+                CFRunLoopRun();
+
+                // Cleanly tear down stale HID session after wake before re-opening & re-enumerating.
+                IOHIDManagerRegisterDeviceMatchingCallback(mgr, None, std::ptr::null_mut());
+                IOHIDManagerRegisterDeviceRemovalCallback(mgr, None, std::ptr::null_mut());
+                IOHIDManagerRegisterInputValueCallback(mgr, None, std::ptr::null_mut());
+                IOHIDManagerUnscheduleFromRunLoop(mgr, rl, kCFRunLoopCommonModes);
+                let _ = IOHIDManagerClose(mgr, K_IO_HID_OPTIONS_TYPE_NONE);
                 CFRelease(mgr as CFTypeRef);
-                let _ = Box::from_raw(ctx as *mut HidCallbackContext);
-                return;
+                {
+                    let (lock, cvar) = &*shared;
+                    if let Ok(mut guard) = lock.lock() {
+                        guard.devices.clear();
+                        guard.connected_count = 0;
+                        guard.active_device = 0;
+                        guard.snap = GamepadSnapshot::default();
+                        cvar.notify_one();
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(500));
             }
-            CFRunLoopRun();
         });
     }
 
@@ -3583,5 +3728,19 @@ mod tests {
             super::win_impl::classify_hid_device(r"\\?\HID#VID_1532&PID_0084#1", 0x1532, 0x0084, 0xFF00),
             HidControllerKind::SkipNonGamepad
         );
+    }
+
+    #[test]
+    fn linux_spacemouse_sysfs_filter_detects_vid_pid_and_name() {
+        use super::{is_cad_spacemouse_vid_pid, looks_like_cad_spacemouse_name, parse_sysfs_hex_u16};
+        assert_eq!(parse_sysfs_hex_u16("256f\n"), Some(0x256F));
+        assert_eq!(parse_sysfs_hex_u16("0x046d "), Some(0x046D));
+        assert_eq!(parse_sysfs_hex_u16(""), None);
+        assert!(is_cad_spacemouse_vid_pid(0x256F, 0xC635));
+        assert!(is_cad_spacemouse_vid_pid(0x046D, 0xC626));
+        assert!(!is_cad_spacemouse_vid_pid(0x045E, 0x02EA)); // Xbox One controller
+        assert!(looks_like_cad_spacemouse_name("3Dconnexion SpaceMouse Wireless"));
+        assert!(looks_like_cad_spacemouse_name("3Dconnexion SpaceNavigator"));
+        assert!(!looks_like_cad_spacemouse_name("Microsoft X-Box One pad"));
     }
 }

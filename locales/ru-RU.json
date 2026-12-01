@@ -5,6 +5,14 @@
     "code": "ru-RU"
   },
   "menu": {
+    "status_bubbles_expanded": "Облачка развёрнуты",
+    "status_bubbles_collapsed": "Облачка свёрнуты",
+    "collapse_bubbles": "Скрыть",
+    "summary_waiting": "В ожидании: {n}",
+    "summary_error": "С ошибкой: {n}",
+    "summary_done": "Завершено: {n}",
+    "summary_running": "В работе: {n}",
+    "summary_join": ", ",
     "header": "🐈‍⬛ KuroCat",
     "close_title": "Закрыть меню (Esc)",
     "tab_appearance": "🐱 Питомец",
@@ -60,6 +68,7 @@
     "admin_restart": "Перезапуск от имени админа (Игры)",
     "admin_ready": "✓ Запущено от имени администратора",
     "mac_input_diag": "Диагностика мониторинга ввода",
+    "wayland_input_hint": "Глобальный ввод Wayland (скопировать команду и перелогиниться)",
     "section_mcp": "ИИ и MCP-сервер",
     "section_obs": "Источник OBS",
     "copy_obs_short": "Копировать URL источника",
@@ -192,7 +201,12 @@
     "display_primary": "Основной",
     "display_nth": "Монитор {n}"
   },
+  "privacy": {
+    "keys_hidden": "🔒 Ввод пароля · клавиши скрыты",
+    "keys_hidden_dafeiyu": "🔒 Ничего не вижу · клавиши скрыты"
+  },
   "breeds": {
+    "xiong-xiong": "🧸 Медвежонок",
     "black": "Чёрный кот",
     "ragdoll": "Рэгдолл",
     "orange-tabby": "Рыжий кот",
@@ -216,12 +230,16 @@
     "tail_picker_done": "Готово",
     "btn_admin": "От админа",
     "game_admin_hint": "Игра запущена от админа · повысьте права для синхронизации",
+    "wayland_input_hint": "В Wayland для глобального ввода нужна группа input и повторный вход",
+    "wayland_copy_cmd": "Копировать",
     "treat_hint_track": "Зажмите ЛКМ у мордочки · ПКМ/Esc — убрать",
     "treat_hint_licking": "С удовольствием слизывает {pct}% 😋",
     "treat_hint_impatient": "💢 Выдавливай! Зажми ЛКМ",
     "treat_hint_afterglow": "✨ Всё съедено! Полный восторг 💛"
   },
   "tray": {
+    "status_bubbles_expanded": "Облачка развёрнуты",
+    "status_bubbles_collapsed": "Облачка свёрнуты",
     "tooltip": "KuroCat",
     "tooltip_admin": "KuroCat (Админ · Игровой режим готов)",
     "open_menu": "Открыть панель настроек",

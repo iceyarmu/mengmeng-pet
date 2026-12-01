@@ -19,6 +19,7 @@ import {
   type PadPoint,
 } from './trackpad';
 import { catAudio, sampleTailYowlMouth } from './audio';
+import { t } from './i18n';
 import { resolveCustomSkin, type CatSkinConfig, type ResolvedSkin } from './catSkins';
 import {
   BEAR_COLORS,
@@ -48,6 +49,7 @@ import {
 } from './tailKeyTypes';
 import type { CatNameTagConfig } from './catNameTag';
 import { CatNameTag2D } from './catNameTag2d';
+import { computeBodySpotTransform, computeDesktop2DViewportTransform } from './cat2dMath';
 
 export const LOGICAL_W = 420;
 export const LOGICAL_H = 440;
@@ -403,6 +405,12 @@ export class KuroCatEngine {
   private treatNextHeartAt = 0;
   private treatLastEmitMs = 0;
 
+  public syncPrivacyLabel(): void {
+    if (this.privacyMode || this.privacyClose > 0.01) {
+      this.wakeAction();
+    }
+  }
+
   public setPrivacyMode(active: boolean): void {
     this.wakeAction();
     this.privacyMode = active;
@@ -429,10 +437,11 @@ export class KuroCatEngine {
   public onPrivacyTyping(): void {
     this.privacyTypingAt = performance.now();
     this.wakeAction(this.privacyTypingAt);
+    const peekCalm = 1 - Math.max(0, Math.min(1, this.peekAmount));
     if (this.catBreed === 'dafeiyu') {
-      this.dafeiyu.onPrivacyTyping();
-    } else {
-      this.squashSpring.kick(0.65);
+      if (peekCalm > 0.2) this.dafeiyu.onPrivacyTyping();
+    } else if (peekCalm > 0.2) {
+      this.squashSpring.kick(0.65 * peekCalm);
     }
   }
 
@@ -979,17 +988,19 @@ export class KuroCatEngine {
         uniformScale,
       };
     }
-    const cssW = Math.max(1, window.innerWidth);
-    const dpr = cw / cssW;
-    const fitScale = Math.min(cw / this.logicalW, ch / this.logicalH);
-    const uniformScale = Math.min(fitScale, this.renderScale * dpr);
-    const drawW = this.logicalW * uniformScale;
-    const drawH = this.logicalH * uniformScale;
-    return {
-      offsetX: cw - drawW,
-      offsetY: ch - drawH,
-      uniformScale,
-    };
+    const parent = this.canvas.parentElement;
+    const stageCssW = Math.max(
+      1,
+      parent?.clientWidth || this.canvas.clientWidth || window.innerWidth,
+    );
+    return computeDesktop2DViewportTransform({
+      canvasWidth: cw,
+      canvasHeight: ch,
+      stageCssWidth: stageCssW,
+      logicalWidth: this.logicalW,
+      logicalHeight: this.logicalH,
+      renderScale: this.renderScale,
+    });
   }
 
   public getKeyboardClientBounds(): DOMRect {
@@ -2543,7 +2554,8 @@ export class KuroCatEngine {
       }
     }
 
-    const eco30 = this.gameActive || this.fpsCap === 30;
+    const gameEcoActive = this.gameActive && this.fpsCap !== 60;
+    const eco30 = gameEcoActive || this.fpsCap === 30;
     const preTier = this.computePacingTier(now);
     const minIntervalMs =
       preTier === 'action'
@@ -2561,14 +2573,14 @@ export class KuroCatEngine {
     if (this.lastRenderMs > 0 && minIntervalMs > 0) {
       const sinceLast = now - this.lastRenderMs;
       if (sinceLast >= 0 && sinceLast < minIntervalMs) {
-        if (preTier === 'action' && !this.gameActive) {
+        if (preTier === 'action' && !gameEcoActive) {
           // Stay VSync-locked on rAF during active typing/animation (eliminates Windows 15.6ms setTimeout 33/50ms stutter!)
           this.pacingTier = 'action';
           this.directRafPrevMs = now;
           this.rafId = requestAnimationFrame(this.renderFrame);
         } else {
           const preTargetMs =
-            preTier === 'action' && this.gameActive ? 42 : this.getTargetIntervalMs(preTier, eco30);
+            preTier === 'action' && gameEcoActive ? 42 : this.getTargetIntervalMs(preTier, eco30);
           const remainingMs = preTargetMs - sinceLast;
           this.directRafPrevMs = 0;
           this.scheduleNextFrame(
@@ -2606,7 +2618,7 @@ export class KuroCatEngine {
     // - Ambient cursor-gaze / mouse follow / idle vignettes / peek hover pop-out: ~23 FPS (44ms, matches 33-45ms IPC cadence)
     // - Idle awake (including calmly settled edge-peek): ~15 FPS (66ms); Deep sleep: ~10 FPS (100ms)
     const tier = this.computePacingTier(now);
-    if (tier === 'action' && !this.gameActive) {
+    if (tier === 'action' && !gameEcoActive) {
       // Pure VSync-locked rAF pacing while active: 30 FPS eco and high-Hz 60 FPS cap skip frames
       // cleanly at top of renderFrame without Windows unfocused setTimeout 15.6ms quantization jitter.
       this.pacingTier = 'action';
@@ -2618,11 +2630,11 @@ export class KuroCatEngine {
     this.directRafPrevMs = 0;
     const workMs = performance.now() - workStart;
     const targetMs =
-      tier === 'action' && this.gameActive
+      tier === 'action' && gameEcoActive
         ? 42
         : this.getTargetIntervalMs(tier, eco30);
     const sleepMs = Math.max(
-      tier === 'action' && this.gameActive ? 8 : 4,
+      tier === 'action' && gameEcoActive ? 8 : 4,
       Math.round(targetMs - workMs - this.vsyncMs * 0.35),
     );
 
@@ -3863,13 +3875,14 @@ export class KuroCatEngine {
 
     // 1) Alive cat emotional states: sleep (loaf + Zzz), curious (laser-pointer eyes), annoy -> cross (airplane ears + tail desk-thump),
     //    rich idle vignettes (doze, yawn, stretch, groom, knead), scruffed drag, boop, chin scratch & tail poke!
-    const previewWanted = !this.privacyMode && this.peekPreviewEdge !== 'none';
+    // Keep Edge-Peek docked during password privacy mode so the cat simply closes its eyes in place instead of jumping out to cover them.
+    const previewWanted = this.peekPreviewEdge !== 'none';
     const scruffWanted = isCatMode && !this.privacyMode && !previewWanted && (this.isDragging || now < this.scruffDemoUntil);
-    const peekWanted = !this.privacyMode && (previewWanted || (this.peekEdge !== 'none' && !scruffWanted));
+    const peekWanted = previewWanted || (this.peekEdge !== 'none' && !scruffWanted);
     const peekGoal = previewWanted ? 0.90 : peekWanted ? 1.0 : 0.0;
     this.peekAmount = Math.max(0, Math.min(1.06, this.peekSpring.step(peekGoal, dt)));
     const peekClamped = Math.min(1, this.peekAmount);
-    const peekHoverWanted = (peekWanted && this.cursorOverCat) || previewWanted ? 1 : 0;
+    const peekHoverWanted = (peekWanted && !this.privacyMode && this.cursorOverCat) || previewWanted ? 1 : 0;
     this.peekHover = Math.max(0, Math.min(1, this.peekHoverSpring.step(peekHoverWanted, dt)));
     this.peekTransform = this.computePeekTransform2D();
     const wasScruffDemo = !this.isDragging && this.scruffDemoUntil > 0 && now >= this.scruffDemoUntil;
@@ -4416,7 +4429,7 @@ export class KuroCatEngine {
     const earTarget = isCatMode
       ? 0.12 * this.typingEnergy * (1 - this.crossAmount) +
         0.16 * curiousClamped +
-        0.14 * peekClamped * (0.4 + 0.6 * this.peekHover) +
+        0.14 * peekClamped * (0.4 + 0.6 * this.peekHover) * (1 - this.privacyClose) +
         (this.treatActive && (this.treatPhase === 'tracking' || this.treatPhase === 'approach') ? 0.16 : 0) -
         0.20 * this.treatBlissAmt -
         0.34 * this.treatImpatientAmt -
@@ -4718,15 +4731,17 @@ export class KuroCatEngine {
           ? Math.sin(this.treatLickPhase * 0.5) * 4.5
           : Math.tanh((this.treatTipX - this.catCenterX) / 88) * 10.5
         : 0;
-    const targetFaceTurn = this.treatActive && this.treatPhase !== 'idle'
-      ? treatFace
-      : gx * (5.2 + curiousClamped * 3.8) * (1 - this.crossAmount * 0.75) * (1 - this.tailGlanceAmount * 0.7) +
-        huffFace +
-        lookFace +
-        tailGlanceFace +
-        this.spineLean * 8.0 +
-        this.typingSway * 8.5 +
-        pureTypingGlance * 1.5;
+    const targetFaceTurn = this.privacyMode
+      ? 0
+      : this.treatActive && this.treatPhase !== 'idle'
+        ? treatFace
+        : gx * (5.2 + curiousClamped * 3.8) * (1 - this.crossAmount * 0.75) * (1 - this.tailGlanceAmount * 0.7) +
+          huffFace +
+          lookFace +
+          tailGlanceFace +
+          this.spineLean * 8.0 +
+          this.typingSway * 8.5 +
+          pureTypingGlance * 1.5;
     this.faceTurnX = this.faceTurnSpring.step(targetFaceTurn, dt);
 
     for (const anim of this.keyAnims.values()) {
@@ -5219,7 +5234,7 @@ export class KuroCatEngine {
       this.nameTag2d.drawCollarTag(ctx, neckPt.x + purrShift, neckPt.y, 52 * chub, this.headTilt);
     };
     const pawsCoverCollar =
-      this.privacyMode ||
+      (this.privacyMode && peekP < 0.25) ||
       this.leftPaw.mode === 'privacy' ||
       this.rightPaw.mode === 'privacy' ||
       this.leftPaw.mode === 'groom' ||
@@ -7930,13 +7945,15 @@ export class KuroCatEngine {
       ctx.strokeStyle = 'rgba(244, 114, 182, 0.45)';
       ctx.lineWidth = 1.4;
       ctx.stroke();
-      ctx.font = '700 11.5px "Segoe UI", "PingFang SC", sans-serif';
+      ctx.font = '700 11.5px "Segoe UI", "PingFang SC", "Microsoft YaHei", "Yu Gothic UI", "Malgun Gothic", "Noto Sans", sans-serif';
       ctx.fillStyle = '#fbcfe8';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       const dots = performance.now() - this.privacyTypingAt < 350 ? ' • • •' : '';
-      const label = this.catBreed === 'dafeiyu' ? '🔒 非礼勿视 · 已隐藏按键' : '🔒 密码输入中 · 已隐藏按键';
-      ctx.fillText(label + dots, 0, 0);
+      const label = t(
+        this.catBreed === 'dafeiyu' ? 'privacy.keys_hidden_dafeiyu' : 'privacy.keys_hidden',
+      );
+      ctx.fillText(label + dots, 0, 0, Math.max(80, topHalfW * 1.88));
       ctx.restore();
     }
 
@@ -9141,24 +9158,27 @@ export class KuroCatEngine {
       ctx.restore();
     }
 
-    // Body custom spots (follow torso tilt cleanly)
+    // Body custom spots (follow live spinePoint(t, breath), horizontal shear & bellySwell cleanly, #144)
     for (const spot of s.spots) {
       if (spot.part !== 'body') continue;
+      const rx = Math.max(2, spot.rx);
+      const ry = Math.max(2, spot.ry);
+      const xf = computeBodySpotTransform({
+        spotX: spot.x,
+        spotY: spot.y,
+        spotRy: ry,
+        catHeight: this.catHeight,
+        purrShift,
+        bellySwell,
+        sampleSpine: (t) => this.spinePoint(t, breath),
+      });
       ctx.save();
-      ctx.translate(midTorso.x + purrShift, midTorso.y);
-      ctx.rotate(torsoTilt);
+      ctx.translate(xf.cx, xf.cy);
+      ctx.transform(xf.scaleX, 0, xf.shearX, xf.scaleY, 0, 0);
       ctx.globalAlpha = spot.opacity ?? 0.85;
       ctx.fillStyle = spot.color;
       ctx.beginPath();
-      ctx.ellipse(
-        spot.x * 65,
-        spot.y * 65,
-        Math.max(2, spot.rx),
-        Math.max(2, spot.ry),
-        spot.rotation || 0,
-        0,
-        Math.PI * 2,
-      );
+      ctx.ellipse(0, 0, rx, ry, spot.rotation || 0, 0, Math.PI * 2);
       ctx.fill();
       ctx.restore();
     }

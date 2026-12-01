@@ -1,8 +1,17 @@
 import { residentFootstep, drawResidentLeg, section } from './residentStep.js';
 import { yieldSlice } from './yieldSlice.js';
+import { acquirePooledCanvas, isPooledCanvas } from './canvasPool.js';
 
 export function installActors(loadArt, loadData) {
   const actors = {loadArt, loadData, cueTime: 0.72};
+  function shrinkSurface(s) {
+    if (!s) return;
+    const c = s.canvas || s;
+    if (c && typeof c.width === 'number' && typeof c.height === 'number' && !isPooledCanvas(c)) {
+      c.width = 1;
+      c.height = 1;
+    }
+  }
 (() => {
   'use strict';
   const contactTime=.72, touch=[806.42,390.51], seat=502.57, floor=560;
@@ -10,6 +19,7 @@ export function installActors(loadArt, loadData) {
   let native,lighting,face,neck,lids,views,lidParts,preparing,plate,overlap;
   const motion={};
   let tileWidth=64,tileHeight=50,eyeStates,tread,seatMix,seatPhoto;
+  let warmTimer=null, disposed=false;
   // Coordinates in the shared outlines are alternating x/y steps. Store the
   // change from the preceding step on each axis and expand each stroke once.
   function decodeStroke(encoded) {
@@ -92,26 +102,28 @@ export function installActors(loadArt, loadData) {
     }
     let warmIdx=0;
     const warmOne=()=>{
+      if(disposed || throatReadbackFailed) return false;
       while(warmIdx<pendingThroats.length){
         const f=pendingThroats[warmIdx++];
         if(neckCache.has(f))continue;
         const h0={x:f[11][0],y:f[11][1],width:f[11][2],yaw:45,pitch:0,tension:0};
         neckCache.set(f,makeThroat(h0,f,0,0));
-        return true;
+        return !disposed && !throatReadbackFailed;
       }
       return false;
     };
+    const finishWarm=()=>{
+      warmTimer=null;
+      shrinkSurface(neckSample);
+      neckSample=null;
+      throatImgData=null;
+    };
     const warmStart=performance.now();
-    // Warm up to 14ms before playback starts (~12-20 poses, covering opening entry).
-    while(performance.now()-warmStart<14 && warmOne()){}
-    if(warmIdx<pendingThroats.length){
-      const scheduleMore=()=>{
-        const t0=performance.now();
-        while(performance.now()-t0<3.5 && warmOne()){}
-        if(warmIdx<pendingThroats.length) setTimeout(scheduleMore,16);
-      };
-      setTimeout(scheduleMore,16);
-    }
+    // Warm only the opening ~8ms (walk & reach entry) up front; later poses warm
+    // lazily on-demand in neckTransition() (~0.25ms each) so interrupting a switch
+    // mid-animation never churns 80 unused throat patches in the background.
+    while(performance.now()-warmStart<8 && warmOne()){}
+    finishWarm();
     }).catch(err=>{preparing=null;throw err;});
     return preparing;
   };
@@ -192,8 +204,12 @@ export function installActors(loadArt, loadData) {
   function drawHead(ctx,h,f,x,y) {
     const view=views.reduce((a,b)=>Math.abs(b[0]-h.yaw)<Math.abs(a[0]-h.yaw)?b:a);
     const [,sx,sy,w,height]=view,rx=w/420,ry=height/367,s=h.width/400;
-    if(!plate)plate=smallSurface(w,height);
-    if(!overlap)overlap=smallSurface(w,height);
+    if(!plate||plate.canvas.width<w||plate.canvas.height<height){
+      plate=acquirePooledCanvas('actor-plate',Math.max(420,w),Math.max(367,height),false).ctx;
+    }
+    if(!overlap||overlap.canvas.width<w||overlap.canvas.height<height){
+      overlap=acquirePooledCanvas('actor-overlap',Math.max(420,w),Math.max(367,height),false).ctx;
+    }
     plate.clearRect(0,0,w,height);plate.drawImage(face,sx,sy,w,height,0,0,w,height);
     if(view[0]===0){
       // A frontal guest already uses the seated pet's eyes and whiskers.
@@ -226,20 +242,27 @@ export function installActors(loadArt, loadData) {
     overlap.globalCompositeOperation='source-in';overlap.drawImage(neck,sx*neck.width/face.width,sy*neck.height/face.height,
       w*neck.width/face.width,height*neck.height/face.height,0,0,w,height);
     overlap.globalCompositeOperation='source-over';plate.globalCompositeOperation='destination-out';
-    plate.drawImage(overlap.canvas,0,0);plate.globalCompositeOperation='source-over';
-    ctx.drawImage(plate.canvas,h.x-210*s,h.y-165*s,420*s,367*s);
+    plate.drawImage(overlap.canvas,0,0,w,height,0,0,w,height);plate.globalCompositeOperation='source-over';
+    ctx.drawImage(plate.canvas,0,0,w,height,h.x-210*s,h.y-165*s,420*s,367*s);
   }
 
   // Reconstruct the small throat sector from this pose's cheek and chest.
   // Physical coordinates here are normalized to a 277 px frontal head width.
+  // Pack all cached throat patches into ONE shared atlas canvas (with 1px transparent
+  // padding per cell) instead of creating ~91 individual GPU-backed <canvas> surfaces.
   const neckCache=new WeakMap();
-  let neckSample;
+  let neckSample, throatAtlas, throatImgData;
+  let throatNextSlot=0;
+  let throatReadbackFailed=false;
   const neckBox={x:32,y:205,w:296,h:225,scale:.36};
+  const THROAT_COLS=10, THROAT_MAX_SLOTS=100;
   function neckTransition(ctx,h,f,x,y) {
+    if(disposed||throatReadbackFailed)return;
     const armDown=smooth(between(.65,.87,(f[7]-f[11][1])/f[11][2]));
     if(h.yaw<30||!armDown)return;
     let patch=neckCache.get(f);
-    if(!patch){patch=makeThroat({...h,yaw:45,tension:0},f,x,y);neckCache.set(f,patch);}
+    if(patch===undefined){patch=makeThroat({...h,yaw:45,tension:0},f,x,y);neckCache.set(f,patch);}
+    if(!patch||!throatAtlas)return;
     const k=h.width/277;
     ctx.save();
     if(armDown<.999 || h.yaw<44.9){
@@ -248,17 +271,28 @@ export function installActors(loadArt, loadData) {
       ctx.translate(x,y);ctx.clip(f[12],'evenodd');ctx.translate(-x,-y);
     }
     ctx.globalAlpha*=armDown*smooth(between(30,42,h.yaw));
-    ctx.drawImage(patch,h.x+(neckBox.x-180)*k,h.y+(neckBox.y-155)*k,neckBox.w*k,neckBox.h*k);
+    ctx.drawImage(throatAtlas.canvas,patch.sx,patch.sy,patch.w,patch.h,
+      h.x+(neckBox.x-180)*k,h.y+(neckBox.y-155)*k,neckBox.w*k,neckBox.h*k);
     ctx.restore();
   }
   function makeThroat(h,f,x,y) {
+    if(disposed||throatReadbackFailed||throatNextSlot>=THROAT_MAX_SLOTS)return null;
     const box=neckBox,w=Math.round(box.w*box.scale),rows=Math.round(box.h*box.scale);
-    const sample=neckSample||(neckSample=smallSurface(w,rows,true));
+    const sample=neckSample||(neckSample=acquirePooledCanvas('actor-neck-sample',w,rows,true).ctx);
     const px=w/box.w,py=rows/box.h,world=277/h.width;
     sample.clearRect(0,0,w,rows);sample.save();sample.scale(px,py);
     sample.translate(180-box.x,155-box.y);sample.scale(world,world);sample.translate(-h.x,-h.y);
     drawCoat(sample,f,x,y,f[12]);drawHead(sample,h,f,x,y);sample.restore();
-    const raw=sample.getImageData(0,0,w,rows).data;
+    let raw;
+    try {
+      raw=sample.getImageData(0,0,w,rows).data;
+    } catch (err) {
+      if (!throatReadbackFailed) {
+        throatReadbackFailed = true;
+        console.warn('[KuroCat] makeThroat getImageData fallback:', err);
+      }
+      return null;
+    }
     const edge=new Float32Array(rows);
     for(let r=0;r<rows;r++){
       let c=0;
@@ -278,7 +312,13 @@ export function installActors(loadArt, loadData) {
       let b=-1e5;for(let j=Math.max(0,r-radius);j<=Math.min(rows-1,r+radius);j++)b=Math.max(b,left[j]+arc[radius+j-r]);
       closed[r]=b;
     }
-    const canvas=smallSurface(w,rows),image=canvas.createImageData(w,rows),dst=image.data;
+    const cellW=w+2, cellH=rows+2;
+    if(!throatAtlas){
+      throatAtlas=acquirePooledCanvas('throat-atlas',THROAT_COLS*cellW, Math.ceil(THROAT_MAX_SLOTS/THROAT_COLS)*cellH, false).ctx;
+    }
+    if(!throatImgData) throatImgData=throatAtlas.createImageData(w,rows);
+    const dst=throatImgData.data;
+    dst.fill(0);
     const ypx=y=>Math.max(0,Math.min(rows-1,Math.round((y-box.y)*py)));
     const xpx=x=>Math.max(0,Math.min(w-1,Math.round((x-box.x)*px)));
     const sampleAt=(r,c)=>4*(r*w+Math.max(0,Math.min(w-1,Math.max(c,Math.ceil(edge[r])+4))));
@@ -349,7 +389,11 @@ export function installActors(loadArt, loadData) {
         dst[i+3]=Math.round(255*opacity);
       }
     }
-    canvas.putImageData(image,0,0);return canvas.canvas;
+    const slot=throatNextSlot++;
+    const sx=(slot%THROAT_COLS)*cellW+1;
+    const sy=Math.floor(slot/THROAT_COLS)*cellH+1;
+    throatAtlas.putImageData(throatImgData,sx,sy);
+    return {sx,sy,w,h:rows};
   }
 
 
@@ -412,9 +456,13 @@ export function installActors(loadArt, loadData) {
   }
 
   actors.drawGuest = function (ctx, seconds, behind) {
-    if (!native || !motion.seat) return;
+    if (disposed || !native || !motion.seat) return;
     const t = celTime(seconds);
     if (t >= 5.55) {
+      if (seatPhoto || seatMix) {
+        shrinkSurface(seatPhoto); seatPhoto = null;
+        shrinkSurface(seatMix); seatMix = null;
+      }
       const head={x:504.54,y:190.37,width:281.47,yaw:0,pitch:0,native:true};
       behind?.(head);
       ctx.drawImage(native, 0, 0);
@@ -477,15 +525,15 @@ export function installActors(loadArt, loadData) {
       // The final photographed cel and the desktop seat have the same eye
       // registration. Dissolve their surface detail within one native outline.
       if(!seatPhoto){
-        seatPhoto=smallSurface(native.width,native.height);
+        seatPhoto=acquirePooledCanvas('actor-seat-photo',native.width,native.height,false).ctx;
         drawCoat(seatPhoto,f,x,y,f[12]);drawHead(seatPhoto,head,f,x,y);
-        seatMix=smallSurface(native.width,native.height);
+        seatMix=acquirePooledCanvas('actor-seat-mix',native.width,native.height,false).ctx;
       }
       seatMix.clearRect(0,0,native.width,native.height);
       seatMix.drawImage(native,0,0);seatMix.save();
       seatMix.globalCompositeOperation='source-atop';seatMix.globalAlpha=1-revealNative;
-      seatMix.drawImage(seatPhoto.canvas,0,0);seatMix.restore();
-      ctx.drawImage(seatMix.canvas,0,0);
+      seatMix.drawImage(seatPhoto.canvas,0,0,native.width,native.height,0,0,native.width,native.height);seatMix.restore();
+      ctx.drawImage(seatMix.canvas,0,0,native.width,native.height,0,0,native.width,native.height);
     }else{
       if(f[14])drawHackles(ctx,f,x,y,smooth(between(.90,1.08,t))*(1-smooth(between(2.60,3.00,t))));
       movingCoat(ctx,f,x,y,f[12],soleOffset);
@@ -494,6 +542,22 @@ export function installActors(loadArt, loadData) {
       movingCoat(ctx,f,x,y,f[13],soleOffset);
     }
     return {pose,head,mouthOpen:0,mouthAnchor:null,paw:[x+f[6],y+f[7]],nose:[x+f[8],y+f[9]]};
+  };
+  actors.disposeGuest = () => {
+    disposed = true;
+    if (warmTimer !== null) {
+      clearTimeout(warmTimer);
+      warmTimer = null;
+    }
+    shrinkSurface(plate); plate = null;
+    shrinkSurface(overlap); overlap = null;
+    shrinkSurface(seatPhoto); seatPhoto = null;
+    shrinkSurface(seatMix); seatMix = null;
+    shrinkSurface(neckSample); neckSample = null;
+    shrinkSurface(throatAtlas); throatAtlas = null;
+    throatImgData = null;
+    native = lighting = face = neck = lids = null;
+    preparing = null;
   };
 })();
 (() => {
@@ -617,6 +681,13 @@ export function installActors(loadArt, loadData) {
       pose:t<1.02?'startle':t<=1.60?'arch':'retreat',mouthOpen:0,mouthAnchor:shift(mouth,dx),
       head,eyeAnger:anger,eyeAnchors:eyes.map(p=>shift(p,dx))};
   };
+  actors.disposeResident = () => {
+    seat = sheet = data = ready = undefined;
+  };
 })();
+  actors.dispose = () => {
+    actors.disposeGuest?.();
+    actors.disposeResident?.();
+  };
   return actors;
 }

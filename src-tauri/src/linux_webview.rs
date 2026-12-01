@@ -19,7 +19,10 @@ use std::cell::RefCell;
 #[cfg(target_os = "linux")]
 use std::rc::Rc;
 #[cfg(target_os = "linux")]
-use webkit2gtk::{ffi, gio, SnapshotOptions, SnapshotRegion, WebView, WebViewExt};
+use webkit2gtk::{
+    ffi, gio, CacheModel, SettingsExt, SnapshotOptions, SnapshotRegion, WebContext, WebContextExt,
+    WebView, WebViewExt,
+};
 
 /// Decides whether the GTK draw-snapshot `Operator::Source` workaround should activate.
 /// - `KUROCAT_LINUX_SNAPSHOT_CLEAR=0|false|off` forces it off.
@@ -283,6 +286,32 @@ pub(super) fn configure_transparent_webview(window: &tauri::WebviewWindow) -> ta
             Propagation::Proceed
         });
     })
+}
+
+/// Configures WebKitGTK's lowest-footprint cache model (`DocumentViewer`) and disables the
+/// back/forward page cache so hidden/idle pages never retain extra decoded assets in RAM.
+#[cfg(target_os = "linux")]
+pub(super) fn apply_low_memory(window: &tauri::WebviewWindow) {
+    let _ = window.with_webview(|webview| {
+        let view = webview.inner();
+        if let Some(ctx) = view.web_context() {
+            ctx.set_cache_model(CacheModel::DocumentViewer);
+        }
+        if let Some(settings) = WebViewExt::settings(&view) {
+            settings.set_enable_page_cache(false);
+        }
+    });
+}
+
+/// Clears WebKitGTK's in-memory resource cache on the GTK main thread during quiet idle or
+/// right after destroying the side-menu window.
+#[cfg(target_os = "linux")]
+pub(super) fn clear_webview_cache(app: &tauri::AppHandle) {
+    let _ = app.run_on_main_thread(|| {
+        if let Some(ctx) = WebContext::default() {
+            ctx.clear_cache();
+        }
+    });
 }
 
 /// Specification of the native GTK/X11/Wayland input hit-test shape (`XShapeInput` /

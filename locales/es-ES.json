@@ -5,6 +5,14 @@
     "code": "es-ES"
   },
   "menu": {
+    "status_bubbles_expanded": "Burbujas expandidas",
+    "status_bubbles_collapsed": "Burbujas contraídas",
+    "collapse_bubbles": "Ocultar",
+    "summary_waiting": "{n} en espera",
+    "summary_error": "{n} con error",
+    "summary_done": "{n} completadas",
+    "summary_running": "{n} en curso",
+    "summary_join": ", ",
     "header": "🐈‍⬛ KuroCat",
     "close_title": "Cerrar menú (Esc)",
     "tab_appearance": "🐱 Mascota",
@@ -60,6 +68,7 @@
     "admin_restart": "Reiniciar como administrador (Juegos)",
     "admin_ready": "✓ Ejecutando como administrador",
     "mac_input_diag": "Diagnóstico de monitoreo de entrada",
+    "wayland_input_hint": "Entrada global Wayland (copiar comando y reiniciar sesión)",
     "section_mcp": "Servidor IA y MCP",
     "section_obs": "Fuente OBS",
     "copy_obs_short": "Copiar URL de fuente",
@@ -192,7 +201,12 @@
     "display_primary": "Principal",
     "display_nth": "Pantalla {n}"
   },
+  "privacy": {
+    "keys_hidden": "🔒 Contraseña · teclas ocultas",
+    "keys_hidden_dafeiyu": "🔒 No miro · teclas ocultas"
+  },
   "breeds": {
+    "xiong-xiong": "🧸 Osito",
     "black": "Gato Negro",
     "ragdoll": "Ragdoll",
     "orange-tabby": "Gato Naranja",
@@ -216,12 +230,16 @@
     "tail_picker_done": "Listo",
     "btn_admin": "Ejecutar admin",
     "game_admin_hint": "Juego en modo admin · eleva permisos para sincronizar",
+    "wayland_input_hint": "Wayland requiere añadir el usuario al grupo input y reiniciar sesión",
+    "wayland_copy_cmd": "Copiar cmd",
     "treat_hint_track": "Mantén clic en su boca para exprimir · Clic der./Esc salir",
     "treat_hint_licking": "Lamiendo feliz {pct}% 😋",
     "treat_hint_impatient": "💢 ¡Exprime ya! Mantén clic izquierdo",
     "treat_hint_afterglow": "✨ ¡Se lo acabó todo! Qué feliz 💛"
   },
   "tray": {
+    "status_bubbles_expanded": "Burbujas expandidas",
+    "status_bubbles_collapsed": "Burbujas contraídas",
     "tooltip": "KuroCat",
     "tooltip_admin": "KuroCat (Admin · Listo para juegos)",
     "open_menu": "Abrir panel de ajustes",
