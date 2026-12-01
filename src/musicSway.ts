@@ -75,8 +75,12 @@ export class MusicSwayDriver {
   private yaw = 0;
   private nod = 0;
   private actionGain = 1;
+  private correctionAt = -Infinity;
+  private correctionYaw = 0;
+  private correctionNod = 0;
 
   reset(): void {
+    this.correctionAt = -Infinity;
     this.peak = -Infinity;
     this.period = this.strength = this.level = 0;
     this.side = -1;
@@ -94,15 +98,27 @@ export class MusicSwayDriver {
       this.reset();
       return;
     }
+    // Sample both trajectories at the event time so even a late or unclocked
+    // beat can pick up the current motion, including an unfinished correction.
+    const previous = sample.beat ? this.targetAt(now, false) : null;
     this.level = clamp01(sample.loudness);
     this.lastSample = now;
     if (sample.beat || this.level > 0.06 || sample.bass > 0.06) this.lastAudible = now;
-    if (!sample.beat) return;
+    if (!previous) return;
     const strength = clamp01(sample.strength ?? sample.bass);
     if (sample.accentOnly && this.period > 0) {
       this.strength = Math.min(1, this.strength + strength * 0.22);
-      return;
+    } else {
+      this.alignBeat(sample, now, strength);
     }
+    this.correctionAt = -Infinity;
+    const next = this.targetAt(now, false);
+    this.correctionYaw = previous.yaw - next.yaw;
+    this.correctionNod = previous.nod - next.nod;
+    this.correctionAt = now;
+  }
+
+  private alignBeat(sample: MusicSwaySample, now: number, strength: number): void {
     const period = sample.confidence && sample.periodMs ? sample.periodMs : 0;
     const elapsed = now - this.peak;
     if (this.period && period && elapsed >= 0 && elapsed < this.period * 2.2) {
@@ -137,7 +153,15 @@ export class MusicSwayDriver {
       const { roll, nod, bob, yaw = 0 } = this.still;
       return { roll: roll * gain, nod: nod * gain, bob: bob * gain, yaw: yaw * gain };
     }
-    const preview = this.demo || this.previewSeconds !== null;
+    const { yaw, nod } = this.targetAt(now, this.demo || this.previewSeconds !== null);
+    // Exponential follow also brings a stopped session smoothly back to rest.
+    const follow = this.previewSeconds === null ? 1 - Math.exp(-Math.min(dt, 0.12) * 75) : 1;
+    this.yaw += (yaw - this.yaw) * follow;
+    this.nod += (nod - this.nod) * follow;
+    return { roll: this.yaw * 0.3 * gain, yaw: this.yaw * gain, nod: this.nod * gain, bob: 0 };
+  }
+
+  private targetAt(now: number, preview: boolean): { yaw: number; nod: number } {
     const age = preview ? (this.previewSeconds === null ? now : this.previewSeconds * 1000) : now - this.peak;
     const period = preview ? 500 : this.period;
     const strength = preview ? 0.75 : this.strength;
@@ -156,10 +180,9 @@ export class MusicSwayDriver {
     } else if (this.level && now - this.lastSample < 650) {
       yaw = Math.sin(now * 0.003) * this.level * RAD;
     }
-    // Exponential follow also brings a stopped session smoothly back to rest.
-    const follow = this.previewSeconds === null ? 1 - Math.exp(-Math.min(dt, 0.12) * 75) : 1;
-    this.yaw += (yaw - this.yaw) * follow;
-    this.nod += (nod - this.nod) * follow;
-    return { roll: this.yaw * 0.3 * gain, yaw: this.yaw * gain, nod: this.nod * gain, bob: 0 };
+    // Decay only the discontinuity. The new beat keeps advancing during the blend.
+    const elapsed = now - this.correctionAt;
+    const remaining = preview || elapsed >= 95 ? 0 : 1 - smooth(elapsed / 95);
+    return { yaw: yaw + remaining * this.correctionYaw, nod: nod + remaining * this.correctionNod };
   }
 }
