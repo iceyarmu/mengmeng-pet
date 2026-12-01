@@ -42,6 +42,7 @@ export interface CodexFocusTarget {
 }
 
 export interface AgentCompanionTarget {
+  isListeningToMusic(now: number): boolean;
   onKeyDown(vk: number, repeat?: boolean): void;
   onKeyUp(vk: number): void;
   triggerCuriousDemo(duration?: number): void;
@@ -484,13 +485,13 @@ export class AgentCompanionController {
       if (!this.autoTyping) return;
 
       const now = performance.now();
-      if (this.privacyPaused || now < this.realUserInputUntil) {
+      const target = this.getTarget();
+      if (this.privacyPaused || now < this.realUserInputUntil || target?.isListeningToMusic(now)) {
         this.scheduleNextVirtualKey(260);
         return;
       }
 
       const endOfBurst = this.burstRemaining <= 1;
-      const target = this.getTarget();
       if (target) {
         const vk = this.pickNextCodingVk(endOfBurst);
         target.onKeyDown(vk, false);

@@ -4035,6 +4035,10 @@ export class KuroCatEngine3D {
     });
   }
 
+  public isListeningToMusic(now: number): boolean {
+    return this.bearActive && this.music.isListening(now);
+  }
+
   public setMusicSwaySample(sample: MusicSwaySample): void {
     if (!this.bearActive) return;
     const now = performance.now();
@@ -6110,7 +6114,7 @@ export class KuroCatEngine3D {
     this.updateTreatState3D(dt, t);
 
     const sleepAfterSec = this.embedded ? 20 : 28;
-    const listening = this.bearActive && this.music.isListening(performance.now());
+    const listening = this.isListeningToMusic(performance.now());
     if (listening) {
       this.lastListeningAt = t;
       if (this.asleep && this.autoSleeping) this.wake('gentle');

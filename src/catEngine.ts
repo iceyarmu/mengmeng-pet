@@ -1761,6 +1761,10 @@ export class KuroCatEngine {
     this.wakeAction();
   }
 
+  public isListeningToMusic(now: number): boolean {
+    return isBearSkin(this.customSkin) && this.music.isListening(now);
+  }
+
   public setMusicSwaySample(sample: MusicSwaySample): void {
     if (!isBearSkin(this.customSkin)) return;
     const now = performance.now();
@@ -3992,7 +3996,7 @@ export class KuroCatEngine {
     this.updateTreatState2D(dt, now);
 
     const sleepAfterMs = this.embedded ? 20_000 : 28_000;
-    const listening = Boolean(this.customSkin && isBearSkin(this.customSkin)) && this.music.isListening(now);
+    const listening = this.isListeningToMusic(now);
     if (listening) {
       this.lastListeningAt = now;
       if (this.asleep && this.autoSleeping) this.wakeCat(now, 'gentle');
