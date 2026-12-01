@@ -35,6 +35,7 @@ import {
   paintBearSleeve,
 } from './bearCharacter';
 import { bearGazePose } from './bearGaze';
+import { NOTE_PALETTES, NOTE_INTERVAL, NOTE_LIFETIME, noteSprite, noteOpacity, noteScale, type NoteKind } from './musicNotes';
 import { MusicSwayDriver, musicActGain, type MusicSwayPose, type MusicSwaySample } from './musicSway';
 import { bearHitZone } from './bearHit';
 import { DaFeiYuRenderer, type DaFeiYuLayout } from './dafeiyuRenderer';
@@ -1743,6 +1744,8 @@ export class KuroCatEngine {
     }
     const resolved = this.resolveAppearance(breedId, skin);
     if (this.customSkin?.id !== resolved.customSkin?.id) {
+      this.musicNotes.length = 0;
+      this.nextNoteAt = 0;
       this.music.reset();
       this.lastListeningAt = -Infinity;
     }
@@ -2090,6 +2093,10 @@ export class KuroCatEngine {
   private breathPhase = 0;
   private tailDriftPhase = 0;
   private wakeAt = -10000;
+  private nextNoteAt = 0;
+  private nextNotePalette = 0;
+  private nextNoteKind: NoteKind = 'note';
+  private musicNotes: { x: number; y: number; born: number; sprite: HTMLCanvasElement; kind: NoteKind }[] = [];
   private nextZAt = 0;
   private pointerSamples: Array<{ t: number; dist: number }> = [];
   private lastPointerSampleX: number | null = null;
@@ -2441,6 +2448,7 @@ export class KuroCatEngine {
     const hasActiveAction =
       now - this.lastActionAt < ACTION_RENDER_AFTER_MS ||
       (!this.asleep && isBearSkin(this.customSkin) && this.music.isListening(now)) ||
+      this.musicNotes.length > 0 ||
       pawAnimating ||
       this.heldKeys.size > 0 ||
       this.catTail.heldVks.size > 0 ||
@@ -5262,6 +5270,26 @@ export class KuroCatEngine {
     // Layer 4.5: Alive cat comic FX (anger 💢 mark, tail-slam starburst & dust puffs, sleepy Zzz, chin hearts, groom sparkles)
     this.drawCatAliveFx(ctx, performance.now(), breath);
     ctx.restore();
+
+    if (this.musicNotes.length) {
+      const now = performance.now();
+      ctx.save();
+      for (let i = this.musicNotes.length - 1; i >= 0; i--) {
+        const note = this.musicNotes[i];
+        const u = (now - note.born) / (1000 * NOTE_LIFETIME);
+        if (u >= 1) {
+          this.musicNotes.splice(i, 1);
+          continue;
+        }
+        const drift = note.kind === 'note' ? 38 : 51;
+        const x = note.x + drift * u + 4 * Math.sin(u * 2 * Math.PI);
+        const y = note.y - 44 * u;
+        const size = 32 * noteScale(u);
+        ctx.globalAlpha = noteOpacity(u);
+        ctx.drawImage(note.sprite, x - size / 2, y - size / 2, size, size);
+      }
+      ctx.restore();
+    }
 
     // Layer 4.8: Screen-edge-aligned 2D gripping paws hugging flush around the vertical left/right screen border!
     if (peekP > 0.22) {
@@ -8744,6 +8772,22 @@ export class KuroCatEngine {
     ctx.strokeStyle = outline;
     ctx.lineWidth = 2;
     ctx.stroke();
+    const now = performance.now();
+    if (!this.asleep && now >= this.nextNoteAt && this.music.isListening(now)) {
+      // Snapshot the ear tip after all head/peek transforms, in viewport coordinates.
+      const ear = ctx.getTransform().transformPoint({ x: 64, y: -69 });
+      const view = this.getViewportTransform();
+      this.musicNotes.push({
+        x: (ear.x - view.offsetX) / view.uniformScale,
+        y: (ear.y - view.offsetY) / view.uniformScale,
+        sprite: noteSprite(this.nextNoteKind, this.nextNotePalette),
+        kind: this.nextNoteKind,
+        born: now,
+      });
+      this.nextNoteAt = now + NOTE_INTERVAL * 1000;
+      this.nextNotePalette = (this.nextNotePalette + 1) % NOTE_PALETTES.length;
+      this.nextNoteKind = this.nextNoteKind === 'note' ? 'notePair' : 'note';
+    }
     this.drawBearHeadset(ctx, 'band');
 
     for (const side of [-1, 1] as const) {

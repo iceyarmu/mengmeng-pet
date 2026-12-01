@@ -24,6 +24,7 @@ import {
   type RenderStyle3D,
 } from './furShader3d';
 import { BearCostume3D, isBearSkin } from './bearCharacter';
+import { NOTE_PALETTES, NOTE_INTERVAL, NOTE_LIFETIME, noteSprite, noteOpacity, noteScale, type NoteKind } from './musicNotes';
 import { MusicSwayDriver, musicActGain, type MusicSwayPose, type MusicSwaySample } from './musicSway';
 import {
   KeyboardAndMouse3D,
@@ -81,7 +82,7 @@ interface Popup3D {
 
 interface Fx3D {
   sprite: THREE.Sprite;
-  kind: 'bang' | 'dust' | 'z' | 'heart' | 'sparkle' | 'sneeze' | 'clash' | 'sweat';
+  kind: NoteKind | 'bang' | 'dust' | 'z' | 'heart' | 'sparkle' | 'sneeze' | 'clash' | 'sweat';
   vel: THREE.Vector3;
   t0: number;
   dur: number;
@@ -265,9 +266,10 @@ function getPopupTexture(text: string): { tex: THREE.CanvasTexture; aspect: numb
 }
 
 function getFxTexture(
-  kind: 'z' | 'anger' | 'bang' | 'dust' | 'heart' | 'sparkle' | 'sneeze' | 'sweat' | 'clash' | 'dizzyStar',
+  kind: NoteKind | 'z' | 'anger' | 'bang' | 'dust' | 'heart' | 'sparkle' | 'sneeze' | 'sweat' | 'clash' | 'dizzyStar',
+  palette = 0,
 ): THREE.CanvasTexture {
-  const key = `fx:${kind}`;
+  const key = `fx:${kind}:${palette}`;
   const hit = spriteTexCache.get(key);
   if (hit) return hit.tex;
 
@@ -275,7 +277,9 @@ function getFxTexture(
   c.width = 128;
   c.height = 128;
   const g = c.getContext('2d')!;
-  if (kind === 'z') {
+  if (kind === 'note' || kind === 'notePair') {
+    g.drawImage(noteSprite(kind, palette), 0, 0, 128, 128);
+  } else if (kind === 'z') {
     g.font = '800 84px "Segoe UI", system-ui, sans-serif';
     g.textAlign = 'center';
     g.textBaseline = 'middle';
@@ -1418,6 +1422,9 @@ export class KuroCatEngine3D {
   private sleepAmt = 0;
   private wakeAt = -100;
   private nextBlink = 2.8;
+  private nextNoteAt = 0;
+  private nextNotePalette = 0;
+  private nextNoteKind: NoteKind = 'note';
   private nextZ = 0;
   private privacyClose = 0;
 
@@ -5860,14 +5867,15 @@ export class KuroCatEngine3D {
   }
 
   private spawnFx(
-    kind: 'bang' | 'dust' | 'z' | 'heart' | 'sparkle' | 'sneeze' | 'clash' | 'sweat',
+    kind: Fx3D['kind'],
     pos: THREE.Vector3,
     vel: THREE.Vector3,
     size: number,
     dur: number,
+    palette = 0,
   ): void {
     const mat = new THREE.SpriteMaterial({
-      map: getFxTexture(kind),
+      map: getFxTexture(kind, palette),
       transparent: true,
       depthTest: false,
     });
@@ -7446,6 +7454,17 @@ export class KuroCatEngine3D {
       }
     }
 
+    if (this.bearActive && !this.asleep && t >= this.nextNoteAt && this.music.isListening(performance.now())) {
+      // spawnFx copies the world position onto a scene sprite, outside the head hierarchy.
+      const ear = this.ears[1].group;
+      const pos = ear.localToWorld(this.tmpFxPos.set(0.10, 0.12, 0.04));
+      const drift = this.nextNoteKind === 'note' ? 0.18 : 0.25;
+      this.spawnFx(this.nextNoteKind, pos, new THREE.Vector3(drift, 0.27, 0), 0.30, NOTE_LIFETIME, this.nextNotePalette);
+      this.nextNoteAt = t + NOTE_INTERVAL;
+      this.nextNotePalette = (this.nextNotePalette + 1) % NOTE_PALETTES.length;
+      this.nextNoteKind = this.nextNoteKind === 'note' ? 'notePair' : 'note';
+    }
+
     if (this.sleepAmt > 0.65 && t >= this.nextZ) {
       this.nextZ = t + 1.35;
       this.headMount.updateMatrixWorld(false);
@@ -7486,7 +7505,12 @@ export class KuroCatEngine3D {
         continue;
       }
       fx.sprite.position.addScaledVector(fx.vel, dt);
-      if (fx.kind === 'z') {
+      if (fx.kind === 'note' || fx.kind === 'notePair') {
+        fx.sprite.position.x = fx.baseX + fx.vel.x * u * fx.dur + 0.035 * Math.sin(u * 2 * Math.PI);
+        const size = fx.size * noteScale(u);
+        fx.sprite.scale.set(size, size, 1);
+        fx.sprite.material.opacity = noteOpacity(u);
+      } else if (fx.kind === 'z') {
         fx.sprite.position.x = fx.baseX + Math.sin(u * Math.PI * 2.2) * 0.08 + u * 0.14;
         const sc = fx.size * (0.65 + 0.65 * u);
         fx.sprite.scale.set(sc, sc, 1);
