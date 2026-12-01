@@ -6108,7 +6108,7 @@ export class KuroCatEngine3D {
       if (this.asleep && this.autoSleeping) this.wake('gentle');
       if (this.idleAct?.kind === 'doze' || this.idleAct?.kind === 'yawn') this.idleAct = null;
     }
-    const relaxedListening = listening && !this.asleep && t - this.lastInput > 3;
+    const relaxedListening = listening && !this.asleep && t - this.lastInput > sleepAfterSec;
     const idleSec = t - Math.max(this.lastInput, this.lastListeningAt);
     const blockingSleep =
       scruffWanted ||
