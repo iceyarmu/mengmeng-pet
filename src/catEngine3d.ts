@@ -1395,8 +1395,8 @@ export class KuroCatEngine3D {
   private hasGlobalScreenCursor = false;
   private eyeGazeMode: 'screen' | 'window' = 'screen';
   private cursorOverCat = false;
-  private lastCursorRelX = 0.5;
-  private lastCursorRelY = 0.5;
+  private lastCursorRelX = 0.49;
+  private lastCursorRelY = 0.37;
   private leftMouseDown = false;
   private rightMouseDown = false;
   private cursorNdc = new THREE.Vector2(0, 0);
@@ -3270,7 +3270,12 @@ export class KuroCatEngine3D {
   }
 
   public setEyeGazeMode(mode: 'screen' | 'window'): void {
-    this.eyeGazeMode = mode === 'window' ? 'window' : 'screen';
+    const next = mode === 'window' ? 'window' : 'screen';
+    if (this.eyeGazeMode !== next) {
+      this.eyeGazeMode = next;
+      this.cursorActiveAt = this.elapsed;
+      this.wakeRendering();
+    }
   }
 
   public isContextLost(): boolean {
@@ -3423,8 +3428,13 @@ export class KuroCatEngine3D {
     // Smart adaptive frame pacing:
     // - While active/busy: phase-locked pure VSync rAF (immediately respects 60/30 FPS cap across
     //   60/90/120/144/240 Hz live monitor switches with zero Windows unfocused setTimeout jitter!)
+    // - While a handover is preparing (`pending`): pace the stationary 3D cat at ~15 FPS so
+    //   slow/integrated GPUs (e.g. Loongson / WebKitGTK) devote main-thread & GPU bandwidth to
+    //   asset decoding + stage expansion; `onReady` immediately wakes full-speed playback.
     // - Idle awake: ~18 FPS (55ms); Deep sleep: ~12 FPS (85ms) via low-power timer
-    if (busy) {
+    const handoverPending =
+      this.film !== null && !this.film.visible && this.film.player.state === 'pending';
+    if (busy && !handoverPending) {
       if (gameEcoActive) {
         // Heavy GPU / CAD / game foreground: release VSync rAF between frames so Chromium's
         // compositor & Windows DWM/MPO/VRR stay idle instead of waking at 120-240 Hz over DirectX viewports.
@@ -3453,9 +3463,11 @@ export class KuroCatEngine3D {
     this.nextActiveFrameMs = 0;
     this.directRafMs = null;
     const workMs = performance.now() - workStart;
-    const targetMs = this.sleepAmt > 0.95
-      ? (gameEcoActive ? 110 : 85)
-      : (gameEcoActive ? 75 : 55);
+    const targetMs = handoverPending
+      ? 66
+      : this.sleepAmt > 0.95
+        ? (gameEcoActive ? 110 : 85)
+        : (gameEcoActive ? 75 : 55);
     const sleepMs = Math.max(4, Math.round(targetMs - workMs - this.refreshMs * 0.35));
 
     this.rafId = null;
@@ -3837,6 +3849,11 @@ export class KuroCatEngine3D {
         () => {
           if (!this.disposed) {
             this.onDeepSleep?.();
+          }
+        },
+        () => {
+          if (!this.disposed) {
+            this.wakeRendering();
           }
         },
       );
@@ -4796,12 +4813,13 @@ export class KuroCatEngine3D {
     const ny = -(((clientY - rect.top) / rect.height) * 2 - 1);
     this.raycaster.setFromCamera(new THREE.Vector2(nx, ny), this.camera);
 
+    const tailScale = clamp(rect.width / 420, 0.32, 1.35);
     if (
       !this.bearActive &&
-      (this.hitTestTailCurveInClientSpace(this.tailCurve, clientX, clientY, rect, 36, 42) ||
+      (this.hitTestTailCurveInClientSpace(this.tailCurve, clientX, clientY, rect, 36 * tailScale, 42 * tailScale) ||
         (this.tailLastPokeCurve &&
           this.elapsed - this.tailLastPokeAt < 3.0 &&
-          this.hitTestTailCurveInClientSpace(this.tailLastPokeCurve, clientX, clientY, rect, 42, 46)) ||
+          this.hitTestTailCurveInClientSpace(this.tailLastPokeCurve, clientX, clientY, rect, 42 * tailScale, 46 * tailScale)) ||
         (this.peekAmt < 0.50 && this.raycaster.intersectObjects(this.tailHitMeshes, false).length > 0))
     ) {
       return 'tail';
@@ -5141,6 +5159,8 @@ export class KuroCatEngine3D {
 
     const nx = (clientX - rect.left) / rect.width;
     const ny = (clientY - rect.top) / rect.height;
+    this.lastCursorRelX = nx;
+    this.lastCursorRelY = ny;
     this.cursorNdc.set(nx * 2 - 1, -(ny * 2 - 1));
     this.cursorActiveAt = this.elapsed;
     this.wakeRendering();
@@ -5773,6 +5793,9 @@ export class KuroCatEngine3D {
   private wakeRendering(): void {
     // Only interrupt idle/sleep timers so active 60 FPS / 30 FPS pacing is never defeated by high-Hz mouse storms!
     if (this.idleTimer === null || !this.isIdlePacing) return;
+    // While handover assets/stage are still preparing, ignore unrelated mouse wake storms so
+    // CPU/GPU stay focused on preparation; `onReady` wakes immediately once `player.isReady` is true.
+    if (this.film !== null && !this.film.visible && !this.film.player.isReady) return;
     window.clearTimeout(this.idleTimer);
     this.idleTimer = null;
     this.isIdlePacing = false;
@@ -6461,9 +6484,15 @@ export class KuroCatEngine3D {
       hp.mesh.rotation.z = scruff * scruffSwingClamped * 0.14;
     }
 
-    // 5) Head pose & silky eye tracking (screen-center basis on desktop prevents corner eye-rolling!)
-    const localGx = Math.tanh(this.cursorNdc.x * 1.45);
-    const localGy = Math.tanh(this.cursorNdc.y * 1.35);
+    // 5) Head pose & silky eye tracking (eye-centered radial vector in 'window' mode so tiny
+    //    scaled cats point accurately toward faraway cursors without pinning to a 45° corner,
+    //    and per-monitor screen-center basis in 'screen' mode with smooth local eye-contact blend!)
+    const eyeDx = (this.lastCursorRelX - 0.49) * 2;
+    const eyeDy = (0.37 - this.lastCursorRelY) * 2;
+    const eyeDist = Math.hypot(eyeDx, eyeDy);
+    const radialScale = eyeDist > 1e-4 ? Math.tanh(eyeDist * 1.15) / eyeDist : 0;
+    const localGx = eyeDx * radialScale;
+    const localGy = eyeDy * radialScale;
     let gx = localGx;
     let gy = localGy;
     if (this.eyeGazeMode === 'screen' && this.hasGlobalScreenCursor && !this.embedded) {
@@ -6473,7 +6502,7 @@ export class KuroCatEngine3D {
       const screenGx = Math.tanh(screenDx * 1.15);
       // Keep upward gaze gentle so working near the top of the screen never looks like rolling eyes back
       const screenGy = Math.tanh(screenDyUp * (screenDyUp > 0 ? 0.82 : 1.05));
-      const localDist = Math.hypot(this.lastCursorRelX - 0.5, this.lastCursorRelY - 0.42);
+      const localDist = Math.hypot(this.lastCursorRelX - 0.49, this.lastCursorRelY - 0.37);
       const localBlend = this.cursorOverCat ? 1 : 1 - smoothstep(0.38, 0.82, localDist);
       gx = mix(screenGx, localGx, localBlend);
       gy = mix(screenGy, localGy, localBlend);

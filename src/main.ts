@@ -334,7 +334,7 @@ let currentPeekPreviewEdge: PeekEdge = 'none';
 let win7AfterRenderHook: (() => void) | null = null;
 const isTauriRuntime = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 const stageHost: HandoverStageHost | undefined =
-  isTauriRuntime && isWindowsPlatform()
+  isTauriRuntime && !isMacPlatform()
     ? {
         begin: async (stageId) => {
           const g = await invoke<HandoverStageGeometry>('begin_handover_stage', { stageId });
@@ -2478,6 +2478,7 @@ async function bootstrap(): Promise<void> {
   let completePendingTapOnGlobalMouseUp: (() => void) | null = null;
   let lastCatTapAt = 0;
   let lastAgentMouseInputAt = 0;
+  let lastGlobalMouseMoveAt = 0;
   let lastPointerClientX = -1;
   let lastPointerClientY = -1;
   let lastKbKeyHover = false;
@@ -2629,6 +2630,7 @@ async function bootstrap(): Promise<void> {
         break;
       case 'mouseMove': {
         const moveNow = performance.now();
+        lastGlobalMouseMoveAt = moveNow;
         if (moveNow - lastAgentMouseInputAt >= 180) {
           lastAgentMouseInputAt = moveNow;
           agentCompanion.notifyRealUserInput();
@@ -2993,10 +2995,13 @@ async function bootstrap(): Promise<void> {
 
     // In default 'screen' eye-gaze mode, `kuro-input` mouseMove already drives global eye gaze
     // once the cursor is outside the pet's local-gaze blend halo (dist > 0.82). Skip redundant
-    // `onWindowCursor` calls & wakeRendering() while drafting/working far away from the pet (#152).
+    // `onWindowCursor` calls & wakeRendering() while drafting/working far away from the pet (#152),
+    // unless global `mouseMove` is silent (> 1.5s, e.g. missing XRecord) so eye tracking stays live.
     const nearLocalGaze = Math.hypot(c.relX - 0.5, c.relY - 0.42) <= 0.9;
+    const globalMouseSilent = performance.now() - lastGlobalMouseMoveAt > 1500;
     const needsWindowCursor =
       settings.eyeGazeMode === 'window' ||
+      globalMouseSilent ||
       c.insideWindow ||
       prevInsideWindow ||
       c.overCat ||
@@ -3099,8 +3104,10 @@ async function bootstrap(): Promise<void> {
   canvas.addEventListener('mousemove', handleCanvasMouseMove);
   canvas.addEventListener('mouseleave', handleCanvasMouseLeave);
 
-  // Left-click: quick tap (< 4px / < 220ms) pokes nose/tail/chin/head; drag >= 4px enters scruffed drag mode!
-  const usesNativeDrag = isWindowsPlatform() || isMacPlatform();
+  // Left-click: quick tap (< 6px / < 320ms) pokes nose/tail/chin/head; drag >= 6px enters scruffed drag mode!
+  // Windows, macOS, and Linux X11 all use native 120Hz `start_pet_drag` (bypassing Aero Snap & KWin/DDE Quick-Tiling
+  // / Multitasking View / 150px minimum-size move blocks), with automatic fallback to `startDragging()` on pure Wayland.
+  const usesNativeDrag = isTauriRuntime;
   let resolveLinuxMouseUp: (() => void) | null = null;
   const waitForFallbackMouseUp = (): Promise<void> =>
     new Promise((resolve) => {
@@ -3148,9 +3155,9 @@ async function bootstrap(): Promise<void> {
     let usedFallbackDrag = false;
     try {
       if (usesNativeDrag) {
-        // Both Windows and macOS use native `start_pet_drag`, which coordinates `state.dragging`
-        // internally (via atomic `MACOS_NATIVE_DRAG_ACTIVE` on macOS). Do NOT pre-call `set_dragging(true)`
-        // beforehand; only call `set_dragging` when falling back to `getCurrentWindow().startDragging()`.
+        // Windows, macOS, and Linux X11 use native 120Hz `start_pet_drag`, which coordinates
+        // `state.dragging` internally. Do NOT pre-call `set_dragging(true)` beforehand; only call
+        // `set_dragging` when falling back to `getCurrentWindow().startDragging()` (e.g. pure Wayland).
         const nativeHandled = await invoke<boolean>('start_pet_drag').catch(() => false);
         if (!nativeHandled) {
           usedFallbackDrag = true;
@@ -3159,6 +3166,9 @@ async function bootstrap(): Promise<void> {
           }
           void invoke('set_dragging', { dragging: true });
           await getCurrentWindow().startDragging();
+          if (!isWindowsPlatform() && !isMacPlatform()) {
+            await waitForFallbackMouseUp();
+          }
         }
       } else {
         usedFallbackDrag = true;

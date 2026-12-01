@@ -19,6 +19,10 @@ on:
         description: 'Only build macOS Universal (10.15+) packages'
         type: boolean
         default: false
+      loongarch64_only:
+        description: 'Only build LoongArch64 old-world ABI 1.0 (UOS 20 / Kylin V10) packages'
+        type: boolean
+        default: false
       signpath_policy:
         description: 'SignPath Windows signing policy (auto = release-signing on v* tags, test-signing on manual dispatch)'
         type: choice
@@ -42,7 +46,7 @@ env:
 
 jobs:
   build-windows:
-    if: ${{ !(github.event_name == 'workflow_dispatch' && (inputs.linux_only || inputs.macos_only)) }}
+    if: ${{ !(github.event_name == 'workflow_dispatch' && (inputs.linux_only || inputs.macos_only || inputs.loongarch64_only)) }}
     runs-on: windows-latest
     steps:
       - name: Checkout repository
@@ -239,7 +243,7 @@ jobs:
             KuroCat-*-x64-setup.exe
 
   build-macos:
-    if: ${{ !(github.event_name == 'workflow_dispatch' && (inputs.linux_only || inputs.windows_only)) }}
+    if: ${{ !(github.event_name == 'workflow_dispatch' && (inputs.linux_only || inputs.windows_only || inputs.loongarch64_only)) }}
     runs-on: macos-latest
     steps:
       - name: Checkout repository
@@ -367,7 +371,7 @@ jobs:
           gh release edit "$tag" --draft=false
 
   build-linux:
-    if: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main') && !(github.event_name == 'workflow_dispatch' && (inputs.macos_only || inputs.windows_only)) }}
+    if: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main') && !(github.event_name == 'workflow_dispatch' && (inputs.macos_only || inputs.windows_only || inputs.loongarch64_only)) }}
     strategy:
       fail-fast: false
       matrix:
@@ -481,7 +485,7 @@ jobs:
             KuroCat-*-linux-${{ matrix.arch }}.AppImage
 
   build-linux-kylin-v10:
-    if: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main') && !(github.event_name == 'workflow_dispatch' && (inputs.macos_only || inputs.windows_only)) }}
+    if: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main') && !(github.event_name == 'workflow_dispatch' && (inputs.macos_only || inputs.windows_only || inputs.loongarch64_only)) }}
     strategy:
       fail-fast: false
       matrix:
@@ -602,3 +606,91 @@ jobs:
           draft: true
           files: |
             KuroCat-*-kylin-v10-${{ matrix.arch }}.deb
+
+  build-linux-loongarch64:
+    if: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main') && !(github.event_name == 'workflow_dispatch' && (inputs.linux_only || inputs.macos_only || inputs.windows_only)) }}
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install host cross-build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential \
+            curl \
+            dpkg-dev \
+            pkg-config \
+            python3 \
+            xz-utils
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Cache LoongArch64 ABI 1.0 cross-toolchains (GCC 8.3 + Rust 1.99)
+        uses: actions/cache@v4
+        with:
+          path: |
+            .cache/loongarch64-abi1/dl
+            .cache/loongarch64-abi1/gcc
+            .cache/loongarch64-abi1/rust
+            .cache/loongarch64-abi1/hostbin
+          key: loongarch64-abi1-toolchains-gcc8.3-rc1.6-rust1.99.0
+
+      - name: Cache LoongArch64 ABI 1.0 GTK3/WebKitGTK-4.0 sysroot
+        uses: actions/cache@v4
+        with:
+          path: |
+            .cache/loongarch64-abi1/sysroot
+            .cache/loongarch64-abi1/sysroot-cache
+          key: loongarch64-abi1-sysroot-${{ hashFiles('scripts/build-loongarch64-abi1-sysroot.py') }}
+
+      - name: Cache Cargo registry for LoongArch64 build
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-loongarch64-${{ hashFiles('src-kylin/Cargo.lock') }}
+          restore-keys: |
+            cargo-loongarch64-
+
+      - name: Build frontend dist/ (WebGL2 + WebGL1 Linux/UOS/Kylin bundle)
+        run: |
+          npm ci
+          npm run build:linux
+
+      - name: Cross-compile, ABI-verify, and package UOS 20 / Kylin V10 LoongArch64 (.deb + .tar.gz)
+        run: |
+          TAG="${{ inputs.release_tag }}"
+          if [[ -z "$TAG" ]]; then
+            if [[ "${GITHUB_REF_NAME}" =~ ^v ]]; then
+              TAG="${GITHUB_REF_NAME}"
+            else
+              TAG="v$(node -p "require('./package.json').version")"
+            fi
+          fi
+          chmod +x scripts/build-loongarch64-uos20.sh scripts/build-loongarch64-abi1-sysroot.py
+          bash scripts/build-loongarch64-uos20.sh "$TAG"
+
+      - name: Upload LoongArch64 UOS 20 / Kylin V10 artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: kurocat-uos20-kylin-loongarch64
+          path: |
+            KuroCat-*-uos20-kylin-loongarch64.deb
+            KuroCat-*-uos20-kylin-loongarch64.tar.gz
+
+      - name: Publish LoongArch64 UOS 20 / Kylin V10 assets to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          draft: true
+          files: |
+            KuroCat-*-uos20-kylin-loongarch64.deb
+            KuroCat-*-uos20-kylin-loongarch64.tar.gz

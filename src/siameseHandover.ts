@@ -104,16 +104,16 @@ export class CastHandover {
 
   public constructor(anchor: THREE.Vector3, from: CastId, to: CastId, pixelsPerWorldUnit: () => number,
     prepareStage?: (player: CastHandover) => Promise<boolean | 'narrow'>, accessories?: () => CastAccessorySettings,
-    onCacheFlushed?: () => void, onPrepareTrim?: () => void) {
+    onCacheFlushed?: () => void, onPrepareTrim?: () => void, onReady?: () => void) {
     this.mesh.visible = false;
     this.mesh.rotation.x = -elevation;
     nativeHandoverGround(anchor, this.mesh.quaternion, this.mesh.position);
-    void this.prepare(from, to, pixelsPerWorldUnit, prepareStage, accessories, onCacheFlushed, onPrepareTrim);
+    void this.prepare(from, to, pixelsPerWorldUnit, prepareStage, accessories, onCacheFlushed, onPrepareTrim, onReady);
   }
 
   private async prepare(from: CastId, to: CastId, pixelsPerWorldUnit: () => number,
     prepareStage?: (player: CastHandover) => Promise<boolean | 'narrow'>, accessories?: () => CastAccessorySettings,
-    onCacheFlushed?: () => void, onPrepareTrim?: () => void): Promise<void> {
+    onCacheFlushed?: () => void, onPrepareTrim?: () => void, onReady?: () => void): Promise<void> {
     try {
       const {
         HandoverCancelledError,
@@ -168,14 +168,20 @@ export class CastHandover {
       this.cats = acquireActorLayer(resolution);
       this.mesh.add(this.cats.plane);
       this.actorScene = scene;
+      onReady?.();
     } catch (err) {
       if (this.disposed) return;
       console.warn('[KuroCat] CastHandover prepare failed:', err);
       this.state = 'failed';
+      onReady?.();
     }
   }
 
   public get currentTime(): number { return this.drawnTime; }
+
+  public get isReady(): boolean {
+    return Boolean(this.actorScene && this.cats) || this.state !== 'pending';
+  }
 
   public poll(targetFps = 50): PlaybackState {
     if (this.disposed || this.state === 'failed' || this.state === 'ended') return this.state;
@@ -204,6 +210,10 @@ export class CastHandover {
         this.state = 'failed';
         return this.state;
       }
+      // Incrementally warm upcoming poses & seat-warp frames during playback idle slack.
+      this.actorScene.pumpWarmup?.(4);
+    } else {
+      this.actorScene.pumpWarmup?.(6);
     }
     this.state = 'playing';
     return this.state;

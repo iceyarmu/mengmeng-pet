@@ -1107,6 +1107,250 @@ fn compute_edge_peek_snap_pos(
     }
 }
 
+fn clamp_linux_drag_pos(
+    raw_x: i32,
+    raw_y: i32,
+    win_w: i32,
+    win_h: i32,
+    virtual_bounds: Option<(i32, i32, i32, i32)>,
+) -> (i32, i32) {
+    let Some((min_x, min_y, max_x, max_y)) = virtual_bounds else {
+        return (raw_x, raw_y);
+    };
+    let pad_x = (f64::from(win_w) * 0.35).round() as i32;
+    let top_pad = (f64::from(win_h) * 0.25).round() as i32;
+    let min_visible_h = (f64::from(win_h) * 0.45).round().max(32.0) as i32;
+    let clamp_min_x = min_x - pad_x;
+    let clamp_max_x = (max_x - win_w + pad_x).max(clamp_min_x);
+    let clamp_min_y = min_y - top_pad;
+    let clamp_max_y = (max_y - min_visible_h).max(clamp_min_y);
+    (
+        raw_x.clamp(clamp_min_x, clamp_max_x),
+        raw_y.clamp(clamp_min_y, clamp_max_y),
+    )
+}
+
+struct DragFlagGuard(Arc<AtomicBool>);
+
+impl Drop for DragFlagGuard {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+/// Native 120Hz X11 drag via `XQueryPointer` + direct `win.set_position()`.
+/// Completely bypasses `_NET_WM_MOVERESIZE` (`gtk_window_begin_move_drag`), preventing:
+/// - `dde-kwin` / KWin refusing interactive moves on compact windows (< 150px wide at <= 35% scale)
+/// - `dde-kwin` Half-Screen Quick-Tiling (giant cat) and UOS 20 Multitasking View on screen edges
+/// Returns `false` only when X11 pointer querying is unavailable (pure Wayland fallback).
+fn run_linux_x11_native_drag(app: &AppHandle) -> bool {
+    handover_stage::cancel(app);
+    close_context_menu(app);
+
+    let Some(mut initial_ptr) = input_hook::linux_hook::query_pointer_state() else {
+        LINUX_LIVE_PREVIEW_RAN.store(false, Ordering::Release);
+        return false;
+    };
+    if !initial_ptr.2 {
+        for _ in 0..2 {
+            std::thread::sleep(Duration::from_millis(8));
+            if let Some(p) = input_hook::linux_hook::query_pointer_state() {
+                initial_ptr = p;
+                if p.2 {
+                    break;
+                }
+            } else {
+                break;
+            }
+        }
+        if !initial_ptr.2 {
+            // User already released Button 1 before IPC arrived; return `true` so we never
+            // start a stuck `_NET_WM_MOVERESIZE` fallback drag after mouse-up.
+            return true;
+        }
+    }
+
+    let Some(win) = app.get_webview_window("main") else {
+        return true;
+    };
+    let Some((start_x, start_y, raw_w, raw_h)) = linux_window_client_rect(&win) else {
+        return false;
+    };
+
+    let state = app.state::<AppState>();
+    state.dragging.store(true, Ordering::Release);
+    let _drag_guard = DragFlagGuard(state.dragging.clone());
+
+    let pulled_from_edge = state
+        .peek_edge
+        .lock()
+        .map(|mut g| {
+            let prev = g.clone();
+            *g = "none".to_string();
+            prev
+        })
+        .unwrap_or_else(|_| "none".to_string());
+    if pulled_from_edge != "none" {
+        let _ = app.emit("kuro-peek-edge", "none");
+    }
+    if let Ok(mut g) = state.peek_preview_edge.lock() {
+        *g = "none".to_string();
+    }
+    LINUX_LIVE_PREVIEW_RAN.store(true, Ordering::Release);
+
+    let monitors = win.available_monitors().unwrap_or_default();
+    if !monitors.is_empty() {
+        input_hook::linux_hook::update_monitor_bounds(
+            monitors
+                .iter()
+                .map(|m| {
+                    let mp = m.position();
+                    let ms = m.size();
+                    (mp.x, mp.y, ms.width as i32, ms.height as i32)
+                })
+                .collect(),
+        );
+    }
+    let virtual_bounds = if monitors.is_empty() {
+        None
+    } else {
+        let mut min_x = i32::MAX;
+        let mut min_y = i32::MAX;
+        let mut max_x = i32::MIN;
+        let mut max_y = i32::MIN;
+        for m in &monitors {
+            let mp = m.position();
+            let ms = m.size();
+            min_x = min_x.min(mp.x);
+            min_y = min_y.min(mp.y);
+            max_x = max_x.max(mp.x + ms.width as i32);
+            max_y = max_y.max(mp.y + ms.height as i32);
+        }
+        Some((min_x, min_y, max_x, max_y))
+    };
+
+    let win_w = raw_w.max(1) as i32;
+    let win_h = raw_h.max(1) as i32;
+    let ins = bubble_headroom::sanitize_insets_for_window(
+        bubble_headroom::insets_phys(app),
+        f64::from(win_w),
+        f64::from(win_h),
+    );
+    let pet_w = (win_w - ins.left - ins.right).max(1);
+    let pet_h = (win_h - ins.top).max(1);
+
+    let (start_cx, start_cy, _) = initial_ptr;
+    let started = Instant::now();
+    let mut suppress_edge: Option<String> =
+        if pulled_from_edge == "left" || pulled_from_edge == "right" {
+            Some(pulled_from_edge)
+        } else {
+            None
+        };
+    let mut candidate_edge: &'static str = "none";
+    let mut candidate_since = Instant::now();
+    let mut emitted_preview: &'static str = "none";
+    let mut last_pos: Option<(i32, i32)> = None;
+
+    while started.elapsed() < Duration::from_secs(60) {
+        if APP_SHUTTING_DOWN.load(Ordering::Acquire) {
+            break;
+        }
+        let Some((cur_x, cur_y, left_down)) = input_hook::linux_hook::query_pointer_state() else {
+            break;
+        };
+        if !left_down {
+            break;
+        }
+
+        let raw_tx = start_x + (cur_x - start_cx);
+        let raw_ty = start_y + (cur_y - start_cy);
+        let (tx, ty) = clamp_linux_drag_pos(raw_tx, raw_ty, win_w, win_h, virtual_bounds);
+        if last_pos != Some((tx, ty)) {
+            last_pos = Some((tx, ty));
+            let _ = win.set_position(PhysicalPosition::new(tx, ty));
+            if !input_hook::linux_hook::has_recent_motion_event(120) {
+                input_hook::linux_hook::emit_polled_mouse_move(cur_x, cur_y);
+            }
+        }
+
+        let active_mon = monitors
+            .iter()
+            .find(|m| {
+                let mp = m.position();
+                let ms = m.size();
+                cur_x >= mp.x
+                    && cur_x <= mp.x + ms.width as i32
+                    && cur_y >= mp.y
+                    && cur_y <= mp.y + ms.height as i32
+            })
+            .or_else(|| monitors.first());
+        if let Some(mon) = active_mon {
+            let work = mon.work_area();
+            let (wx, wy, ww, wh) = if work.size.width > 0 && work.size.height > 0 {
+                (
+                    work.position.x,
+                    work.position.y,
+                    work.size.width as i32,
+                    work.size.height as i32,
+                )
+            } else {
+                let mp = mon.position();
+                let ms = mon.size();
+                (mp.x, mp.y, ms.width as i32, ms.height as i32)
+            };
+            let detected_edge = detect_linux_edge_peek_after_drag(
+                cur_x,
+                cur_y,
+                tx + ins.left,
+                ty + ins.top,
+                pet_w,
+                pet_h,
+                wx,
+                wy,
+                ww,
+                wh,
+            );
+            if detected_edge == "none" {
+                suppress_edge = None;
+            }
+            let raw_edge = if suppress_edge.as_deref() == Some(detected_edge) {
+                "none"
+            } else {
+                detected_edge
+            };
+            if raw_edge == "none" {
+                candidate_edge = "none";
+                if emitted_preview != "none" {
+                    emitted_preview = "none";
+                    if let Ok(mut g) = state.peek_preview_edge.lock() {
+                        *g = "none".to_string();
+                    }
+                    let _ = app.emit("kuro-peek-preview", "none");
+                }
+            } else {
+                if raw_edge != candidate_edge {
+                    candidate_edge = raw_edge;
+                    candidate_since = Instant::now();
+                }
+                if emitted_preview != raw_edge
+                    && candidate_since.elapsed() >= Duration::from_millis(200)
+                {
+                    emitted_preview = raw_edge;
+                    if let Ok(mut g) = state.peek_preview_edge.lock() {
+                        *g = raw_edge.to_string();
+                    }
+                    let _ = app.emit("kuro-peek-preview", raw_edge);
+                }
+            }
+        }
+
+        std::thread::sleep(Duration::from_millis(8));
+    }
+
+    true
+}
+
 fn wait_linux_drag_end(app: &AppHandle) -> bool {
     let state = app.state::<AppState>();
     let pulled_from_edge = state
@@ -1782,6 +2026,7 @@ fn start_hit_test_loop(app: AppHandle) {
             let mut last_effective_locked = false;
             let mut last_cursor_emit = Instant::now() - Duration::from_secs(1);
             let mut last_region_spec: Option<LinuxInputRegionSpec> = None;
+            let mut last_mon_sync = Instant::now() - Duration::from_secs(10);
             let mut unix_last_rdp_check = Instant::now() - Duration::from_secs(5);
             let mut unix_yielded_rdp = false;
             let mut sleep_ms: u64 = 25;
@@ -1806,6 +2051,22 @@ fn start_hit_test_loop(app: AppHandle) {
                 }
 
                 let sf = win.scale_factor().unwrap_or(1.0);
+                if last_mon_sync.elapsed() >= Duration::from_secs(2) {
+                    last_mon_sync = Instant::now();
+                    if let Ok(mons) = win.available_monitors() {
+                        if !mons.is_empty() {
+                            input_hook::linux_hook::update_monitor_bounds(
+                                mons.into_iter()
+                                    .map(|m| {
+                                        let mp = m.position();
+                                        let ms = m.size();
+                                        (mp.x, mp.y, ms.width as i32, ms.height as i32)
+                                    })
+                                    .collect(),
+                            );
+                        }
+                    }
+                }
                 let Some((win_x, win_y, raw_w, raw_h)) = linux_window_client_rect(&win) else {
                     continue;
                 };
@@ -1889,11 +2150,24 @@ fn start_hit_test_loop(app: AppHandle) {
                     .round()
                     .clamp(0.0, f64::from((win_log_w - 1).max(0)))
                     as i32;
-                let right_offset_log = ins_log
+                let ins_phys = bubble_headroom::sanitize_insets_for_window(
+                    bubble_headroom::insets_phys(&app),
+                    win_w,
+                    win_h,
+                );
+                let base_stage_phys_w =
+                    (win_w - f64::from(ins_phys.left + ins_phys.right)).max(1.0);
+                let hit_stage_phys_w = handover_stage::hit_width(&app, sf, base_stage_phys_w);
+                let handover_right_log = ((base_stage_phys_w - hit_stage_phys_w) / sf)
+                    .round()
+                    .max(0.0) as i32;
+                let bubble_right_log = ins_log
                     .right
                     .round()
                     .clamp(0.0, f64::from((win_log_w - 1 - left_offset_log).max(0)))
                     as i32;
+                let right_offset_log = (bubble_right_log + handover_right_log)
+                    .clamp(0, (win_log_w - 1 - left_offset_log).max(0));
                 let stage_log_w = (win_log_w - left_offset_log - right_offset_log).max(1);
                 let stage_log_h = (win_log_h - top_offset_log).max(1);
                 let shift_rect = |r: (i32, i32, i32, i32)| {
@@ -2013,6 +2287,9 @@ fn start_hit_test_loop(app: AppHandle) {
                     last_alt_override = alt_override;
                     last_effective_locked = effective_locked;
                     last_cursor_emit = Instant::now();
+                    if cursor_moved && !input_hook::linux_hook::has_recent_motion_event(300) {
+                        input_hook::linux_hook::emit_polled_mouse_move(cx, cy);
+                    }
                     let _ = app.emit(
                         "kuro-cursor",
                         WindowCursorInfo {
@@ -2393,10 +2670,7 @@ pub fn dispatch_ipc_command(app: &AppHandle, label: &str, cmd: &str, args: Value
             let _ = app.emit("kuro-peek-edge", clean);
             json_ok(Value::Null)
         }
-        "start_pet_drag" => {
-            handover_stage::cancel(app);
-            json_ok(json!(false))
-        }
+        "start_pet_drag" => json_ok(json!(run_linux_x11_native_drag(app))),
         "wait_linux_drag_end" => json_ok(json!(wait_linux_drag_end(app))),
         "sync_peek_edge_after_drag" => json_ok(json!(finalize_peek_edge_for_app(app))),
         "save_window_pos" => {
@@ -2606,7 +2880,7 @@ pub fn run_kylin_app() -> Result<(), String> {
             width: lw.round() as i32,
             height: lh.round() as i32,
             decorated: false,
-            resizable: true,
+            resizable: false,
             transparent: true,
             always_on_top: initial_settings.always_on_top,
             skip_taskbar: true,
@@ -2738,6 +3012,23 @@ mod tests {
         next_2d.render_mode = "2d".to_string();
         next_2d.cat_breed = "orange".to_string();
         assert!(should_cancel_handover_stage_on_settings_change(&prev, &next_2d));
+    }
+
+    #[test]
+    fn clamps_linux_drag_pos_with_edge_peek_margin_at_all_scales() {
+        let screen = Some((0, 0, 1920, 1080));
+        // Compact 35% scale (147x154): allows 35% horizontal edge push (~51px) without losing the pet
+        let (lx, ly) = clamp_linux_drag_pos(-500, -500, 147, 154, screen);
+        assert_eq!(lx, -51);
+        assert_eq!(ly, -39);
+        let (rx, ry) = clamp_linux_drag_pos(4000, 4000, 147, 154, screen);
+        assert_eq!(rx, 1920 - 147 + 51);
+        assert_eq!(ry, 1080 - 69);
+
+        // Normal 100% scale (420x440) inside screen passes through unchanged
+        assert_eq!(clamp_linux_drag_pos(800, 400, 420, 440, screen), (800, 400));
+        // Unbounded fallback when no monitor metadata is available
+        assert_eq!(clamp_linux_drag_pos(-200, 300, 147, 154, None), (-200, 300));
     }
 
     #[test]

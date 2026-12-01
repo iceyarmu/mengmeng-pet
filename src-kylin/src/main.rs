@@ -187,11 +187,59 @@ fn probe_linux_nvidia_driver() -> bool {
     })
 }
 
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn is_domestic_linux_os_release(os_release: &str) -> bool {
+    for line in os_release.lines() {
+        let trimmed = line.trim();
+        let Some((key, raw_val)) = trimmed.split_once('=') else {
+            continue;
+        };
+        if !matches!(key.trim(), "ID" | "ID_LIKE" | "NAME" | "PRETTY_NAME") {
+            continue;
+        }
+        let val = raw_val
+            .trim()
+            .trim_matches('"')
+            .trim_matches('\'')
+            .to_ascii_lowercase();
+        if ["kylin", "uos", "uniontech", "loongnix"]
+            .iter()
+            .any(|needle| val.contains(needle))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn is_known_domestic_gpu_driver(driver: &str) -> bool {
+    let lower = driver.trim().to_ascii_lowercase();
+    [
+        "loonggpu",
+        "gsgpu",
+        "mwv206",
+        "jm7200",
+        "jm9100",
+        "jmgpu",
+        "mtgpu",
+        "arise",
+        "zx",
+    ]
+    .iter()
+    .any(|d| lower == *d || lower.starts_with(d))
+}
+
 #[cfg(target_os = "linux")]
 fn probe_linux_kylin_or_software_gl() -> bool {
     use std::path::Path;
-    if Path::new("/etc/kylin-release").exists() {
+    if Path::new("/etc/kylin-release").exists() || Path::new("/etc/uos-release").exists() {
         return true;
+    }
+    if let Ok(os_release) = std::fs::read_to_string("/etc/os-release") {
+        if is_domestic_linux_os_release(&os_release) {
+            return true;
+        }
     }
     if std::env::var("LIBGL_ALWAYS_SOFTWARE")
         .map(|v| !v.is_empty() && v != "0")
@@ -203,23 +251,32 @@ fn probe_linux_kylin_or_software_gl() -> bool {
         "amdgpu", "asahi", "etnaviv", "i915", "lima", "msm", "nouveau", "panfrost", "panthor",
         "radeon", "v3d", "xe",
     ];
-    let has_hw_mesa = std::fs::read_dir("/sys/class/drm")
-        .ok()
-        .map(|entries| {
-            entries.flatten().any(|entry| {
-                let name = entry.file_name();
-                let name = name.to_string_lossy();
-                if !name.starts_with("card") || name.contains('-') {
-                    return false;
+    let mut has_hw_mesa = false;
+    let mut has_domestic_gpu = false;
+    if let Ok(entries) = std::fs::read_dir("/sys/class/drm") {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if !name.starts_with("card") || name.contains('-') {
+                continue;
+            }
+            if let Some(drv) = std::fs::read_link(entry.path().join("device/driver"))
+                .ok()
+                .and_then(|p| p.file_name().map(|s| s.to_string_lossy().into_owned()))
+            {
+                if is_known_domestic_gpu_driver(&drv) {
+                    has_domestic_gpu = true;
                 }
-                std::fs::read_link(entry.path().join("device/driver"))
-                    .ok()
-                    .and_then(|p| p.file_name().map(|s| s.to_string_lossy().into_owned()))
-                    .is_some_and(|drv| HW_MESA_DRIVERS.iter().any(|&hw| hw == drv))
-            })
-        })
-        .unwrap_or(false);
+                if HW_MESA_DRIVERS.iter().any(|&hw| hw == drv) {
+                    has_hw_mesa = true;
+                }
+            }
+        }
+    }
 
+    if has_domestic_gpu {
+        return true;
+    }
     if has_hw_mesa {
         return false;
     }
@@ -321,6 +378,12 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
 
     if args.iter().any(|a| a == "--version" || a == "-V") {
+        #[cfg(target_arch = "loongarch64")]
+        println!(
+            "KuroCat {} (uos20/kylin-v10 loongarch64 abi1.0 gtk3+webkit2gtk-4.0)",
+            updater::CURRENT_VERSION
+        );
+        #[cfg(not(target_arch = "loongarch64"))]
         println!(
             "KuroCat {} (kylin-v10 gtk3+webkit2gtk-4.0)",
             updater::CURRENT_VERSION
@@ -439,5 +502,28 @@ mod tests {
                 prefer_x11: false,
             }
         );
+    }
+
+    #[test]
+    fn domestic_os_and_gpu_detection_covers_uos20_and_loongson() {
+        assert!(is_domestic_linux_os_release(
+            "PRETTY_NAME=\"UnionTech OS Desktop 20 Pro\"\nID=uos\nVERSION_ID=\"20\"\n"
+        ));
+        assert!(is_domestic_linux_os_release(
+            "NAME=\"Loongnix GNU/Linux\"\nID=Loongnix\nVERSION_ID=\"20\"\n"
+        ));
+        assert!(is_domestic_linux_os_release(
+            "NAME=\"Kylin\"\nID=kylin\nVERSION_ID=\"v10\"\n"
+        ));
+        assert!(!is_domestic_linux_os_release(
+            "NAME=\"Ubuntu\"\nID=ubuntu\nVERSION_ID=\"22.04\"\n"
+        ));
+
+        assert!(is_known_domestic_gpu_driver("loonggpu"));
+        assert!(is_known_domestic_gpu_driver("gsgpu"));
+        assert!(is_known_domestic_gpu_driver("mwv206"));
+        assert!(is_known_domestic_gpu_driver("jm9100"));
+        assert!(!is_known_domestic_gpu_driver("amdgpu"));
+        assert!(!is_known_domestic_gpu_driver("i915"));
     }
 }

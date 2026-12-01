@@ -2,8 +2,8 @@
   <img src="website/public/assets/kurocat-icon.png" alt="KuroCat" width="84" height="84" />
   <h1>KuroCat — 开源 3D 桌面打字小黑猫 &amp; AI 伴侣</h1>
   <p>
-    <strong>免费开源的 3D / 2D 透明置顶桌面打字小黑猫 &amp; AI 编程伴侣</strong><br />
-    <sub>轻量 Rust + Tauri v2 打造 · 6 款猫咪 + 大肥鱼鲸鱼娘 · 输密码自动闭眼 · OBS 免抠像 · 内置 MCP AI 捏猫</sub>
+    <strong>免费开源的 3D / 2D 透明置顶桌面打字小黑猫 &amp; AI 编程伴侣 · 唯一官网 <a href="https://kurocat.org/">kurocat.org</a></strong><br />
+    <sub>轻量 Rust + Tauri v2 打造 · 谨防假冒木马站 kurocat.net · 6 款猫咪 + 大肥鱼鲸鱼娘 · 输密码自动闭眼 · OBS 免抠像 · 内置 MCP AI 捏猫</sub>
   </p>
 
   <p>
@@ -322,10 +322,9 @@ gh secret set MACOS_SIGNING_CERT_PASSWORD < /path/outside/repo/kurocat-signing/k
       <sub>微信扫码了解</sub>
     </td>
     <td>
-      <strong>神图 · 让短视频玩法更简单</strong> &nbsp;<code>合作推广</code><br /><br />
+      <strong>神图 · 让短视频玩法更简单</strong> &nbsp;<code>友情推广</code><br /><br />
       如果你在做 <strong>抖音 / 小红书 / 快手 / B站 / 知乎</strong> 自媒体或短视频变现，欢迎扫码体验「神图」小程序——品类丰富、上新快、转化高，支持零门槛免费教学。<br /><br />
-      <code>🎬 多平台玩法覆盖</code> &nbsp; <code>⚡ 品类丰富 · 上新快</code> &nbsp; <code>📈 高转化变现</code> &nbsp; <code>🎓 免费上手教学</code><br /><br />
-      <sub>ℹ️ 友情合作推荐（含作者推荐返佣）· 仅展示于中文文档页脚。</sub>
+      <code>🎬 多平台玩法覆盖</code> &nbsp; <code>⚡ 品类丰富 · 上新快</code> &nbsp; <code>📈 高转化变现</code> &nbsp; <code>🎓 免费上手教学</code>
     </td>
   </tr>
 </table>

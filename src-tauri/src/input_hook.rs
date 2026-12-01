@@ -801,6 +801,7 @@ pub fn start_global_hooks(app: AppHandle) {
         let mut was_paused = false;
         let mut last_mouse_emit = Instant::now() - Duration::from_secs(1);
         let mut last_mouse_xy: Option<(i32, i32)> = None;
+        let mut pending_mouse_xy: Option<(i32, i32)> = None;
         let mut mouse_down = [false; 3]; // 0: left, 1: right, 2: middle
         let mut last_reconcile = Instant::now();
         #[cfg(target_os = "macos")]
@@ -929,7 +930,19 @@ pub fn start_global_hooks(app: AppHandle) {
             };
 
         loop {
-            let msg = match rx.recv_timeout(Duration::from_millis(450)) {
+            let mouse_min_gap = if crate::game_detect::is_heavy_gpu_app_active() {
+                Duration::from_millis(50)
+            } else {
+                Duration::from_millis(33)
+            };
+            let wait_timeout = if pending_mouse_xy.is_some() {
+                mouse_min_gap
+                    .saturating_sub(last_mouse_emit.elapsed())
+                    .max(Duration::from_millis(4))
+            } else {
+                Duration::from_millis(450)
+            };
+            let msg = match rx.recv_timeout(wait_timeout) {
                 Ok(m) => Some(m),
                 Err(mpsc::RecvTimeoutError::Timeout) => None,
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
@@ -991,6 +1004,7 @@ pub fn start_global_hooks(app: AppHandle) {
                     suppressed_hotkey_vks.fill(false);
                     was_paused = true;
                 }
+                pending_mouse_xy = None;
                 #[cfg(windows)]
                 kb_watchdog.on_paused();
                 release_all_held(&app, &mut dedup, &mut mouse_down);
@@ -1125,26 +1139,42 @@ pub fn start_global_hooks(app: AppHandle) {
                         // Drop synthetic 0px repeats and 1px optical sensor desk vibration so sleeping cats are never falsely woken!
                         if let Some((lx, ly)) = last_mouse_xy {
                             if (x - lx).abs() <= 1 && (y - ly).abs() <= 1 {
+                                pending_mouse_xy = None;
                                 continue;
                             }
                         }
                         let now = Instant::now();
                         // Cat eye-tracking & mouse springs smoothly interpolate 30Hz (20Hz in PC games
                         // and heavy DirectX CAD/3D viewport apps), cutting 1000Hz-8000Hz IPC storms.
-                        let min_gap = if crate::game_detect::is_heavy_gpu_app_active() {
-                            Duration::from_millis(50)
-                        } else {
-                            Duration::from_millis(33)
-                        };
-                        if now.duration_since(last_mouse_emit) >= min_gap {
+                        if now.duration_since(last_mouse_emit) >= mouse_min_gap {
                             last_mouse_emit = now;
                             last_mouse_xy = Some((x, y));
+                            pending_mouse_xy = None;
                             let (nx, ny) = normalize_screen_point(x, y);
                             emit_input(&app, InputEvent::MouseMove { x, y, nx, ny });
+                        } else {
+                            // Keep the latest resting point for trailing-edge flush once `mouse_min_gap` elapses.
+                            pending_mouse_xy = Some((x, y));
                         }
                     }
                     #[cfg(windows)]
                     RawHookMsg::PauseHotkeyStatus(_) | RawHookMsg::TogglePauseHotkey => {}
+                }
+            }
+
+            if let Some((px, py)) = pending_mouse_xy {
+                let now = Instant::now();
+                if now.duration_since(last_mouse_emit) >= mouse_min_gap {
+                    pending_mouse_xy = None;
+                    let moved = last_mouse_xy
+                        .map(|(lx, ly)| (px - lx).abs() > 1 || (py - ly).abs() > 1)
+                        .unwrap_or(true);
+                    if moved {
+                        last_mouse_emit = now;
+                        last_mouse_xy = Some((px, py));
+                        let (nx, ny) = normalize_screen_point(px, py);
+                        emit_input(&app, InputEvent::MouseMove { x: px, y: py, nx, ny });
+                    }
                 }
             }
 
@@ -1273,10 +1303,7 @@ fn normalize_screen_point(x: i32, y: i32) -> (f64, f64) {
 
 #[cfg(target_os = "linux")]
 fn normalize_screen_point(x: i32, y: i32) -> (f64, f64) {
-    let (w, h) = linux_hook::primary_screen_size();
-    let nx = (x as f64 / (w.max(1) as f64)).clamp(0.0, 1.0);
-    let ny = (y as f64 / (h.max(1) as f64)).clamp(0.0, 1.0);
-    (nx, ny)
+    linux_hook::normalize_screen_point(x, y)
 }
 
 #[cfg(all(not(windows), not(target_os = "macos"), not(target_os = "linux")))]
@@ -4444,12 +4471,53 @@ pub(crate) fn reconcile_x11_cursor_sample(
     }
 }
 
+/// Normalizes an X11/evdev root cursor coordinate `(x, y)` to `[0.0, 1.0]` relative to the
+/// physical monitor containing `(x, y)` (or the nearest valid monitor on exact bezel pixels).
+///
+/// Using per-monitor bounds instead of `XDisplayWidth`/`XDisplayHeight` prevents dual/multi-monitor
+/// desktops (e.g. `3840x1080`) from skewing eye gaze to `[0.5, 1.0]` on the right monitor (permanently
+/// staring right) or `[0.0, 0.5]` on the left monitor (permanently staring left).
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn normalize_point_in_monitors(
+    x: i32,
+    y: i32,
+    monitors: &[(i32, i32, i32, i32)],
+    fallback_size: (i32, i32),
+) -> (f64, f64) {
+    let chosen = monitors
+        .iter()
+        .copied()
+        .find(|&(mx, my, mw, mh)| mw > 0 && mh > 0 && x >= mx && x < mx + mw && y >= my && y < my + mh)
+        .or_else(|| {
+            monitors
+                .iter()
+                .copied()
+                .filter(|&(_, _, mw, mh)| mw > 0 && mh > 0)
+                .min_by_key(|&(mx, my, mw, mh)| {
+                    let cx = x.clamp(mx, mx + mw);
+                    let cy = y.clamp(my, my + mh);
+                    let dx = i64::from(x - cx);
+                    let dy = i64::from(y - cy);
+                    dx * dx + dy * dy
+                })
+        });
+    if let Some((mx, my, mw, mh)) = chosen {
+        let nx = (f64::from(x - mx) / f64::from(mw.max(1))).clamp(0.0, 1.0);
+        let ny = (f64::from(y - my) / f64::from(mh.max(1))).clamp(0.0, 1.0);
+        (nx, ny)
+    } else {
+        let nx = (f64::from(x) / f64::from(fallback_size.0.max(1))).clamp(0.0, 1.0);
+        let ny = (f64::from(y) / f64::from(fallback_size.1.max(1))).clamp(0.0, 1.0);
+        (nx, ny)
+    }
+}
+
 #[cfg(target_os = "linux")]
 pub mod linux_hook {
     use super::{
         classify_evdev_device, is_wayland_session_env, linux_evdev_to_vk,
-        reconcile_x11_cursor_sample, sysfs_key_cap_has_keyboard, EvdevDeviceCaps,
-        EvdevTouchpadState, KeySource, RawHookMsg, HOOK_TX,
+        normalize_point_in_monitors, reconcile_x11_cursor_sample, sysfs_key_cap_has_keyboard,
+        EvdevDeviceCaps, EvdevTouchpadState, KeySource, RawHookMsg, HOOK_TX,
     };
     use std::cell::RefCell;
     use std::ffi::{c_char, c_int, c_long, c_uint, c_ulong, c_void, CStr, CString};
@@ -4457,7 +4525,7 @@ pub mod linux_hook {
     use std::io::Read;
     use std::os::unix::fs::OpenOptionsExt;
     use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
-    use std::sync::{Once, OnceLock};
+    use std::sync::{Mutex, Once, OnceLock};
     use std::time::{Duration, Instant};
 
     const RTLD_LAZY: c_int = 0x00001;
@@ -4610,6 +4678,56 @@ pub mod linux_hook {
     static HAS_X11_RAW: AtomicBool = AtomicBool::new(false);
     static LAST_X11_RAW_X: AtomicI32 = AtomicI32::new(0);
     static LAST_X11_RAW_Y: AtomicI32 = AtomicI32::new(0);
+    static MONITOR_BOUNDS: OnceLock<Mutex<Vec<(i32, i32, i32, i32)>>> = OnceLock::new();
+    static MONO_BASE: OnceLock<Instant> = OnceLock::new();
+    static LAST_HOOK_MOTION_MS: AtomicU64 = AtomicU64::new(0);
+
+    fn mono_ms() -> u64 {
+        let base = MONO_BASE.get_or_init(Instant::now);
+        base.elapsed().as_millis().min(u128::from(u64::MAX - 1)) as u64 + 1
+    }
+
+    pub fn update_monitor_bounds(monitors: Vec<(i32, i32, i32, i32)>) {
+        let valid: Vec<(i32, i32, i32, i32)> = monitors
+            .into_iter()
+            .filter(|&(_, _, w, h)| w > 0 && h > 0)
+            .collect();
+        if valid.is_empty() {
+            return;
+        }
+        let store = MONITOR_BOUNDS.get_or_init(|| Mutex::new(Vec::new()));
+        if let Ok(mut guard) = store.lock() {
+            *guard = valid;
+        }
+    }
+
+    pub fn normalize_screen_point(x: i32, y: i32) -> (f64, f64) {
+        let fallback = primary_screen_size();
+        if let Some(store) = MONITOR_BOUNDS.get() {
+            if let Ok(guard) = store.lock() {
+                if !guard.is_empty() {
+                    return normalize_point_in_monitors(x, y, &guard, fallback);
+                }
+            }
+        }
+        normalize_point_in_monitors(x, y, &[], fallback)
+    }
+
+    pub fn has_recent_motion_event(max_age_ms: u64) -> bool {
+        let last = LAST_HOOK_MOTION_MS.load(Ordering::Relaxed);
+        if last == 0 {
+            return false;
+        }
+        mono_ms().saturating_sub(last) <= max_age_ms
+    }
+
+    /// Feeds a polled `XQueryPointer` sample into the global `MouseMove` pipeline when `XRecord`
+    /// (`libXtst.so.6`) is absent or blocked so eye gaze and desk mouse tracking still work cleanly.
+    pub fn emit_polled_mouse_move(x: i32, y: i32) {
+        if let Some(tx) = HOOK_TX.get() {
+            let _ = tx.try_send(RawHookMsg::MouseMove { x, y });
+        }
+    }
 
     pub fn is_wayland_input_group_needed() -> bool {
         WAYLAND_NEEDS_INPUT_GROUP.load(Ordering::Relaxed)
@@ -5221,6 +5339,7 @@ pub mod linux_hook {
                             LAST_CURSOR_X.store(x, Ordering::Relaxed);
                             LAST_CURSOR_Y.store(y, Ordering::Relaxed);
                             HAS_CURSOR.store(true, Ordering::Relaxed);
+                            LAST_HOOK_MOTION_MS.store(mono_ms(), Ordering::Relaxed);
                             X11_ALT_HELD
                                 .store((state & (MOD1_MASK as u16)) != 0, Ordering::Relaxed);
                             let _ = tx.try_send(RawHookMsg::MouseMove { x, y });
@@ -6142,6 +6261,7 @@ pub mod linux_hook {
                 LAST_CURSOR_X.store(next_x, Ordering::Relaxed);
                 LAST_CURSOR_Y.store(next_y, Ordering::Relaxed);
                 HAS_CURSOR.store(true, Ordering::Relaxed);
+                LAST_HOOK_MOTION_MS.store(mono_ms(), Ordering::Relaxed);
                 if last_move_emit.elapsed() >= Duration::from_millis(16) {
                     last_move_emit = Instant::now();
                     if let Some(tx) = HOOK_TX.get() {
@@ -6322,6 +6442,36 @@ mod tests {
             reconcile_x11_cursor_sample(false, Some((320, 410)), (320, 410), Some((1400, 620))),
             ((320, 410), true)
         );
+    }
+
+    #[test]
+    fn linux_normalize_point_in_monitors_centers_each_display_independently() {
+        let dual = [(0, 0, 1920, 1080), (1920, 0, 1920, 1080)];
+        // Left monitor: center is 0.5, right edge is ~1.0 (not 0.5!)
+        let (nx, ny) = normalize_point_in_monitors(960, 540, &dual, (3840, 1080));
+        assert!((nx - 0.5).abs() < 1e-6 && (ny - 0.5).abs() < 1e-6);
+        let (nx, _) = normalize_point_in_monitors(1900, 540, &dual, (3840, 1080));
+        assert!(nx > 0.98);
+
+        // Right monitor: left side (2100) must be ~0.09 (LEFT!), NOT 0.55 (RIGHT!)
+        let (nx, ny) = normalize_point_in_monitors(2100, 270, &dual, (3840, 1080));
+        assert!((nx - 180.0 / 1920.0).abs() < 1e-6);
+        assert!((ny - 0.25).abs() < 1e-6);
+        // Right monitor center (2880, 540) -> (0.5, 0.5)
+        let (nx, ny) = normalize_point_in_monitors(2880, 540, &dual, (3840, 1080));
+        assert!((nx - 0.5).abs() < 1e-6 && (ny - 0.5).abs() < 1e-6);
+        // Exact far-right bezel pixel clamps cleanly to 1.0 on nearest monitor
+        let (nx, ny) = normalize_point_in_monitors(3840, 1080, &dual, (3840, 1080));
+        assert!((nx - 1.0).abs() < 1e-6 && (ny - 1.0).abs() < 1e-6);
+
+        // Negative-X monitor left of primary
+        let neg = [(-2560, 0, 2560, 1440), (0, 0, 1920, 1080)];
+        let (nx, ny) = normalize_point_in_monitors(-1280, 720, &neg, (4480, 1440));
+        assert!((nx - 0.5).abs() < 1e-6 && (ny - 0.5).abs() < 1e-6);
+
+        // Empty monitors falls back safely to primary_screen_size
+        let (nx, ny) = normalize_point_in_monitors(960, 540, &[], (1920, 1080));
+        assert!((nx - 0.5).abs() < 1e-6 && (ny - 0.5).abs() < 1e-6);
     }
 
     #[test]

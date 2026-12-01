@@ -7,8 +7,9 @@ import {
 
 // Read one small tile rectangle at a time through a tiny software canvas so
 // we never allocate full 8 MB + 3 MB Large Object Space ImageData buffers per click.
+// Skip clearing the pooled canvas since opaque RGB coat tiles overwrite the full (sw x sh) box.
 function readRegion(scratchRole, image, sx, sy, sw, sh, onFail) {
-  const { ctx } = acquirePooledCanvas(scratchRole, Math.max(440, sw), Math.max(320, sh), true);
+  const { ctx } = acquirePooledCanvas(scratchRole, Math.max(440, sw), Math.max(320, sh), true, false);
   ctx.drawImage(image, sx, sy, sw, sh, 0, 0, sw, sh);
   try {
     return ctx.getImageData(0, 0, sw, sh).data;
@@ -44,25 +45,24 @@ function readFlow(steps, count, cols, rows) {
   return values;
 }
 
-export async function expandCoat(layout, keyImage, patchImage, isCancelled) {
+/**
+ * Per-pose on-demand coat expander that writes directly into target rects on the
+ * final guest atlas, eliminating both the 10 MB intermediate expand canvas and
+ * blocking startup on poses that will not be drawn for seconds.
+ */
+export function createCoatExpander(layout, keyImage, patchImage) {
   const {frames, keys, patches, steps, grid} = layout.motion;
   const [cols, rows] = grid;
   const flow = readFlow(steps, layout.motion.flows ?? patches.length, cols, rows);
-  if (isCancelled?.()) return null;
-
-  const targetW = Math.max(...layout.rects.map(([x,,w]) => x + w + 1));
-  const targetH = Math.max(...layout.rects.map(([,y,,h]) => y + h + 1));
-  // Short-lived intermediate scratch canvas (shrunk or reused without GPU backing).
-  const { canvas, ctx } = acquirePooledCanvas(
-    'guest-expand-scratch',
-    Math.max(1536, targetW),
-    Math.max(1680, targetH),
-    true,
-  );
   const gridSize = cols * rows;
-  const shiftsX = new Float32Array(cols), shiftsY = new Float32Array(cols);
+  const shiftsX = new Float32Array(cols);
+  const shiftsY = new Float32Array(cols);
   const keyCache = new Map();
+  let keySrc = keyImage;
+  let patchSrc = patchImage;
   let readbackFailed = false;
+  let disposed = false;
+
   const onReadbackFail = (err) => {
     if (!readbackFailed) {
       readbackFailed = true;
@@ -70,70 +70,88 @@ export async function expandCoat(layout, keyImage, patchImage, isCancelled) {
     }
   };
 
-  let sliceStart = performance.now();
-  for (let pose = 0; pose < frames.length; pose++) {
-    // A cold switch may prepare a few million pixels. Give the running pet
-    // a frame between slices before its switch animation clock starts.
-    if (performance.now() - sliceStart > 8) {
-      await yieldSlice();
-      if (isCancelled?.()) {
-        keyCache.clear();
-        return null;
-      }
-      sliceStart = performance.now();
-    }
-    const [key, patch] = frames[pose];
-    const [x, y, w, h] = layout.rects[pose];
+  function paintPoseToTargets(pose, dstCtx, targets) {
+    if (disposed || !targets.length) return;
+    const frame = frames[pose];
+    const rect = layout.rects[pose];
+    if (!frame || !rect) return;
+    const [key, patch] = frame;
+    const [, , w, h] = rect;
     if (key < 0) {
       const [px, py] = patches[patch];
-      ctx.drawImage(patchImage, px-1, py-1, w+2, h+2, x-1, y-1, w+2, h+2);
-      continue;
+      for (let t = 0; t < targets.length; t++) {
+        const [dx, dy, dw, dh] = targets[t];
+        dstCtx.drawImage(patchSrc, px - 1, py - 1, w + 2, h + 2, dx - 1, dy - 1, dw + 2, dh + 2);
+      }
+      return;
     }
     const [kx, ky, kw, kh] = keys[key];
     if (patch === undefined || readbackFailed) {
-      ctx.drawImage(keyImage, kx - 1, ky - 1, kw + 2, kh + 2, x - 1, y - 1, w + 2, h + 2);
-      continue;
+      for (let t = 0; t < targets.length; t++) {
+        const [dx, dy, dw, dh] = targets[t];
+        dstCtx.drawImage(keySrc, kx - 1, ky - 1, kw + 2, kh + 2, dx - 1, dy - 1, dw + 2, dh + 2);
+      }
+      return;
     }
     let keyTile = keyCache.get(key);
     if (keyTile === undefined) {
-      keyTile = readRegion('expand-key-read', keyImage, kx, ky, kw, kh, onReadbackFail);
+      keyTile = readRegion('expand-key-read', keySrc, kx, ky, kw, kh, onReadbackFail);
       keyCache.set(key, keyTile);
     }
     const [px, py] = patches[patch];
     const patchTile = readbackFailed
       ? null
-      : readRegion('expand-patch-read', patchImage, px, py, w, h, onReadbackFail);
+      : readRegion('expand-patch-read', patchSrc, px, py, w, h, onReadbackFail);
     if (!keyTile || !patchTile) {
-      ctx.drawImage(keyImage, kx - 1, ky - 1, kw + 2, kh + 2, x - 1, y - 1, w + 2, h + 2);
-      continue;
+      for (let t = 0; t < targets.length; t++) {
+        const [dx, dy, dw, dh] = targets[t];
+        dstCtx.drawImage(keySrc, kx - 1, ky - 1, kw + 2, kh + 2, dx - 1, dy - 1, dw + 2, dh + 2);
+      }
+      return;
     }
 
-    const tile = acquireScratchTile(ctx, w + 2, h + 2);
-    const pixels = tile.data, stride = 4 * (w + 2);
-    const keyStride = 4 * kw;
+    const tile = acquireScratchTile(dstCtx, w + 2, h + 2);
+    const pixels = tile.data;
+    const stride = (w + 2) << 2;
+    const keyStride = kw << 2;
     const { xBase, xCell, xMix } = acquireExpandRowScratch(w);
+    const kwOverW = kw / w;
+    const colsM1 = cols - 1;
+    const colsM2 = cols - 2;
+    const wM1 = Math.max(1, w - 1);
+    const rowsM1 = rows - 1;
+    const rowsM2 = rows - 2;
+    const hM1 = Math.max(1, h - 1);
+    const khOverH = kh / h;
     for (let i = 0; i < w; i++) {
-      xBase[i] = (i + .5) * kw / w - .5;
-      const u = i * (cols - 1) / (w - 1);
-      xCell[i] = Math.min(cols - 2, Math.floor(u));
-      xMix[i] = u - xCell[i];
+      xBase[i] = (i + .5) * kwOverW - .5;
+      const u = i * colsM1 / wM1;
+      const cell = u | 0;
+      const clamped = cell > colsM2 ? colsM2 : cell;
+      xCell[i] = clamped;
+      xMix[i] = u - clamped;
     }
+    const kwMax = kw - 1, kwLim = kw - 2, khMax = kh - 1, khLim = kh - 2;
+    const patchBaseOffset = patch * 2 * gridSize;
     for (let j = 0; j < h; j++) {
-      const v = j * (rows - 1) / (h - 1);
-      const row = Math.min(rows - 2, Math.floor(v)), mix = v - row;
-      const iy = patch * 2 * gridSize + row * cols;
+      const v = j * rowsM1 / hM1;
+      const rowRaw = v | 0;
+      const row = rowRaw > rowsM2 ? rowsM2 : rowRaw;
+      const mix = v - row;
+      const invMix = 1 - mix;
+      const iy = patchBaseOffset + row * cols;
       const ix = iy + gridSize;
       for (let c = 0; c < cols; c++) {
-        shiftsY[c] = .5 * (flow[iy+c] * (1-mix) + flow[iy+c+cols] * mix);
-        shiftsX[c] = .5 * (flow[ix+c] * (1-mix) + flow[ix+c+cols] * mix);
+        shiftsY[c] = .5 * (flow[iy + c] * invMix + flow[iy + c + cols] * mix);
+        shiftsX[c] = .5 * (flow[ix + c] * invMix + flow[ix + c + cols] * mix);
       }
-      const yBase = (j + .5) * kh / h - .5;
-      const kwMax = kw - 1, kwLim = kw - 2, khMax = kh - 1, khLim = kh - 2;
-      let p = 4 * j * w, dst = (1+j)*stride + 4;
+      const yBase = (j + .5) * khOverH - .5;
+      let p = (j * w) << 2;
+      let dst = (1 + j) * stride + 4;
       for (let i = 0; i < w; i++, p += 4, dst += 4) {
-        const k = xCell[i], a = xMix[i], b = 1-a;
-        let sx = xBase[i] + shiftsX[k]*b + shiftsX[k+1]*a;
-        let sy = yBase + shiftsY[k]*b + shiftsY[k+1]*a;
+        const k = xCell[i], a = xMix[i], b = 1 - a;
+        let sx = xBase[i] + shiftsX[k] * b + shiftsX[k + 1] * a;
+        let sy = yBase + shiftsY[k] * b + shiftsY[k + 1] * a;
         if (sx < 0) sx = 0; else if (sx > kwMax) sx = kwMax;
         if (sy < 0) sy = 0; else if (sy > khMax) sy = khMax;
         let left = sx | 0; if (left > kwLim) left = kwLim;
@@ -147,14 +165,67 @@ export async function expandCoat(layout, keyImage, patchImage, isCancelled) {
         pixels[dst + 2] = (keyTile[c00 + 2] * w00 + keyTile[c00 + 6] * w01 + keyTile[c10 + 2] * w10 + keyTile[c10 + 6] * w11 + 0.5 | 0) + corrections[patchTile[p + 2]];
         pixels[dst + 3] = 255;
       }
-      const start = (j+1)*stride;
-      pixels.copyWithin(start, start+4, start+8);
-      pixels.copyWithin(start+stride-4, start+stride-8, start+stride-4);
+      const start = (j + 1) * stride;
+      pixels.copyWithin(start, start + 4, start + 8);
+      pixels.copyWithin(start + stride - 4, start + stride - 8, start + stride - 4);
     }
-    pixels.copyWithin(0, stride, 2*stride);
-    pixels.copyWithin((h+1)*stride, h*stride, (h+1)*stride);
-    ctx.putImageData(tile, x-1, y-1);
+    pixels.copyWithin(0, stride, 2 * stride);
+    pixels.copyWithin((h + 1) * stride, h * stride, (h + 1) * stride);
+
+    for (let t = 0; t < targets.length; t++) {
+      const [dx, dy, dw, dh] = targets[t];
+      if (dw === w && dh === h) {
+        dstCtx.putImageData(tile, dx - 1, dy - 1);
+      } else {
+        const { canvas: tmpCanvas, ctx: tmpCtx } = acquirePooledCanvas(
+          'expand-patch-read',
+          Math.max(440, w + 2),
+          Math.max(320, h + 2),
+          true,
+          false,
+        );
+        tmpCtx.putImageData(tile, 0, 0);
+        dstCtx.drawImage(tmpCanvas, 0, 0, w + 2, h + 2, dx - 1, dy - 1, dw + 2, dh + 2);
+      }
+    }
   }
-  keyCache.clear();
-  return canvas;
+
+  function dispose() {
+    disposed = true;
+    keyCache.clear();
+    keySrc = null;
+    patchSrc = null;
+  }
+
+  return { paintPoseToTargets, dispose };
+}
+
+export async function expandCoat(layout, keyImage, patchImage, isCancelled) {
+  const {frames} = layout.motion;
+  if (isCancelled?.()) return null;
+
+  const targetW = Math.max(...layout.rects.map(([x,,w]) => x + w + 1));
+  const targetH = Math.max(...layout.rects.map(([,y,,h]) => y + h + 1));
+  // Short-lived intermediate scratch canvas (shrunk or reused without GPU backing).
+  const { canvas, ctx } = acquirePooledCanvas(
+    'guest-expand-scratch',
+    Math.max(1536, targetW),
+    Math.max(1680, targetH),
+    true,
+  );
+  const expander = createCoatExpander(layout, keyImage, patchImage);
+  try {
+    let sliceStart = performance.now();
+    for (let pose = 0; pose < frames.length; pose++) {
+      if (performance.now() - sliceStart > 16) {
+        await yieldSlice();
+        if (isCancelled?.()) return null;
+        sliceStart = performance.now();
+      }
+      expander.paintPoseToTargets(pose, ctx, [layout.rects[pose]]);
+    }
+    return canvas;
+  } finally {
+    expander.dispose();
+  }
 }

@@ -16,6 +16,7 @@ export interface ActorScene {
   drawResident(ctx: CanvasRenderingContext2D, seconds: number): unknown;
   drawGuest(ctx: CanvasRenderingContext2D, seconds: number): unknown;
   paintCats(ctx: CanvasRenderingContext2D, seconds: number): void;
+  pumpWarmup?(budgetMs: number): void;
   dispose(): void;
 }
 
@@ -35,6 +36,8 @@ type DrawActorFn = ((
   behind?: (head: AccessoryHead) => void,
 ) => { pose: string; head?: AccessoryHead } | undefined) & {
   dispose?: () => void;
+  pump?: (budgetMs: number) => void;
+  isComplete?: () => boolean;
 };
 
 type PreparedSeat = Awaited<ReturnType<typeof prepareSeat>>;
@@ -452,14 +455,29 @@ function getSharedGuest(
       return draw;
     }
     const art = createScopedArtLoader();
+    let ownershipTransferred = false;
     try {
       const { prepareCastGuest } = await import('./castGuest.js');
       if (isCancelled?.()) throw new HandoverCancelledError();
-      const draw = await prepareCastGuest(id, art.load, loadSharedData, seat.body, seat.rest, isCancelled);
-      if (!draw || isCancelled?.()) throw new HandoverCancelledError();
+      ownershipTransferred = true;
+      const draw = await prepareCastGuest(
+        id,
+        art.load,
+        loadSharedData,
+        seat.body,
+        seat.rest,
+        isCancelled,
+        art.release,
+      );
+      if (!draw || isCancelled?.()) {
+        draw?.dispose?.();
+        art.release();
+        throw new HandoverCancelledError();
+      }
       return draw as DrawActorFn;
-    } finally {
-      art.release();
+    } catch (err) {
+      if (!ownershipTransferred) art.release();
+      throw err;
     }
   })().catch((err) => {
     if (warmGuests.get(id) === ready) warmGuests.delete(id);
@@ -511,11 +529,31 @@ export async function prepareActorScene(
   pinKey(pinnedSeats, to);
   let released = false;
 
+  let drawResidentPose: DrawActorFn | undefined;
+  let drawGuest: DrawActorFn | undefined;
+  let opening: PreparedSeat;
+
   const releasePins = () => {
     unpinKey(pinnedResidents, from);
     unpinKey(pinnedGuests, to);
     unpinKey(pinnedSeats, from);
     unpinKey(pinnedSeats, to);
+    // Do not retain half-baked progressive actors in warm cache if a switch was cancelled early;
+    // disposing them immediately releases their transient WebP sources and guarantees seat safety.
+    if (drawResidentPose?.isComplete?.() === false && (pinnedResidents.get(from) ?? 0) === 0) {
+      const cached = warmResidents.get(from);
+      if (cached) {
+        warmResidents.delete(from);
+        disposeActorPromise(cached);
+      }
+    }
+    if (drawGuest?.isComplete?.() === false && (pinnedGuests.get(to) ?? 0) === 0) {
+      const cached = warmGuests.get(to);
+      if (cached) {
+        warmGuests.delete(to);
+        disposeActorPromise(cached);
+      }
+    }
     evictUnpinnedExcept(warmResidents, pinnedResidents, new Set(), MAX_WARM_RESIDENTS, (ap) => {
       disposeActorPromise(ap);
     });
@@ -532,10 +570,6 @@ export async function prepareActorScene(
     const gear = accessories?.();
     return gear && (gear.headphones || gear.collar !== 'none') ? gear : undefined;
   }
-
-  let drawResidentPose: DrawActorFn;
-  let drawGuest: DrawActorFn;
-  let opening: PreparedSeat;
   try {
     const keepSeats = new Set<CastId>([from, to]);
     // Prepare seats first into their dedicated 0/1 pool slots so resident & guest can read them safely.
@@ -563,8 +597,11 @@ export async function prepareActorScene(
     releaseTurn();
   }
 
+  const residentDraw = drawResidentPose!;
+  const guestDraw = drawGuest!;
+
   function drawResident(ctx: CanvasRenderingContext2D, seconds: number, behind?: (head: AccessoryHead) => void) {
-    const pose = drawResidentPose(ctx, seconds, behind);
+    const pose = residentDraw(ctx, seconds, behind);
     const lift = (seconds - castContact) / .06;
     if (lift > 0 && lift < 1) opening.drawLiftingPaw(ctx, lift);
     return pose;
@@ -590,13 +627,24 @@ export async function prepareActorScene(
 
   return {
     drawResident,
-    drawGuest,
+    drawGuest: guestDraw,
     paintCats(ctx, seconds) {
       const gear = activeGear();
       // Auto headphones may turn on after the bare actors have started moving.
       if (gear && !warmGearReady) void loadSharedGear().catch(() => {});
       paintActor(ctx, seconds, drawResident, gear);
-      paintActor(ctx, seconds, drawGuest, gear);
+      paintActor(ctx, seconds, guestDraw, gear);
+    },
+    pumpWarmup(budgetMs: number) {
+      if (released) return;
+      const start = performance.now();
+      if (residentDraw.pump && residentDraw.isComplete?.() === false) {
+        residentDraw.pump(Math.min(budgetMs, 3));
+      }
+      const remaining = budgetMs - (performance.now() - start);
+      if (remaining > 0.4 && guestDraw.pump && guestDraw.isComplete?.() === false) {
+        guestDraw.pump(remaining);
+      }
     },
     dispose() {
       if (released) return;

@@ -2,8 +2,8 @@
   <img src="website/public/assets/kurocat-icon.png" alt="KuroCat" width="84" height="84" />
   <h1>KuroCat — Open-Source 3D Desktop Typing Cat &amp; AI Companion</h1>
   <p>
-    <strong>Free Open-Source 3D / 2D Transparent Desktop Typing Cat &amp; AI Coding Companion</strong><br />
-    <sub>Built with Rust + Tauri v2 · 6 Cats + BigFish Whale-Girl · Password Privacy Guard · OBS Alpha Overlay · Built-in MCP Studio</sub>
+    <strong>Free Open-Source 3D / 2D Transparent Desktop Typing Cat &amp; AI Coding Companion · Official Site: <a href="https://kurocat.org/en/">kurocat.org</a></strong><br />
+    <sub>Rust + Tauri v2 · Beware fake site kurocat.net · 6 Cats + BigFish Whale-Girl · Password Privacy Guard · OBS Alpha Overlay · Built-in MCP Studio</sub>
   </p>
 
   <p>

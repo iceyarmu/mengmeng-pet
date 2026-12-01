@@ -64,11 +64,40 @@ export class HandoverStage {
         stage.geometry = geometry;
         this.onGeometry(geometry);
         // Native IPC can resolve before the webview has applied its new client area.
-        for (let i = 0; i < 30 && this.owns(id); i++) {
+        // On Linux X11/WebKitGTK, WM configure + layout commit can take >480ms or clamp width by a few pixels.
+        let lastSeenW = -1;
+        let stableTicks = 0;
+        for (let i = 0; i < 50 && this.owns(id); i++) {
           const bounds = this.canvas.getBoundingClientRect();
-          if (Math.abs(bounds.width - geometry.width) <= 1 && Math.abs(bounds.height - geometry.height) <= 1) {
+          if (Math.abs(bounds.width - geometry.width) <= 2 && Math.abs(bounds.height - geometry.height) <= 2) {
             stage.ready = true;
             return true;
+          }
+          if (
+            geometry.width > geometry.baseWidth + 80 &&
+            bounds.width >= geometry.baseWidth + 80 &&
+            Math.abs(bounds.height - geometry.height) <= 2
+          ) {
+            if (Math.abs(bounds.width - lastSeenW) <= 1) {
+              stableTicks++;
+            } else {
+              lastSeenW = bounds.width;
+              stableTicks = 1;
+            }
+            if (i >= 6 && stableTicks >= 3) {
+              const adopted: HandoverStageGeometry = {
+                ...geometry,
+                width: bounds.width,
+                height: bounds.height,
+              };
+              stage.geometry = adopted;
+              this.onGeometry(adopted);
+              stage.ready = true;
+              return true;
+            }
+          } else {
+            lastSeenW = bounds.width;
+            stableTicks = 0;
           }
           await new Promise<void>(resolve => window.setTimeout(resolve, 16));
         }
@@ -92,8 +121,8 @@ export class HandoverStage {
       for (let i = 0; i < 30 && this.active === stage; i++) {
         const rect = this.canvas.getBoundingClientRect();
         const g = stage.geometry;
-        if (Math.abs(rect.width - g.baseWidth) <= 1 || Math.abs(rect.width - g.width) > 1 ||
-            Math.abs(rect.height - g.height) > 1) break;
+        if (Math.abs(rect.width - g.baseWidth) <= 2 || Math.abs(rect.width - g.width) > 2 ||
+            Math.abs(rect.height - g.height) > 2) break;
         await new Promise<void>(resolve => window.setTimeout(resolve, 16));
       }
     } catch {

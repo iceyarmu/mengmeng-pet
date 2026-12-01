@@ -122,6 +122,9 @@ fn detect_install_kind() -> &'static str {
     }
     #[cfg(target_os = "linux")]
     {
+        if cfg!(target_arch = "loongarch64") {
+            return "linux-loongarch64-deb";
+        }
         if cfg!(feature = "kylin-v10") {
             if cfg!(target_arch = "aarch64") {
                 return "linux-kylin-v10-deb-arm64";
@@ -198,6 +201,18 @@ fn select_asset<'a>(assets: &'a [GhAsset], install_kind: &str) -> Option<&'a GhA
                 assets
                     .iter()
                     .find(|a| a.name.to_ascii_lowercase().ends_with("-macos-universal.dmg"))
+            }),
+        "linux-loongarch64-deb" => assets
+            .iter()
+            .find(|a| {
+                let n = a.name.to_ascii_lowercase();
+                n.ends_with(".deb") && n.contains("loongarch64")
+            })
+            .or_else(|| {
+                assets.iter().find(|a| {
+                    let n = a.name.to_ascii_lowercase();
+                    n.ends_with(".tar.gz") && n.contains("loongarch64")
+                })
             }),
         "linux-kylin-v10-deb-arm64" => assets.iter().find(|a| {
             let n = a.name.to_ascii_lowercase();
@@ -1336,7 +1351,17 @@ mod tests {
                 size: Some(3500000),
                 digest: None,
             },
+            GhAsset {
+                name: "KuroCat-v5.1.7-uos20-kylin-loongarch64.deb".to_string(),
+                browser_download_url: "https://kurocat.org/releases/v5.1.7/KuroCat-v5.1.7-uos20-kylin-loongarch64.deb".to_string(),
+                size: Some(3300000),
+                digest: None,
+            },
         ];
+        assert_eq!(
+            select_asset(&assets, "linux-loongarch64-deb").map(|a| a.name.as_str()),
+            Some("KuroCat-v5.1.7-uos20-kylin-loongarch64.deb")
+        );
         assert_eq!(
             select_asset(&assets, "linux-kylin-v10-deb-arm64").map(|a| a.name.as_str()),
             Some("KuroCat-v5.1.7-kylin-v10-arm64.deb")
