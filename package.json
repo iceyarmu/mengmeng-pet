@@ -7,9 +7,9 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc && vite build",
-    "build:linux": "tsc && vite build --config vite.linux.config.ts",
+    "build:linux": "tsc && vite build --config src-kylin/vite.linux.config.ts",
     "build:web": "vite build --config vite.web.config.ts && node scripts/postbuild-kurocat-seo.mjs",
-    "build:android-web": "vite build --config vite.android.config.ts",
+    "build:android-web": "vite build --config android/vite.android.config.ts",
     "preview": "vite preview",
     "tauri": "tauri",
     "tauri:dev": "tauri dev",

@@ -4,7 +4,7 @@ import { buildNameTagConfigForCat, type CatNameTagMap } from './catNameTag';
 import { getActiveLocale, onLocaleLoaded, setActiveLocale } from './i18n';
 import { DEFAULT_TAIL_KEY_IDS, type KeyboardOrientation, type TailKeyMode } from './tailKeyTypes';
 import type { GamepadInputState } from './gamepadTypes';
-import { BUILTIN_WEB_CATS } from '../website/src/builtinCats';
+import { BUILTIN_WEB_CATS } from './builtinCats';
 import { catAudio } from './audio';
 import {
   getKeyboardLayout,

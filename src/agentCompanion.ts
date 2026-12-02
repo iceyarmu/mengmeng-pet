@@ -1,4 +1,5 @@
 import { catAudio } from './audio';
+import { isOpaqueSessionId } from './agentCompanionLabel';
 
 export type AgentStatusKind = 'working' | 'thinking' | 'waiting' | 'done' | 'error' | 'idle';
 export type AgentActionKind =
@@ -15,6 +16,7 @@ export interface AgentCompanionEvent {
   status?: AgentStatusKind | string;
   action?: AgentActionKind | string;
   source?: string;
+  session?: string;
   text?: string;
   tool?: string;
   autoType?: boolean;
@@ -574,7 +576,7 @@ export class AgentCompanionController {
     if (cwd) slot.cwd = cwd;
     if (typeof ev.pid === 'number') slot.pid = ev.pid;
     const who = ev.source && ev.source !== 'AI' && ev.source !== 'MCP' ? ev.source.trim() : '';
-    const label = eventTaskLabel(ev);
+    const label = eventTaskLabel(ev) || (ev.session ? (isOpaqueSessionId(ev.session) ? '' : ev.session.trim()) : '');
     const icon =
       tone === 'working'
         ? '💻'

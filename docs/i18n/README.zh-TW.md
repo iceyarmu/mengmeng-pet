@@ -1,15 +1,15 @@
 <div align="center">
-  <img src="../../website/public/assets/kurocat-icon.png" alt="KuroCat" width="84" height="84" />
+  <img src="../kurocat-icon.png" alt="KuroCat" width="64" height="64" />
   <h1>KuroCat — 開源 3D 桌面打字小黑貓 &amp; AI 伴侶</h1>
   <p>
     <strong>免費開源的 3D / 2D 透明置頂桌面打字小黑貓 &amp; AI 程式開發伴侶</strong><br />
-    <sub>輕量 Rust + Tauri v2 打造 · 6 款貓咪 + 大肥魚鯨魚娘 · 輸入密碼自動閉眼 · OBS 免去背透明源 · 內建 MCP AI 捏貓</sub>
+    <sub>輕量 Rust + Tauri v2 打造 · 謹防假冒木馬站 kurocat.net · 一張照片把毛孩放上桌 · 即時顯示 AI Agent 任務進度 · 輸密碼自動遮眼 · OBS 免去背</sub>
   </p>
 
   <p>
     <a href="../../README.md">简体中文</a> &nbsp;·&nbsp;
     <strong>繁體中文</strong> &nbsp;·&nbsp;
-    <a href="../../README.en.md">English</a> &nbsp;·&nbsp;
+    <a href="./README.en.md">English</a> &nbsp;·&nbsp;
     <a href="./README.ja.md">日本語</a> &nbsp;·&nbsp;
     <a href="./README.ko.md">한국어</a> &nbsp;·&nbsp;
     <a href="./README.es.md">Español</a> &nbsp;·&nbsp;
@@ -20,65 +20,133 @@
 
   <p>
     <a href="https://kurocat.org/zh-tw/"><img src="https://img.shields.io/badge/Website-kurocat.org-d4f044?style=flat-square&logo=googlechrome&logoColor=111" alt="Official Website" /></a>
-    <a href="https://pan.quark.cn/s/673684ea4103"><img src="https://img.shields.io/badge/%E5%A4%B8%E5%85%8B%E7%B6%B2%E7%9B%A4-Win%20%7C%20Mac%20%7C%20Linux%20%7C%20Android-2563eb?style=flat-square&logo=icloud&logoColor=fff" alt="夸克網盤官方下載" /></a>
+    <a href="https://github.com/qianyiai/KuroCat/stargazers"><img src="https://img.shields.io/github/stars/qianyiai/KuroCat?style=flat-square&color=eab308" alt="GitHub Stars" /></a>
     <a href="https://github.com/qianyiai/KuroCat/releases/latest"><img src="https://img.shields.io/github/v/release/qianyiai/KuroCat?style=flat-square&color=38bdf8" alt="Latest Release" /></a>
     <a href="https://github.com/qianyiai/KuroCat/blob/main/LICENSE"><img src="https://img.shields.io/github/license/qianyiai/KuroCat?style=flat-square&color=22c55e" alt="MIT License" /></a>
-    <img src="https://img.shields.io/badge/Platform-Win11%2F10%2F7%20%7C%20macOS%20%7C%20Linux%20%7C%20Android-818cf8?style=flat-square" alt="Cross Platform" />
+    <img src="https://img.shields.io/badge/Platform-Win%20%C2%B7%20Mac%20%C2%B7%20Linux%20%C2%B7%20Android-818cf8?style=flat-square" alt="Cross Platform" />
   </p>
 
   <p>
-    <a href="https://trendshift.io/repositories/372353?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-372353" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/372353/daily?language=TypeScript" alt="qianyiai%2FKuroCat | Trendshift" width="250" height="55"/></a>
-  </p>
-
-  <p>
-    <a href="https://pan.quark.cn/s/673684ea4103"><strong>☁️ 夸克網盤分流（Win/Mac/Linux/Android）</strong></a> &nbsp;·&nbsp;
-    <a href="https://kurocat.org/zh-tw/"><strong>🌐 官網線上試玩</strong></a> &nbsp;·&nbsp;
-    <a href="https://kurocat.org/zh-tw/download/"><strong>📥 官方下載與校驗</strong></a> &nbsp;·&nbsp;
+    <a href="https://pan.quark.cn/s/673684ea4103"><strong>☁️ 夸克網盤</strong></a> &nbsp;·&nbsp;
+    <a href="https://kurocat.org/zh-tw/"><strong>🌐 官網試玩</strong></a> &nbsp;·&nbsp;
+    <a href="#download"><strong>📥 快速下載</strong></a> &nbsp;·&nbsp;
     <a href="https://kurocat.org/zh-tw/vs/bongo-cat/"><strong>⚡ vs Bongo Cat</strong></a> &nbsp;·&nbsp;
-    <a href="https://kurocat.org/zh-tw/obs/"><strong>🎥 OBS 透明源</strong></a> &nbsp;·&nbsp;
-    <a href="https://kurocat.org/zh-tw/mcp/"><strong>🤖 AI / MCP</strong></a> &nbsp;·&nbsp;
+    <a href="https://kurocat.org/zh-tw/obs/"><strong>🎥 OBS 源</strong></a> &nbsp;·&nbsp;
+    <a href="#mcp"><strong>✦ AI 伴侶</strong></a> &nbsp;·&nbsp;
     <a href="https://github.com/qianyiai/homebrew-tap"><strong>🍺 Homebrew</strong></a>
   </p>
-
-  <sub>🔒 唯一官方管道：<a href="https://kurocat.org/zh-tw/"><strong>kurocat.org（唯一官網）</strong></a> · <a href="https://pan.quark.cn/s/673684ea4103"><strong>夸克網盤（KuroCat 谦一_官方）</strong></a> · <a href="https://github.com/qianyiai/KuroCat">GitHub</a> · <a href="https://github.com/qianyiai/homebrew-tap">Homebrew Tap</a> · <a href="https://kurocat.org/zh-tw/security/">防偽安全公告</a></sub>
 </div>
 
-> [!TIP]
-> **☁️ 官方夸克網盤高速分流（內含 Win10/11 / Win7 / macOS / Linux / Android 全平台安裝包）**
->
-> 可透過官方分享資料夾 [**「KuroCat 谦一_官方」→ 點此開啟夸克網盤取得**](https://pan.quark.cn/s/673684ea4103)（開啟「夸克網盤 APP」亦可複製口令 `/~f3813cZv6O~:/` 直達），點開取得即可免費支持作者持續開源維護！
+> **💡 夸克網盤全平台分流**：[**開啟「KuroCat 谦一_官方」→**](https://pan.quark.cn/s/673684ea4103)（口令 `/~f3813cZv6O~:/`），點開即免費支持開源！  
+> 🚨 **謹防假冒木馬站 `kurocat.net`！** 唯一官方：[**kurocat.org**](https://kurocat.org/zh-tw/) · [GitHub](https://github.com/qianyiai/KuroCat) · [**安全公告**](https://kurocat.org/zh-tw/security/) · [`SECURITY.md`](../../.github/SECURITY.md)
 
-> [!CAUTION]
-> **謹防假冒木馬站 `kurocat.net`**：切勿下載或執行！唯一官網 [**kurocat.org**](https://kurocat.org/zh-tw/) · [**安全公告與自查**](https://kurocat.org/zh-tw/security/) · [`SECURITY.md`](../../SECURITY.md)
+## 🎬 實機展示 &nbsp;<a href="https://trendshift.io/repositories/372353?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-372353" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/372353/daily?language=TypeScript" alt="qianyiai/KuroCat | Trendshift" width="155" height="34" align="absmiddle" /></a>
 
-## 🎬 實機展示
+<a href="https://kurocat.org/zh-tw/" target="_blank" rel="noopener">
+  <img src="../hero-demo.webp" alt="KuroCat 實機展示：3D 經典小黑貓午睡起床氣摸頭呼嚕 + 大肥魚鼠鍵尾同動與密碼遮眼" width="100%" />
+</a>
+
+<p align="center">
+  <strong>🌐 <a href="https://kurocat.org/zh-tw/">開啟官網線上試玩（直接敲鍵盤 &amp; 摸貓頭）→</a></strong> &nbsp;·&nbsp;
+  <a href="https://kurocat.org/media/wake-pet-9s.mp4">🐈‍⬛ 9s 含音效 MP4</a> &nbsp;·&nbsp;
+  <a href="https://kurocat.org/media/whale-douyin-14s.mp4">🐳 大肥魚 1080P 原片</a>
+</p>
+
+---
+
+<a id="mcp"></a>
+
+## <img src="../icon-ai-companion.svg" width="24" height="24" align="absmiddle" alt="" /> AI 程式伴侶 &amp; 一鍵客製你家毛孩 &nbsp;[![KuroCat MCP server on Glama](https://glama.ai/mcp/servers/qianyiai/KuroCat/badges/score.svg)](https://glama.ai/mcp/servers/qianyiai/KuroCat)
+
+### 📡 連接 Agent，桌面即時顯示任務進度（零 Token 原生 Hooks）
+
+<img src="../ai-companion-demo.webp" alt="KuroCat AI 程式伴侶：連接 Agent 即時顯示多會話任務進度" width="100%" />
+
+- **多會話並行堆疊**：貓頭正上方最多同時疊顯 4 路 Agent 即時進度氣泡（`💻 寫程式` · `🧠 思考` · `⏳ 等你確認` · `✅ 完工` · `❌ 報錯`），絕不遮擋貓咪。
+- **切出 IDE 也不漏審批**：AI 寫程式時小貓自動狂敲鍵盤、跑指令尾巴敲 Enter；需要你確認操作或任務完工時立刻亮燈 + 輕快提示音提醒。
+- **零手動設定接入**：右鍵小貓 → **「發給 AI 自動設定」**，傳給 `Claude Code` / `Cursor` / `Codex` / `Antigravity` / `Windsurf` / `DeepSeek` / `OpenCode` / `WorkBuddy` / `豆包工作版` 即可一鍵接通。
+
+### 📸 一張照片 + 一個指令，讓你家毛孩上桌打字
+
+不用折騰 JSON 設定檔，也不分 Windows / macOS / Linux。KuroCat 單檔原生內建 **本機 Streamable HTTP（`127.0.0.1:27420`）** 與 **Stdio** 雙模式 MCP Server，開啟即預設啟動，無需安裝 Node.js 或 Python。
+
+| ① 開啟 KuroCat | ② 上傳你家毛孩照片 | ③ 貼上下方通用指令 |
+| :---: | :---: | :---: |
+| 自動開啟本機 MCP<br /><sub>無需裝環境 · 無需改路徑</sub> | 正臉或全身照<br /><sub>傳給支援 MCP 或終端機的桌面 AI</sub> | 自動識圖還原花色<br /><sub>生成後無需重啟直接上桌</sub> |
+
+**✨ 通用客製貓一鍵指令**（Win · macOS · Linux 通用，點擊右上角即可一鍵複製）：
+
+```text
+請看我傳給你的這張我家毛孩的照片，幫我把牠客製成一隻專屬 KuroCat 桌面寵物並立刻切換上桌：
+1. 本機 KuroCat 正在執行，已預設開啟跨平台本地 MCP 服務（http://127.0.0.1:27420/mcp，Win / Mac / Linux 通用）；若目前客戶端尚未接入 MCP，請直接向 POST http://127.0.0.1:27420/mcp 發送標準 JSON-RPC 2.0 請求呼叫工具（或先幫我設定後呼叫）。
+2. 先呼叫 get_cat_schema 取得最新外觀參數；再觀察照片裡的毛色底色、耳尖與鼻尖、瞳色（含異瞳）、虎斑/三花/斑塊位置及鍵盤高亮色。
+3. 呼叫 upsert_cat（設定 activate: true）儲存並自動切換上桌（無需重啟）；完成後告訴我名字、ID 與還原細節，方便我繼續微調！
+```
+
+🐾 <sub>**捏完還想微調？** 直接繼續對 AI 說 *「把耳朵調粉一點」* / *「左眼改成琥珀色異瞳」* / *「鍵盤換成 108 鍵」*，無需重啟直接生效（純網頁聊天視窗無法存取本機 `127.0.0.1`，請使用桌面 AI 客戶端）。</sub>
+
+<details>
+<summary>📋 <b>展開查看開發者手動 MCP JSON（HTTP / Stdio）與 10 項內建工具清單</b></summary>
+
+<br />
+
+**方式 A：本機 Streamable HTTP 模式（推薦 · 桌寵執行即自動開啟，Win / macOS / Linux 通用）**
+```json
+{
+  "mcpServers": {
+    "kurocat": {
+      "url": "http://127.0.0.1:27420/mcp"
+    }
+  }
+}
+```
+
+**方式 B：Stdio 模式（所有 MCP 客戶端通用）**
+```json
+{
+  "mcpServers": {
+    "kurocat": {
+      "command": "C:\\Users\\<你的使用者名稱>\\AppData\\Local\\KuroCat\\KuroCat.exe",
+      "args": ["--mcp"]
+    }
+  }
+}
+```
+
+| 工具名 | 功能說明 |
+| --- | --- |
+| `list_cats` | 列出所有內建與自訂外觀及目前啟用角色 |
+| `get_cat_schema` | 取得完整花紋、16 處斑點座標與 2D/3D 臉型耳型輪廓規範 |
+| `upsert_cat` | 建立或完整覆寫自訂貓咪並即時熱更新上屏 |
+| `patch_cat` | 局部微調現有貓咪（支援微調內建外觀） |
+| `switch_cat` | 按 ID 立即切換桌面目前顯示的貓咪 |
+| `delete_cat` | 刪除自訂貓咪（或重設被覆寫的內建外觀） |
+| `get_settings` / `update_settings` | 讀取或修改縮放、不透明度、鍵盤配列、氣泡、音效、穿透鎖定與開機自啟 |
+| `set_agent_status` | 同步 AI 程式代理狀態（思考/編碼/執行指令/待確認/出錯/完工） |
+| `trigger_action` | 觸發摸頭、開心、生氣、打瞌睡等桌面互動動作 |
+
+自訂貓咪設定儲存在 `%APPDATA%\kuro-cat-pet\cats.json`（Windows）或 `~/Library/Application Support/kuro-cat-pet/cats.json`（macOS），支援手動編輯熱重載。
+
+</details>
+
+---
+
+## ✨ 核心特色
+
+<img src="../features-3d-showcase.webp" alt="KuroCat 3D 核心特色：108 鍵與電競耳機、多品種毛絨 3D 與小魚貓牌、輸密碼系統級自動防偷窺" width="100%" />
 
 <table>
   <tr>
-    <td align="center" width="52%" valign="top">
-      <a href="https://kurocat.org/zh-tw/#playground" target="_blank" rel="noopener">
-        <img src="../wake-pet-demo.webp" alt="KuroCat 3D 小黑貓午睡起床氣與摸頭呼嚕展示" width="380" />
-      </a>
-      <br />
-      <strong>🐈‍⬛ <a href="https://kurocat.org/zh-tw/#playground">開啟官網線上試玩（直接敲鍵盤 &amp; 摸貓頭）→</a></strong>
-      <br />
-      <sub>
-        午睡打盹 → 吵醒起床氣 → 摸頭呼嚕消氣 ·
-        <a href="https://kurocat.org/media/wake-pet-9s.mp4">9s 含音效 MP4</a>
-      </sub>
-    </td>
-    <td align="center" width="48%" valign="top">
-      <a href="https://kurocat.org/zh-tw/#whale-demo" target="_blank" rel="noopener">
-        <img src="../whale-demo.webp" alt="KuroCat 大肥魚（鯨魚娘）14s 實機展示" width="272" />
-      </a>
-      <br />
-      <strong>🐳 <a href="https://kurocat.org/zh-tw/#whale-demo">觀看大肥魚 1080P 60fps 原片 →</a></strong>
-      <br />
-      <sub>
-        滑鼠鍵盤尾巴三線同動 · 加速臉紅大笑 · 密碼遮眼 ·
-        <a href="https://kurocat.org/media/whale-douyin-14s.mp4">高速 MP4</a>
-      </sub>
-    </td>
+    <td width="50%" valign="top"><strong>🎨 3D 公仔 / 2D 經典雙引擎</strong><br />6 款毛絨貓咪 + 🐳 大肥魚，支援 3D 項圈、小魚貓牌、電競耳機與摸頭 24.5Hz 呼嚕聲。</td>
+    <td width="50%" valign="top"><strong>⌨️ 65% / 98 / 108 / Mac 全配列</strong><br />一鍵切換數字鍵、MacBook 觸控板、手把與正反視角，鍵鼠左中右獨立分色高亮。</td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top"><strong>🙈 系統級輸入密碼自動防偷窺</strong><br />底層自動偵測 Win / Mac / Linux / Android 密碼欄，直接攔截按鍵不外傳並雙手遮眼。</td>
+    <td width="50%" valign="top"><strong>🎥 OBS 原生透明源 &amp; 綠幕窗</strong><br />內建 <code>27421/obs</code> Alpha 透明源（免去背），支援僅 OBS 顯示與直播伴侶綠幕視窗。</td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top"><strong>🎮 3A 遊戲 &amp; 重型 CAD 零掉幀</strong><br />高回報率滑鼠自動切換被動 Raw Input，全螢幕自動 30 FPS 省電並支援反作弊一鍵暫停。</td>
+    <td width="50%" valign="top"><strong>🪶 極輕量免費開源 · 無感升級</strong><br />Rust + Tauri v2 打造（安裝包 ~3 MB，常駐 ~76 MB），支援多螢幕固定與 SHA-256 靜默更新。</td>
   </tr>
 </table>
 
@@ -88,18 +156,18 @@
 
 ## 📥 快速下載（`v5.1.8`）
 
-> ✨ **v5.1.8 重點更新**：**全平台記憶體深度最佳化**（Windows 實測常駐記憶體從 99 MB 降至 ~76 MB，macOS / Linux / 銀河麒麟 V10 / Android 全面接入按需載入與閒置回收）、**小魚乾貓牌獨立開關**（可單戴項圈、預設開啟，感謝 [@Perfect9s](https://github.com/Perfect9s) #180）、**AutoCAD / 重型 CAD 與 3A 遊戲零掉幀護航**（高回報率滑鼠被動 Raw Input + 全螢幕遊戲自動退讓）、**密碼隱私自動閉眼全面升級**，以及 **macOS 12–26 穩定性、Wayland 全局鍵鼠與本地介面安全加固**。
+> ✨ **v5.1.8 亮點**：常駐記憶體降至 ~76 MB · 小魚貓牌獨立開關（[@Perfect9s](https://github.com/Perfect9s) #180）· 3A 遊戲 / AutoCAD 零掉幀 · 密碼防偷窺全端升級 · Linux / 麒麟 V10 3D 修復。
 
-| 平台 | 推薦版本 | 體積 | 下載連結 |
+| 平台 | 版本說明 | 體積 | 下載連結 |
 | --- | --- | :---: | --- |
-| **🪟 Windows 10 / 11** | x64 經典安裝版（內建 65% / 98 / 108 / Mac 鍵盤切換） | 3.02 MB | [**☁️ 夸克網盤**](https://pan.quark.cn/s/673684ea4103) · [**高速 CDN**](https://kurocat.org/zh-tw/#download) · [**GitHub 官方源**](https://github.com/qianyiai/KuroCat/releases/download/v5.1.8/KuroCat-5.1.8-x64-setup.exe) |
-| **🍎 macOS 10.15+** | Apple Silicon (M1–M4) &amp; Intel 通用 DMG | 8.09 MB | [**☁️ 夸克網盤**](https://pan.quark.cn/s/673684ea4103) · [**高速 CDN**](https://kurocat.org/releases/v5.1.8/KuroCat-v5.1.8-macos-universal.dmg) · [**GitHub 官方源**](https://github.com/qianyiai/KuroCat/releases/download/v5.1.8/KuroCat-v5.1.8-macos-universal.dmg) |
-| **🐧 Linux (x86_64)** | Ubuntu 22.04+ / Debian 12+ / 麒麟 V11+ | 3.57 MB | [**☁️ 夸克網盤**](https://pan.quark.cn/s/673684ea4103) · [**`.deb`**](https://github.com/qianyiai/KuroCat/releases/download/v5.1.8/KuroCat-v5.1.8-linux-amd64.deb) · [**`.AppImage`**](https://github.com/qianyiai/KuroCat/releases/download/v5.1.8/KuroCat-v5.1.8-linux-amd64.AppImage) · [**高速 CDN**](https://kurocat.org/zh-tw/#linux-download) |
-| **🐧 Linux (ARM64)** | ARM64 / 樹莓派 / 麒麟 V11+ | 3.59 MB | [**☁️ 夸克網盤**](https://pan.quark.cn/s/673684ea4103) · [**`.deb`**](https://github.com/qianyiai/KuroCat/releases/download/v5.1.8/KuroCat-v5.1.8-linux-arm64.deb) · [**`.AppImage`**](https://github.com/qianyiai/KuroCat/releases/download/v5.1.8/KuroCat-v5.1.8-linux-arm64.AppImage) · [**高速 CDN**](https://kurocat.org/zh-tw/#linux-download) |
-| **🐉 銀河麒麟 V10 SP1** | 原生 GTK3 + WebKitGTK-4.0 專版（GLIBC 2.31） | 2.11 MB | [**☁️ 夸克網盤**](https://pan.quark.cn/s/673684ea4103) · [**x86_64 `.deb`**](https://github.com/qianyiai/KuroCat/releases/download/v5.1.8/KuroCat-v5.1.8-kylin-v10-amd64.deb) · [**ARM64 `.deb`**](https://github.com/qianyiai/KuroCat/releases/download/v5.1.8/KuroCat-v5.1.8-kylin-v10-arm64.deb) |
-| **🖥️ Windows 7 SP1 (64 位元)** | 64 位元離線相容免安裝包（內建 WebView2 109） | 179.9 MB | [**☁️ 夸克網盤**](https://pan.quark.cn/s/673684ea4103) · [**高速 CDN**](https://kurocat.org/releases/v5.1.5/KuroCat-v5.1.5-win7-x64-portable.zip) · [**GitHub 官方源**](https://github.com/qianyiai/KuroCat/releases/download/v5.1.5/KuroCat-v5.1.5-win7-x64-portable.zip) |
-| **🖥️ Windows 7 SP1 (32 位元)** | 32 位元離線相容免安裝包（內建 WebView2 109） | 160.0 MB | [**☁️ 夸克網盤**](https://pan.quark.cn/s/673684ea4103) · [**高速 CDN**](https://kurocat.org/releases/v5.1.5/KuroCat-v5.1.5-win7-x86-portable.zip) · [**GitHub 官方源**](https://github.com/qianyiai/KuroCat/releases/download/v5.1.5/KuroCat-v5.1.5-win7-x86-portable.zip) |
-| **🤖 Android** | Android 客戶端 APK | 6.23 MB | [**☁️ 夸克網盤**](https://pan.quark.cn/s/673684ea4103) · [**高速 CDN**](https://kurocat.org/releases/v5.1.8/KuroCat-v5.1.8-android.apk) · [**GitHub 官方源**](https://github.com/qianyiai/KuroCat/releases/download/v5.1.8/KuroCat-v5.1.8-android.apk) |
+| **🪟 Win 10/11** | x64 安裝版（65%/98/108/Mac） | 3.02&nbsp;MB | [**☁️ 夸克**](https://pan.quark.cn/s/673684ea4103) · [**官網直鏈**](https://kurocat.org/zh-tw/#download) · [**GitHub**](https://github.com/qianyiai/KuroCat/releases/download/v5.1.8/KuroCat-5.1.8-x64-setup.exe) |
+| **🍎 macOS 10.15+** | M1–M4 &amp; Intel 通用 DMG | 8.09&nbsp;MB | [**☁️ 夸克**](https://pan.quark.cn/s/673684ea4103) · [**官網直鏈**](https://kurocat.org/releases/v5.1.8/KuroCat-v5.1.8-macos-universal.dmg) · [**GitHub**](https://github.com/qianyiai/KuroCat/releases/download/v5.1.8/KuroCat-v5.1.8-macos-universal.dmg) |
+| **🐧 Linux x64** | Ubuntu 22.04+ / Debian 12+ | 3.57&nbsp;MB | [**☁️ 夸克**](https://pan.quark.cn/s/673684ea4103) · [**.deb**](https://github.com/qianyiai/KuroCat/releases/download/v5.1.8/KuroCat-v5.1.8-linux-amd64.deb) · [**.AppImage**](https://github.com/qianyiai/KuroCat/releases/download/v5.1.8/KuroCat-v5.1.8-linux-amd64.AppImage) · [**官網**](https://kurocat.org/zh-tw/#linux-download) |
+| **🐧 Linux ARM64** | ARM64 / 樹莓派 | 3.59&nbsp;MB | [**☁️ 夸克**](https://pan.quark.cn/s/673684ea4103) · [**.deb**](https://github.com/qianyiai/KuroCat/releases/download/v5.1.8/KuroCat-v5.1.8-linux-arm64.deb) · [**.AppImage**](https://github.com/qianyiai/KuroCat/releases/download/v5.1.8/KuroCat-v5.1.8-linux-arm64.AppImage) · [**官網**](https://kurocat.org/zh-tw/#linux-download) |
+| **🐉 麒麟 V10 SP1** | GTK3 + WebKitGTK (GLIBC 2.31) | 2.11&nbsp;MB | [**☁️ 夸克**](https://pan.quark.cn/s/673684ea4103) · [**x64 .deb**](https://github.com/qianyiai/KuroCat/releases/download/v5.1.8/KuroCat-v5.1.8-kylin-v10-amd64.deb) · [**ARM64 .deb**](https://github.com/qianyiai/KuroCat/releases/download/v5.1.8/KuroCat-v5.1.8-kylin-v10-arm64.deb) |
+| **🖥️ Win7 x64** | 64 位元離線免安裝（含 WebView2） | 179.9&nbsp;MB | [**☁️ 夸克**](https://pan.quark.cn/s/673684ea4103) · [**官網直鏈**](https://kurocat.org/releases/v5.1.5/KuroCat-v5.1.5-win7-x64-portable.zip) · [**GitHub**](https://github.com/qianyiai/KuroCat/releases/download/v5.1.5/KuroCat-v5.1.5-win7-x64-portable.zip) |
+| **🖥️ Win7 x86** | 32 位元離線免安裝（含 WebView2） | 160.0&nbsp;MB | [**☁️ 夸克**](https://pan.quark.cn/s/673684ea4103) · [**官網直鏈**](https://kurocat.org/releases/v5.1.5/KuroCat-v5.1.5-win7-x86-portable.zip) · [**GitHub**](https://github.com/qianyiai/KuroCat/releases/download/v5.1.5/KuroCat-v5.1.5-win7-x86-portable.zip) |
+| **📱 Android** | Android 客戶端 APK | 6.23&nbsp;MB | [**☁️ 夸克**](https://pan.quark.cn/s/673684ea4103) · [**官網直鏈**](https://kurocat.org/releases/v5.1.8/KuroCat-v5.1.8-android.apk) · [**GitHub**](https://github.com/qianyiai/KuroCat/releases/download/v5.1.8/KuroCat-v5.1.8-android.apk) |
 
 **🍺 macOS Homebrew 一鍵安裝**（推薦，自動清除隔離屬性、免手動 `xattr`）：
 
@@ -107,7 +175,7 @@
 brew install --cask qianyiai/tap/kurocat
 ```
 
-**🤖 Windows / AI 助手一鍵安裝最新版**（即時拉取官方最新正式版 + 自動 SHA-256 校驗）：
+**⚡ Windows / AI 助手一鍵安裝最新版**（即時拉取官方最新正式版 + 自動 SHA-256 校驗）：
 
 ```powershell
 irm https://kurocat.org/install.ps1 | iex
@@ -165,90 +233,6 @@ irm https://kurocat.org/install.ps1 | iex
 
 ---
 
-## ✨ 核心特色
-
-<table>
-  <tr>
-    <td align="center" width="50%">
-      <img src="../../website/public/assets/showcase-108key.webp" alt="65% 精簡 / 108 鍵全尺寸雙視角" />
-      <br /><sub>65% 精簡 / 108 鍵全尺寸 × 面向貓咪 / 面向觀眾雙視角</sub>
-    </td>
-    <td align="center" width="50%">
-      <img src="../../website/public/assets/showcase-mouse.webp" alt="滑鼠左右鍵獨立高亮 + 自動更新提醒" />
-      <br /><sub>滑鼠左 / 右鍵獨立雙色高亮 + App 內靜默更新</sub>
-    </td>
-  </tr>
-</table>
-
-- **✨ 3D 立體公仔 / 2D 經典雙引擎**：GPU 批次繪製與遊戲自動 30 FPS 省電模式，支援 20%–150% 無段縮放、3D 項圈鈴鐺與遊戲自動戴電競耳機。
-- **🤖 AI 程式開發伴侶連動**：支援 **Claude Code / Codex / DeepSeek / 豆包工作版 / WorkBuddy / Cursor / Antigravity**，寫程式自動代打、跑指令尾巴敲 Enter、待確認/報錯/完工即時互動。
-- **🎨 7 款內建外觀 + MCP 無限捏貓**：經典小黑貓、布偶貓、大橘貓、三花貓、乳牛貓、暹羅貓 + **🐳 大肥魚（鯨魚娘）**，支援摸頭瞇眼與 24.5Hz 呼嚕聲。
-- **⌨️ 65% / 108 鍵雙視角 + 獨立鍵鼠**：一鍵切換全尺寸數字區與正反視角，支援自訂尾巴拍鍵，滑鼠左/右/中鍵獨立分色按壓與錯落 3D 按鍵氣泡。
-- **🙈 系統級輸入密碼防偷窺**：自動偵測 Win / Mac 密碼欄，底層鉤子直接攔截不外傳按鍵——貓咪閉眼、大肥魚雙手遮眼並遮蔽鍵帽。
-- **🎥 OBS 透明源 &amp; 多螢幕無感升級**：原生 Alpha 透明直播源、多顯示器工作區固定、macOS 全螢幕空間懸浮、SHA-256 校驗一鍵自動更新。
-
----
-
-<a id="mcp"></a>
-
-## 🤖 AI 伴侶與 MCP 捏貓
-
-[![KuroCat MCP server on Glama](https://glama.ai/mcp/servers/qianyiai/KuroCat/badges/score.svg)](https://glama.ai/mcp/servers/qianyiai/KuroCat)
-
-KuroCat 單檔原生內建 **Stdio** 與 **本機 Streamable HTTP（`127.0.0.1:27420`）** 雙模式 MCP Server，無需安裝 Node.js 或 Python：
-
-1. 執行 KuroCat，右鍵小貓 → 開啟 **「開啟 MCP 擴充」** → 點擊 **「複製 MCP 設定」**（或點 **「發給 AI 自動設定」**）。
-2. 貼到 **Claude Desktop / Cursor / Antigravity / Windsurf / Cline** 後，直接發照片或用自然語言指揮 AI：
-
-> 💬 *「看這張我家三花貓的照片，用 KuroCat MCP 按牠的花色、耳型和斑點給我捏一隻專屬 3D 桌寵並切過去！」*  
-> 💬 *「把桌寵縮放到 85%，切換為 108 鍵面向觀眾視角，並關閉懸浮按鍵氣泡。」*
-
-<details>
-<summary>📋 <b>展開查看 Stdio / HTTP 設定 JSON 與 10 項內建 MCP 工具清單</b></summary>
-
-<br />
-
-**方式 A：Stdio 模式（所有 MCP 客戶端通用）**
-```json
-{
-  "mcpServers": {
-    "kurocat": {
-      "command": "C:\\Users\\<你的使用者名稱>\\AppData\\Local\\KuroCat\\KuroCat.exe",
-      "args": ["--mcp"]
-    }
-  }
-}
-```
-
-**方式 B：本機 Streamable HTTP 模式（桌寵執行時直連）**
-```json
-{
-  "mcpServers": {
-    "kurocat": {
-      "url": "http://127.0.0.1:27420/mcp"
-    }
-  }
-}
-```
-
-| 工具名 | 功能說明 |
-| --- | --- |
-| `list_cats` | 列出所有內建與自訂外觀及目前啟用角色 |
-| `get_cat_schema` | 取得完整花紋、16 處斑點座標與 2D/3D 臉型耳型輪廓規範 |
-| `upsert_cat` | 建立或完整覆寫自訂貓咪並即時熱更新上屏 |
-| `patch_cat` | 局部微調現有貓咪（支援微調內建外觀） |
-| `switch_cat` | 按 ID 立即切換桌面目前顯示的貓咪 |
-| `delete_cat` | 刪除自訂貓咪（或重設被覆寫的內建外觀） |
-| `get_settings` / `update_settings` | 讀取或修改縮放、不透明度、鍵盤配列、氣泡、音效、穿透鎖定與開機自啟 |
-| `set_agent_status` | 同步 AI 程式代理狀態（思考/編碼/執行指令/待確認/出錯/完工） |
-| `trigger_action` | 觸發摸頭、開心、生氣、打瞌睡等桌面互動動作 |
-
-自訂貓咪設定儲存在 `%APPDATA%\kuro-cat-pet\cats.json`（Windows）或 `~/Library/Application Support/kuro-cat-pet/cats.json`（macOS），支援手動編輯熱重載。
-
-</details>
-
----
-
 ## 📈 即時成長曲線
 
 <a href="https://kurocat.org/zh-tw/#growth">
@@ -274,7 +258,7 @@ KuroCat 單檔原生內建 **Stdio** 與 **本機 Streamable HTTP（`127.0.0.1:2
 
 ```bash
 git clone https://github.com/qianyiai/KuroCat.git
-cd kurocat
+cd KuroCat
 npm install
 npm run tauri:dev      # 本機熱更新除錯
 npm run tauri:build    # 編譯 Release 安裝包
