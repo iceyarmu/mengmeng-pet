@@ -99,7 +99,6 @@ export interface AgentCompanionOptions {
 }
 
 const MAX_VISIBLE_BUBBLES = 4;
-const UNREAD_HOLD_MS = 10 * 60 * 1000;
 
 export type PillLevel = 'waiting' | 'error' | 'done' | 'running';
 
@@ -170,7 +169,6 @@ interface BubbleSlot {
   ttl: number | null;
   updatedAt: number;
   rawText: string;
-  normalTtl: number;
 }
 
 function eventTaskId(ev: AgentCompanionEvent): string {
@@ -568,7 +566,6 @@ export class AgentCompanionController {
         ttl: null,
         updatedAt: 0,
         rawText: '',
-        normalTtl: 6500,
       };
       this.slots.set(key, slot);
     }
@@ -609,9 +606,8 @@ export class AgentCompanionController {
     slot.status = nextStatus;
     slot.wantsType = wantsType;
     slot.rawText = text;
-    slot.normalTtl = Math.max(1200, Math.min(300_000, ttlMs));
     slot.updatedAt = performance.now();
-    this.armTtl(slot, slot.normalTtl);
+    this.armTtl(slot, ttlMs);
     this.paintStack();
   }
 
@@ -638,8 +634,7 @@ export class AgentCompanionController {
   private armTtl(slot: BubbleSlot, ms: number): void {
     if (slot.ttl !== null) window.clearTimeout(slot.ttl);
     const key = slot.key;
-    const terminal = slot.status === 'done' || slot.status === 'error';
-    const delay = this.collapsed && terminal ? UNREAD_HOLD_MS : Math.max(1200, Math.min(300_000, ms));
+    const delay = Math.max(1200, Math.min(300_000, ms));
     slot.ttl = window.setTimeout(() => {
       const current = this.slots.get(key);
       if (!current) return;
@@ -653,9 +648,6 @@ export class AgentCompanionController {
 
   private applyCollapsed(collapsed: boolean): void {
     this.collapsed = collapsed;
-    for (const slot of this.slots.values()) {
-      if (slot.status === 'done' || slot.status === 'error') this.armTtl(slot, slot.normalTtl);
-    }
     this.paintStack();
     this.syncMotion();
   }
