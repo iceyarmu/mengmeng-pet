@@ -1169,8 +1169,8 @@ export class KuroCatEngine {
     return this.keyboardLayout === '108' ? 268 : this.keyboardLayout === '98' ? 232 : 192;
   }
 
-  private computePeekTransform2D(): { tx: number; ty: number; rot: number; pivotX: number; pivotY: number } {
-    const p = Math.max(0, Math.min(1, this.peekAmount));
+  private computePeekTransform2D(amount = this.peekAmount): { tx: number; ty: number; rot: number; pivotX: number; pivotY: number } {
+    const p = Math.max(0, Math.min(1, amount));
     const isDafeiyu = this.catBreed === 'dafeiyu';
     const headY = this.catTopY + 0.24 * this.catHeight;
     const pivotX = isDafeiyu ? this.getDafeiyuPivotX() : this.catCenterX;
@@ -2305,6 +2305,23 @@ export class KuroCatEngine {
 
     this.resize();
     window.addEventListener('resize', () => this.resize());
+  }
+
+  /** Upper ear rim in the settled sideways pose, independent of the docking animation. */
+  public dockedBearEarCss(): (Vec2 & { lowerEarEdgeX: number }) | null {
+    if (this.peekEdge === 'none' || !this.customSkin || !isBearSkin(this.customSkin)) return null;
+    const { pivotX, pivotY, tx, ty, rot } = this.computePeekTransform2D(1);
+    const earX = this.catCenterX - pivotX + (this.peekEdge === 'left' ? -46 : 46);
+    const earY = this.catTopY + 0.24 * this.catHeight - pivotY - 62;
+    const upperX = pivotX + tx + earX * Math.cos(rot) - earY * Math.sin(rot);
+    const upper = this.logicalToCss(
+      upperX,
+      pivotY + ty + earX * Math.sin(rot) + earY * Math.cos(rot) - 24,
+    );
+    const inward = this.peekEdge === 'left' ? 1 : -1;
+    // Ear centers are 92 units apart; include the lower ear radius and outline.
+    const lowerEdgeX = upperX + inward * (92 * Math.cos(rot) + 24.9);
+    return { ...upper, lowerEarEdgeX: this.logicalToCss(lowerEdgeX, 0).x };
   }
 
   /** CSS pixels from the canvas top to the top of the ears, live pose. */

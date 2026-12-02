@@ -82,6 +82,7 @@ export function layoutStatusBadge(
   canvasWidth: number,
   canvasHeight: number,
   corner: RestEarCorner,
+  dock: 'none' | 'left' | 'right' = 'none',
 ): BubbleLayout {
   const width = Math.max(1, canvasWidth);
   const height = Math.max(1, canvasHeight);
@@ -98,12 +99,23 @@ export function layoutStatusBadge(
 
   const earRight = Number.isFinite(corner.right) ? corner.right : width * 0.62;
   const earTop = Number.isFinite(corner.top) ? corner.top : height * 0.2;
-  // Box corner overlaps the tip so the rounded corner sits on the ear.
-  let pillLeft = Math.round(earRight - BADGE_TUCK);
-  let pillTop = Math.round(earTop + BADGE_TUCK - pillH);
+  const docked = dock !== 'none';
+  // Align the badge's inward edge with the lower ear's inward rim.
+  const offset = docked ? (dock === 'left' ? pillW : 0) : BADGE_TUCK;
+  let pillLeft = Math.round(earRight - offset);
+  const pillTop = Math.round(earTop + (docked ? -4 : BADGE_TUCK) - pillH);
   const maxLeft = width - BADGE_INSET - pillW;
   if (pillLeft > maxLeft) pillLeft = maxLeft;
   if (pillLeft < BADGE_INSET) pillLeft = BADGE_INSET;
+
+  if (tip) {
+    if (docked) {
+      const tipLeft = Math.max(BADGE_INSET, Math.min(width - BADGE_INSET - tip.offsetWidth, earRight - tip.offsetWidth / 2));
+      tip.style.right = `${pillLeft + pillW - tipLeft - tip.offsetWidth}px`;
+    } else {
+      tip.style.right = '';
+    }
+  }
 
   const tipTop = pillTop - tipH;
   const aboveCanvas = Math.max(0, -Math.min(pillTop, tipTop));

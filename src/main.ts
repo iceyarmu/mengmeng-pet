@@ -628,20 +628,32 @@ async function fitAgentBubbleToWindow(el: HTMLElement | null): Promise<void> {
   if (!use3d && !engine) return;
   const canvasEl = use3d ? canvas3d : canvas;
   const collapsed = el.classList.contains('is-collapsed');
+  const dockedEar = use3d ? null : engine!.dockedBearEarCss();
   const { extra } = collapsed
     ? layoutStatusBadge(
         el,
         canvasEl.clientWidth,
         canvasEl.clientHeight,
-        use3d ? engine3d!.restBadgeCornerCss() : engine!.restBadgeCornerCss(),
+        dockedEar
+          ? { right: dockedEar.lowerEarEdgeX, top: dockedEar.y }
+          : (use3d ? engine3d!.restBadgeCornerCss() : engine!.restBadgeCornerCss()),
+        dockedEar ? currentPeekEdge : 'none',
       )
     : layoutStatusBubble(
         el,
-        use3d ? engine3d!.restEarTopCssY() : engine!.restEarTopCssY(),
+        dockedEar?.y ?? (use3d ? engine3d!.restEarTopCssY() : engine!.restEarTopCssY()),
         canvasEl.clientHeight,
-        use3d,
+        use3d || Boolean(dockedEar),
       );
-  if (!collapsed && '__TAURI_INTERNALS__' in window) {
+  if (!collapsed && dockedEar) {
+    const halfWidth = el.offsetWidth / 2;
+    const inset = Math.min(6, (canvasEl.clientWidth - el.offsetWidth) / 2);
+    const center = Math.max(halfWidth + inset, Math.min(canvasEl.clientWidth - halfWidth - inset, dockedEar.x));
+    el.style.left = `${center}px`;
+  } else if (!collapsed) {
+    el.style.left = '';
+  }
+  if (!dockedEar && !collapsed && '__TAURI_INTERNALS__' in window) {
     try {
       const win = getCurrentWindow();
       const factor = (await win.scaleFactor()) || 1;
@@ -658,6 +670,7 @@ async function fitAgentBubbleToWindow(el: HTMLElement | null): Promise<void> {
         const visRight = Math.min(winW, monRight - winLeft);
         if (visRight > visLeft + 24) center = (visLeft + visRight) / 2;
       }
+      if (gen !== bubbleHitGen) return;
       el.style.left = `${winW > 0 ? (center / winW) * 100 : 50}%`;
     } catch {
       /* Browser preview has no monitor to hug. */
