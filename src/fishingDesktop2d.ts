@@ -2606,13 +2606,13 @@ export class DesktopFishingController2D implements DesktopFishingLike {
     const c = rc.ctx;
     if (this.snap.crownUnlocked && this.snap.wearCrown) {
       const crownScale = rc.isDaFeiYu ? 1.08 : 1.0;
-      const crownOffY = rc.isDaFeiYu ? -6 : -9;
+      const crownOffY = rc.isBear ? 0 : rc.isDaFeiYu ? -6 : -9;
       drawGoldenCrown2D(c, rc.crownX, rc.crownY + crownOffY, rc.headTilt, this.crownPhase, crownScale);
     } else if (rc.isDaFeiYu) {
       // Stylish jauntily tilted straw sunhat proportioned for DaFeiYu's larger chibi head & ahoge!
       drawStrawHat2D(c, rc.crownX + 6, rc.crownY - 6, rc.headTilt + 0.11, 1.16);
     } else {
-      drawStrawHat2D(c, rc.crownX, rc.crownY - 10, rc.headTilt, 1.0);
+      drawStrawHat2D(c, rc.crownX, rc.crownY - (rc.isBear ? 0 : 10), rc.headTilt, 1.0);
     }
 
     // Comic sweatdrop 💧 during tense reeling fight

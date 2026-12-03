@@ -75,6 +75,7 @@ export interface Fishing2DRenderContext {
   logicalW: number;
   logicalH: number;
   isDaFeiYu?: boolean;
+  isBear?: boolean;
   catCenterX: number;
   catBaseY: number;
   catShiftY: number;
@@ -5619,9 +5620,11 @@ export class KuroCatEngine {
     if (fishing2dScene && this.fishing2dHook) {
       const catShiftY = (this.fishing2dHook.catOffsetY ?? 0) + (this.fishing2dPose?.hopY ?? 0);
       const headCenter = this.spinePoint(0.24, breath);
-      const crownRelY = this.spinePoint(0.11, breath).y - headCenter.y;
+      const isBear = isBearSkin(this.customSkin);
+      // Seat the brim between the ears, just inside the bear's scalp (local y = -66).
+      const crownRelY = isBear ? -62 : this.spinePoint(0.11, breath).y - headCenter.y;
       const hcx = headCenter.x + purrShift;
-      const hcy = headCenter.y;
+      const hcy = headCenter.y + (isBear ? this.musicHeadBob : 0);
       const crownPt = {
         x: hcx - crownRelY * Math.sin(this.headTilt),
         y: hcy + crownRelY * Math.cos(this.headTilt),
@@ -5633,6 +5636,7 @@ export class KuroCatEngine {
         logicalW: this.logicalW,
         logicalH: this.logicalH,
         isDaFeiYu: false,
+        isBear,
         catCenterX: this.catCenterX,
         catBaseY: this.catBaseY,
         catShiftY,
