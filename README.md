@@ -163,20 +163,20 @@ curl -s -X POST http://127.0.0.1:27420/hook -H 'Content-Type: application/json' 
 
 <a id="download"></a>
 
-## 📥 快速下载（`v5.1.8`）
+## 📥 快速下载（`v5.1.9`）
 
-> ✨ **v5.1.8 亮点**：常驻内存降至 ~76 MB · 小鱼猫牌独立开关（[@Perfect9s](https://github.com/Perfect9s) #180）· 3A 游戏 / AutoCAD 零掉帧 · 密码防偷窥全端升级 · Linux / 麒麟 V10 3D 全面修复。
+> ✨ **v5.1.9 亮点**：全新 3D/2D 桌面帆船钓鱼 + 鲜龙虾猫条（含 1% 神秘隐藏掉落）· 遮挡透视悬停变透明（#211）· 全端 0-FPS 深睡/锁屏内存优化（#161）· AutoCAD / Wayland / Karabiner 修复（#185 #200 #208 #210 #212 #214 #218）· 社区 PR 鸣谢 [@dofy](https://github.com/dofy) (#204 #206)、[@CorN0r](https://github.com/CorN0r) (#202) · 新增龙芯 LoongArch64 打包。
 
 | 平台 | 版本说明 | 体积 | 下载链接 |
 | --- | --- | :---: | --- |
-| **🪟 Win 10/11** | x64 安装版（65%/98/108/Mac） | 3.02&nbsp;MB | [**☁️ 夸克**](https://pan.quark.cn/s/673684ea4103) · [**官网直链**](https://kurocat.org/#download) · [**GitHub**](https://github.com/qianyiai/KuroCat/releases/download/v5.1.8/KuroCat-5.1.8-x64-setup.exe) |
-| **🍎 macOS 10.15+** | M1–M4 &amp; Intel 通用 DMG | 8.09&nbsp;MB | [**☁️ 夸克**](https://pan.quark.cn/s/673684ea4103) · [**官网直链**](https://kurocat.org/releases/v5.1.8/KuroCat-v5.1.8-macos-universal.dmg) · [**GitHub**](https://github.com/qianyiai/KuroCat/releases/download/v5.1.8/KuroCat-v5.1.8-macos-universal.dmg) |
-| **🐧 Linux x64** | Ubuntu 22.04+ / Debian 12+ | 3.57&nbsp;MB | [**☁️ 夸克**](https://pan.quark.cn/s/673684ea4103) · [**.deb**](https://github.com/qianyiai/KuroCat/releases/download/v5.1.8/KuroCat-v5.1.8-linux-amd64.deb) · [**.AppImage**](https://github.com/qianyiai/KuroCat/releases/download/v5.1.8/KuroCat-v5.1.8-linux-amd64.AppImage) · [**官网**](https://kurocat.org/#linux-download) |
-| **🐧 Linux ARM64** | 飞腾 / 鲲鹏 / 树莓派 | 3.59&nbsp;MB | [**☁️ 夸克**](https://pan.quark.cn/s/673684ea4103) · [**.deb**](https://github.com/qianyiai/KuroCat/releases/download/v5.1.8/KuroCat-v5.1.8-linux-arm64.deb) · [**.AppImage**](https://github.com/qianyiai/KuroCat/releases/download/v5.1.8/KuroCat-v5.1.8-linux-arm64.AppImage) · [**官网**](https://kurocat.org/#linux-download) |
-| **🐉 麒麟 V10 SP1** | GTK3 + WebKitGTK (GLIBC 2.31) | 2.11&nbsp;MB | [**☁️ 夸克**](https://pan.quark.cn/s/673684ea4103) · [**x64 .deb**](https://github.com/qianyiai/KuroCat/releases/download/v5.1.8/KuroCat-v5.1.8-kylin-v10-amd64.deb) · [**ARM64 .deb**](https://github.com/qianyiai/KuroCat/releases/download/v5.1.8/KuroCat-v5.1.8-kylin-v10-arm64.deb) |
+| **🪟 Win 10/11** | x64 安装版（65%/98/108/Mac） | 3.02&nbsp;MB | [**☁️ 夸克**](https://pan.quark.cn/s/673684ea4103) · [**官网直链**](https://kurocat.org/#download) · [**GitHub**](https://github.com/qianyiai/KuroCat/releases/download/v5.1.9/KuroCat-5.1.9-x64-setup.exe) |
+| **🍎 macOS 10.15+** | M1–M4 &amp; Intel 通用 DMG | 8.09&nbsp;MB | [**☁️ 夸克**](https://pan.quark.cn/s/673684ea4103) · [**官网直链**](https://kurocat.org/releases/v5.1.9/KuroCat-v5.1.9-macos-universal.dmg) · [**GitHub**](https://github.com/qianyiai/KuroCat/releases/download/v5.1.9/KuroCat-v5.1.9-macos-universal.dmg) |
+| **🐧 Linux x64** | Ubuntu 22.04+ / Debian 12+ | 3.57&nbsp;MB | [**☁️ 夸克**](https://pan.quark.cn/s/673684ea4103) · [**.deb**](https://github.com/qianyiai/KuroCat/releases/download/v5.1.9/KuroCat-v5.1.9-linux-amd64.deb) · [**.AppImage**](https://github.com/qianyiai/KuroCat/releases/download/v5.1.9/KuroCat-v5.1.9-linux-amd64.AppImage) · [**官网**](https://kurocat.org/#linux-download) |
+| **🐧 Linux ARM64** | 飞腾 / 鲲鹏 / 树莓派 | 3.59&nbsp;MB | [**☁️ 夸克**](https://pan.quark.cn/s/673684ea4103) · [**.deb**](https://github.com/qianyiai/KuroCat/releases/download/v5.1.9/KuroCat-v5.1.9-linux-arm64.deb) · [**.AppImage**](https://github.com/qianyiai/KuroCat/releases/download/v5.1.9/KuroCat-v5.1.9-linux-arm64.AppImage) · [**官网**](https://kurocat.org/#linux-download) |
+| **🐉 麒麟 V10 SP1** | GTK3 + WebKitGTK (GLIBC 2.31) | 2.11&nbsp;MB | [**☁️ 夸克**](https://pan.quark.cn/s/673684ea4103) · [**x64 .deb**](https://github.com/qianyiai/KuroCat/releases/download/v5.1.9/KuroCat-v5.1.9-kylin-v10-amd64.deb) · [**ARM64 .deb**](https://github.com/qianyiai/KuroCat/releases/download/v5.1.9/KuroCat-v5.1.9-kylin-v10-arm64.deb) |
 | **🖥️ Win7 x64** | 64 位离线绿包（含 WebView2） | 179.9&nbsp;MB | [**☁️ 夸克**](https://pan.quark.cn/s/673684ea4103) · [**官网直链**](https://kurocat.org/releases/v5.1.5/KuroCat-v5.1.5-win7-x64-portable.zip) · [**GitHub**](https://github.com/qianyiai/KuroCat/releases/download/v5.1.5/KuroCat-v5.1.5-win7-x64-portable.zip) |
 | **🖥️ Win7 x86** | 32 位离线绿包（含 WebView2） | 160.0&nbsp;MB | [**☁️ 夸克**](https://pan.quark.cn/s/673684ea4103) · [**官网直链**](https://kurocat.org/releases/v5.1.5/KuroCat-v5.1.5-win7-x86-portable.zip) · [**GitHub**](https://github.com/qianyiai/KuroCat/releases/download/v5.1.5/KuroCat-v5.1.5-win7-x86-portable.zip) |
-| **📱 Android** | Android 客户端 APK | 6.23&nbsp;MB | [**☁️ 夸克**](https://pan.quark.cn/s/673684ea4103) · [**官网直链**](https://kurocat.org/releases/v5.1.8/KuroCat-v5.1.8-android.apk) · [**GitHub**](https://github.com/qianyiai/KuroCat/releases/download/v5.1.8/KuroCat-v5.1.8-android.apk) |
+| **📱 Android** | Android 客户端 APK | 6.23&nbsp;MB | [**☁️ 夸克**](https://pan.quark.cn/s/673684ea4103) · [**官网直链**](https://kurocat.org/releases/v5.1.9/KuroCat-v5.1.9-android.apk) · [**GitHub**](https://github.com/qianyiai/KuroCat/releases/download/v5.1.9/KuroCat-v5.1.9-android.apk) |
 
 **🍺 macOS Homebrew 一键安装**（推荐，自动清理隔离属性、免手动 `xattr`）：
 

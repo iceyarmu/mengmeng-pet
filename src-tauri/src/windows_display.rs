@@ -158,6 +158,10 @@ pub fn initial_placement(window: &WebviewWindow, settings: &AppSettings) -> Opti
     placement(&connected_displays(window), preferred, settings)
 }
 
+pub fn default_primary_placement(window: &WebviewWindow, settings: &AppSettings) -> Option<Placement> {
+    placement(&connected_displays(window), None, settings)
+}
+
 fn apply(window: &WebviewWindow, target: Placement) -> tauri::Result<()> {
     crate::handover_stage::cancel(window.app_handle());
     crate::bubble_headroom::collapse_for_resize(window.app_handle());
@@ -209,6 +213,11 @@ pub fn reset_position(app: &AppHandle, window: &WebviewWindow) -> bool {
 }
 
 pub fn remember_dragged_position(app: &AppHandle, position: PhysicalPosition<i32>) {
+    // Never overwrite a valid saved position with Windows minimized (-32000) or Win7 ULW parked
+    // (-16000) sentinel coordinates (#214).
+    if crate::is_sentinel_offscreen_pos(position.x, position.y) {
+        return;
+    }
     let handle = app.clone();
     let _ = app.run_on_main_thread(move || {
         let Some(window) = handle.get_webview_window("main") else {

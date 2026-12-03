@@ -454,17 +454,26 @@ export function resolveKeyByVk(vk: number, layoutId: KeyboardLayoutId = '65'): K
   return null;
 }
 
-export function formatBubbleForVk(vk: number, fallbackSpec: KeySpec | null): string {
-  if (fallbackSpec?.bubble) return fallbackSpec.bubble;
+// These keys deliberately share a cap with a different key in the 65-key layout.
+function compactAliasBubble(vk: number): string | undefined {
   if (vk >= 0x70 && vk <= 0x7b) {
     return `F${vk - 0x6f}`;
   }
-  if (vk === VK_NUMPAD_ENTER) return 'Num↵';
   if (vk === 0xc0) return '`';
   if (vk === 0x2e) return 'Del';
   if (vk === 0x24) return 'Home';
   if (vk === 0x23) return 'End';
   if (vk === 0x21) return 'PgUp';
   if (vk === 0x22) return 'PgDn';
-  return '';
+}
+
+export function formatBubbleForVk(vk: number, spec: KeySpec | null, layoutId: KeyboardLayoutId): string {
+  const aliasBubble = compactAliasBubble(vk);
+  if (layoutId === '65') {
+    if (vk === 0x2d) return 'Ins';
+    if (vk === 0x6b) return '+';
+    if (vk === 0xa3 && spec?.id === 'ralt') return 'Ctrl';
+    if (aliasBubble) return aliasBubble;
+  }
+  return spec?.bubble || aliasBubble || (vk === VK_NUMPAD_ENTER ? 'Num↵' : '');
 }

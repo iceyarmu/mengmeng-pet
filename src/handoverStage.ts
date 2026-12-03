@@ -10,6 +10,8 @@ export interface HandoverStageGeometry {
 export interface HandoverStageHost {
   begin(id: number): Promise<HandoverStageGeometry>;
   end(id: number): Promise<void>;
+  /** Called once the stage finishes restoring (or aborts) so host CSS vars clear after shrink (#210). */
+  onSettled?(): void;
 }
 
 let lastStageId = 0;
@@ -117,12 +119,13 @@ export class HandoverStage {
     stage.closing = true;
     try {
       await this.host.end(stage.id);
-      // Keep the original framing while the wide window shrinks.
-      for (let i = 0; i < 30 && this.active === stage; i++) {
+      // Keep the original framing while the wide window shrinks back to baseWidth (#210).
+      // Do NOT break merely because rect.width != g.width: intermediate Wayland/KWin resize
+      // frames or WM-clamped expansion widths are still wider than baseWidth.
+      for (let i = 0; i < 40 && this.active === stage; i++) {
         const rect = this.canvas.getBoundingClientRect();
         const g = stage.geometry;
-        if (Math.abs(rect.width - g.baseWidth) <= 2 || Math.abs(rect.width - g.width) > 2 ||
-            Math.abs(rect.height - g.height) > 2) break;
+        if (Math.abs(rect.width - g.baseWidth) <= 2) break;
         await new Promise<void>(resolve => window.setTimeout(resolve, 16));
       }
     } catch {
@@ -130,6 +133,7 @@ export class HandoverStage {
     } finally {
       if (this.active === stage) {
         this.active = null;
+        this.host.onSettled?.();
         this.onGeometry(null);
       }
     }

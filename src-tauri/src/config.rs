@@ -461,6 +461,47 @@ pub fn normalize_eye_gaze_mode(raw: &str) -> String {
     }
 }
 
+pub fn default_hover_fade_mode() -> String {
+    "off".to_string()
+}
+
+pub fn normalize_hover_fade_mode(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "ctrl" => "ctrl".to_string(),
+        "locked" => "locked".to_string(),
+        _ => "off".to_string(),
+    }
+}
+
+pub fn default_obs_eye_anchor() -> String {
+    "center".to_string()
+}
+
+pub fn normalize_obs_eye_anchor(raw: &str) -> String {
+    let norm: String = raw
+        .trim()
+        .to_ascii_lowercase()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join("-")
+        .replace('_', "-");
+    match norm.as_str() {
+        "bottom-left" | "bottomleft" | "lower-left" | "lowerleft" | "bl" => {
+            "bottom-left".to_string()
+        }
+        "bottom-right" | "bottomright" | "lower-right" | "lowerright" | "br" => {
+            "bottom-right".to_string()
+        }
+        "top-left" | "topleft" | "upper-left" | "upperleft" | "tl" => "top-left".to_string(),
+        "top-right" | "topright" | "upper-right" | "upperright" | "tr" => "top-right".to_string(),
+        "left" | "mid-left" | "middle-left" | "l" => "left".to_string(),
+        "right" | "mid-right" | "middle-right" | "r" => "right".to_string(),
+        "top" | "top-center" | "top-middle" | "t" => "top".to_string(),
+        "bottom" | "bottom-center" | "bottom-middle" | "b" => "bottom".to_string(),
+        _ => "center".to_string(),
+    }
+}
+
 pub fn default_fps_cap() -> u16 {
     0
 }
@@ -486,6 +527,7 @@ pub fn normalize_treat_flavor(raw: &str) -> String {
         "chicken" => "chicken".to_string(),
         "salmon" => "salmon".to_string(),
         "bonito" => "bonito".to_string(),
+        "lobster" => "lobster".to_string(),
         _ => "tuna".to_string(),
     }
 }
@@ -637,6 +679,8 @@ pub struct AppSettings {
     pub obs_port: u16,
     #[serde(default = "default_obs_hide_pet")]
     pub obs_hide_pet: bool,
+    #[serde(default = "default_obs_eye_anchor")]
+    pub obs_eye_anchor: String,
     #[serde(default)]
     pub live_capture_enabled: bool,
     #[serde(default = "default_live_chroma_color")]
@@ -660,6 +704,8 @@ pub struct AppSettings {
     pub gamepad_mode: String,
     #[serde(default = "default_eye_gaze_mode")]
     pub eye_gaze_mode: String,
+    #[serde(default = "default_hover_fade_mode")]
+    pub hover_fade_mode: String,
     #[serde(default = "default_fps_cap")]
     pub fps_cap: u16,
     #[serde(default = "default_language")]
@@ -720,6 +766,7 @@ impl Default for AppSettings {
             obs_enabled: default_obs_enabled(),
             obs_port: default_obs_port(),
             obs_hide_pet: default_obs_hide_pet(),
+            obs_eye_anchor: default_obs_eye_anchor(),
             live_capture_enabled: false,
             live_chroma_color: default_live_chroma_color(),
             live_hide_pet: false,
@@ -731,6 +778,7 @@ impl Default for AppSettings {
             tablet_mode: default_tablet_mode(),
             gamepad_mode: default_gamepad_mode(),
             eye_gaze_mode: default_eye_gaze_mode(),
+            hover_fade_mode: default_hover_fade_mode(),
             fps_cap: default_fps_cap(),
             language: default_language(),
             status_bubbles_collapsed: false,
@@ -799,6 +847,8 @@ pub fn load_settings() -> AppSettings {
             parsed.tablet_mode = normalize_tablet_mode(&parsed.tablet_mode);
             parsed.gamepad_mode = normalize_gamepad_mode(&parsed.gamepad_mode);
             parsed.eye_gaze_mode = normalize_eye_gaze_mode(&parsed.eye_gaze_mode);
+            parsed.hover_fade_mode = normalize_hover_fade_mode(&parsed.hover_fade_mode);
+            parsed.obs_eye_anchor = normalize_obs_eye_anchor(&parsed.obs_eye_anchor);
             parsed.fps_cap = normalize_fps_cap(parsed.fps_cap);
             parsed.language = normalize_language(&parsed.language);
             parsed.pause_hotkey = normalize_pause_hotkey(&parsed.pause_hotkey);
@@ -1097,6 +1147,16 @@ mod tests {
     }
 
     #[test]
+    fn fps_cap_normalizes_auto_60_and_30_modes() {
+        assert_eq!(default_fps_cap(), 0);
+        assert_eq!(normalize_fps_cap(0), 0);
+        assert_eq!(normalize_fps_cap(60), 60);
+        assert_eq!(normalize_fps_cap(30), 30);
+        assert_eq!(normalize_fps_cap(120), 0);
+        assert_eq!(normalize_fps_cap(45), 0);
+    }
+
+    #[test]
     fn live_capture_defaults_normalize_and_round_trip() {
         // Legacy JSON missing liveCapture* fields deserializes with safe defaults
         let legacy = r#"{
@@ -1299,6 +1359,8 @@ mod tests {
         assert_eq!(normalize_treat_flavor("CHICKEN"), "chicken");
         assert_eq!(normalize_treat_flavor(" salmon "), "salmon");
         assert_eq!(normalize_treat_flavor("bonito"), "bonito");
+        assert_eq!(normalize_treat_flavor("lobster"), "lobster");
+        assert_eq!(normalize_treat_flavor(" LOBSTER "), "lobster");
         assert_eq!(normalize_treat_flavor("invalid"), "tuna");
 
         let legacy = r#"{
@@ -1477,5 +1539,48 @@ mod tests {
         assert!(!legacy.hidden);
         assert_eq!(back.cat_name_tags.get("black").unwrap().name, "Kuro");
         assert_eq!(back.cat_name_tags.get("ragdoll").unwrap().material, "rose");
+    }
+
+    #[test]
+    fn hover_fade_mode_normalizes_and_defaults_to_off() {
+        assert_eq!(default_hover_fade_mode(), "off");
+        assert_eq!(normalize_hover_fade_mode("ctrl"), "ctrl");
+        assert_eq!(normalize_hover_fade_mode(" CTRL "), "ctrl");
+        assert_eq!(normalize_hover_fade_mode("locked"), "locked");
+        assert_eq!(normalize_hover_fade_mode("LOCKED"), "locked");
+        assert_eq!(normalize_hover_fade_mode("off"), "off");
+        assert_eq!(normalize_hover_fade_mode("invalid"), "off");
+        assert_eq!(normalize_hover_fade_mode(""), "off");
+
+        let s = AppSettings::default();
+        assert_eq!(s.hover_fade_mode, "off");
+        let mut json_val = serde_json::to_value(&s).unwrap();
+        assert_eq!(json_val["hoverFadeMode"].as_str(), Some("off"));
+        json_val.as_object_mut().unwrap().remove("hoverFadeMode");
+        let legacy: AppSettings = serde_json::from_value(json_val).unwrap();
+        assert_eq!(legacy.hover_fade_mode, "off");
+    }
+
+    #[test]
+    fn obs_eye_anchor_normalizes_aliases_and_defaults_to_center() {
+        assert_eq!(default_obs_eye_anchor(), "center");
+        assert_eq!(normalize_obs_eye_anchor("bottom-left"), "bottom-left");
+        assert_eq!(normalize_obs_eye_anchor(" BL "), "bottom-left");
+        assert_eq!(normalize_obs_eye_anchor("bottom_right"), "bottom-right");
+        assert_eq!(normalize_obs_eye_anchor("top left"), "top-left");
+        assert_eq!(normalize_obs_eye_anchor("TR"), "top-right");
+        assert_eq!(normalize_obs_eye_anchor("left"), "left");
+        assert_eq!(normalize_obs_eye_anchor("right"), "right");
+        assert_eq!(normalize_obs_eye_anchor("top"), "top");
+        assert_eq!(normalize_obs_eye_anchor("bottom"), "bottom");
+        assert_eq!(normalize_obs_eye_anchor("invalid"), "center");
+
+        let s = AppSettings::default();
+        assert_eq!(s.obs_eye_anchor, "center");
+        let mut json_val = serde_json::to_value(&s).unwrap();
+        assert_eq!(json_val["obsEyeAnchor"].as_str(), Some("center"));
+        json_val.as_object_mut().unwrap().remove("obsEyeAnchor");
+        let legacy: AppSettings = serde_json::from_value(json_val).unwrap();
+        assert_eq!(legacy.obs_eye_anchor, "center");
     }
 }

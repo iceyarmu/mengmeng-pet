@@ -95,6 +95,7 @@ export interface AgentCompanionOptions {
   onOpenSource?: (target: CodexFocusTarget) => void;
   /** Skip pet reactions. Screenshots use this so a pose stays put. */
   enableReactions?: boolean;
+  isTypingBlocked?: () => boolean;
   summaryText?: (counts: BubbleSummaryCounts, latest: string) => string;
 }
 
@@ -218,6 +219,7 @@ export class AgentCompanionController {
   private summaryText: ((counts: BubbleSummaryCounts, latest: string) => string) | null;
 
   private readonly slots = new Map<string, BubbleSlot>();
+  private readonly isTypingBlocked?: () => boolean;
   private collapsed = false;
   private collapseLabel = '收起';
   private bouncePending = false;
@@ -237,6 +239,7 @@ export class AgentCompanionController {
   private lastSoundAt = 0;
 
   constructor(opts: AgentCompanionOptions) {
+    this.isTypingBlocked = opts.isTypingBlocked;
     this.stackEl = opts.stackEl;
     this.getTarget = opts.getTarget;
     this.is3DTarget = opts.is3DTarget;
@@ -287,11 +290,15 @@ export class AgentCompanionController {
     this.releaseAllVirtualKeys();
   }
 
+  public syncExternalActivityState(): void {
+    this.syncMotion();
+  }
+
   public handleEvent(ev: AgentCompanionEvent): void {
     if (!ev || typeof ev !== 'object') return;
     if (this.privacyPaused) return;
 
-    const target = this.getTarget();
+    const target = this.isTypingBlocked?.() ? null : this.getTarget();
     const is3d = this.is3DTarget();
     const ttl = Math.max(1200, Math.min(300_000, ev.ttlMs ?? 6500));
 
@@ -486,7 +493,7 @@ export class AgentCompanionController {
 
       const now = performance.now();
       const target = this.getTarget();
-      if (this.privacyPaused || now < this.realUserInputUntil || target?.isListeningToMusic(now)) {
+      if (this.privacyPaused || this.isTypingBlocked?.() || now < this.realUserInputUntil || target?.isListeningToMusic(now)) {
         this.scheduleNextVirtualKey(260);
         return;
       }
@@ -919,7 +926,7 @@ export class AgentCompanionController {
     }
     this.activeStatus = top;
     const type =
-      top === 'working' &&
+      !this.isTypingBlocked?.() && top === 'working' &&
       [...this.slots.values()].some((slot) => slot.status === 'working' && slot.wantsType);
     if (type) this.startAutoTyping();
     else this.stopAutoTyping();

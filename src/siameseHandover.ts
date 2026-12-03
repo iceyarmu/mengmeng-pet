@@ -211,9 +211,17 @@ export class CastHandover {
         return this.state;
       }
       // Incrementally warm upcoming poses & seat-warp frames during playback idle slack.
-      this.actorScene.pumpWarmup?.(4);
+      try {
+        this.actorScene.pumpWarmup?.(4);
+      } catch (err) {
+        console.warn('[KuroCat] CastHandover warmup failed:', err);
+      }
     } else {
-      this.actorScene.pumpWarmup?.(6);
+      try {
+        this.actorScene.pumpWarmup?.(6);
+      } catch (err) {
+        console.warn('[KuroCat] CastHandover warmup failed:', err);
+      }
     }
     this.state = 'playing';
     return this.state;

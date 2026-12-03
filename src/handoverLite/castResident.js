@@ -73,11 +73,13 @@ function shrinkOwnedCanvas(el) {
 function detachReadbackCanvas(src, poolRole, minW, minH) {
   const { canvas: out, ctx: outCtx } = acquirePooledCanvas(
     poolRole,
-    Math.max(minW || 0, src.width),
-    Math.max(minH || 0, src.height),
+    Math.max(minW || 0, src.width || 1),
+    Math.max(minH || 0, src.height || 1),
     false,
   );
-  outCtx.drawImage(src, 0, 0);
+  if (src.width > 0 && src.height > 0) {
+    outCtx.drawImage(src, 0, 0);
+  }
   shrinkOwnedCanvas(src);
   return out;
 }
@@ -306,7 +308,11 @@ function createBlackCoatGrader(image, regions, frames, times, isRuff = false) {
     }
   }
 
-  let srcImage = image;
+  // Snapshot the source image onto an owned software canvas IMMEDIATELY before
+  // `scene.ts` releases transient WebP sources (`art.release()` / `pruneUnusedSharedImages()`).
+  // Actual `getImageData` + region grading loops still run incrementally during the 0.72s hold.
+  const srcW = image.naturalWidth || image.width || 0;
+  const srcH = image.naturalHeight || image.height || 0;
   let canvas = null;
   let ctx = null;
   let pixels = null;
@@ -316,14 +322,18 @@ function createBlackCoatGrader(image, regions, frames, times, isRuff = false) {
   let result = null;
   let disposed = false;
 
-  function init() {
-    if (canvas || result || disposed) return;
+  if (srcW > 0 && srcH > 0) {
     canvas = document.createElement('canvas');
-    canvas.width = srcImage.width;
-    canvas.height = srcImage.height;
+    canvas.width = srcW;
+    canvas.height = srcH;
     ctx = canvas.getContext('2d', { willReadFrequently: true });
-    ctx.drawImage(srcImage, 0, 0);
-    srcImage = null;
+    ctx.drawImage(image, 0, 0);
+  } else {
+    result = acquirePooledCanvas(poolRole, minW, minH, false).canvas;
+  }
+
+  function initPixels() {
+    if (pixels || result || disposed || !canvas) return;
     try {
       pixels = ctx.getImageData(0, 0, canvas.width, canvas.height);
     } catch (err) {
@@ -386,7 +396,7 @@ function createBlackCoatGrader(image, regions, frames, times, isRuff = false) {
 
   function step(deadline) {
     if (result || disposed) return result;
-    init();
+    initPixels();
     if (result || disposed) return result;
     while (jobIdx < jobs.length) {
       processJob(jobs[jobIdx++]);
@@ -403,7 +413,7 @@ function createBlackCoatGrader(image, regions, frames, times, isRuff = false) {
   function dispose() {
     disposed = true;
     shrinkOwnedCanvas(canvas);
-    canvas = ctx = pixels = rgba = green = srcImage = null;
+    canvas = ctx = pixels = rgba = green = null;
   }
 
   return { step, finishAll, isDone: () => result !== null, dispose };
