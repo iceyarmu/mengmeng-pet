@@ -346,6 +346,8 @@ pub(crate) struct LinuxInputRegionSpec {
     pub scale_millis: u16,
     pub peek_edge: &'static str,
     pub banner_open: bool,
+    pub banner_height_log: u16,
+    pub headroom_banner_open: bool,
     pub top_offset_log: i32,
     pub left_offset_log: i32,
     pub right_offset_log: i32,
@@ -445,7 +447,41 @@ pub(crate) fn build_linux_input_region_shape(
         return LinuxInputRegionShape::FullWindow;
     }
     if spec.locked {
-        return LinuxInputRegionShape::Empty;
+        let mut locked_rects: Vec<(i32, i32, i32, i32)> = Vec::with_capacity(2);
+        let top_off = spec.top_offset_log.clamp(0, (spec.win_log_h - 1).max(0));
+        let stage_h = (spec.win_log_h - top_off).max(1);
+        if spec.banner_open {
+            let stage_y0_frac = f64::from(top_off) / f64::from(spec.win_log_h);
+            let stage_h_frac = f64::from(stage_h) / f64::from(spec.win_log_h);
+            let limit = crate::banner_hit_ry_limit_with_height(
+                f64::from(stage_h),
+                f64::from(spec.banner_height_log.max(54)),
+            );
+            push_clamped_norm_rect(
+                &mut locked_rects,
+                0.0,
+                stage_y0_frac,
+                1.0,
+                stage_y0_frac + limit * stage_h_frac,
+                spec.win_log_w,
+                spec.win_log_h,
+            );
+        }
+        if spec.headroom_banner_open {
+            let top_h = (crate::headroom_banner_hit_height_log(
+                f64::from(top_off),
+                f64::from(stage_h),
+                spec.peek_edge,
+            )
+            .ceil() as i32)
+                .clamp(1, spec.win_log_h);
+            locked_rects.push((0, 0, spec.win_log_w, top_h));
+        }
+        return if locked_rects.is_empty() {
+            LinuxInputRegionShape::Empty
+        } else {
+            LinuxInputRegionShape::Rects(locked_rects)
+        };
     }
 
     let mut rects: Vec<(i32, i32, i32, i32)> = Vec::with_capacity(18);
@@ -546,7 +582,10 @@ pub(crate) fn build_linux_input_region_shape(
     }
 
     if spec.banner_open {
-        let limit = crate::banner_hit_ry_limit(f64::from(stage_h));
+        let limit = crate::banner_hit_ry_limit_with_height(
+            f64::from(stage_h),
+            f64::from(spec.banner_height_log.max(54)),
+        );
         push_clamped_norm_rect(
             &mut rects,
             0.0,
@@ -556,6 +595,17 @@ pub(crate) fn build_linux_input_region_shape(
             win_w,
             win_h,
         );
+    }
+
+    if spec.headroom_banner_open {
+        let top_h = (crate::headroom_banner_hit_height_log(
+            f64::from(top_off),
+            f64::from(stage_h),
+            spec.peek_edge,
+        )
+        .ceil() as i32)
+            .clamp(1, win_h);
+        rects.push((0, 0, win_w, top_h));
     }
 
     if let Some(picker_rects) = spec.picker_rects {
@@ -666,6 +716,8 @@ mod tests {
             scale_millis: 1000,
             peek_edge: "none",
             banner_open: false,
+            banner_height_log: 54,
+            headroom_banner_open: false,
             top_offset_log: 0,
             left_offset_log: 0,
             right_offset_log: 0,
@@ -694,12 +746,34 @@ mod tests {
         });
         assert_eq!(locked_shape, LinuxInputRegionShape::Empty);
 
-        // Update banner makes top bar clickable
+        // Update banner makes top bar clickable; expanding release notes grows hit region dynamically
+        // to cover bullets and the changelog link, and collapsing restores transparent corners below 84px.
         let banner_shape = build_linux_input_region_shape(&LinuxInputRegionSpec {
             banner_open: true,
+            banner_height_log: 54,
             ..base.clone()
         });
         assert!(point_in_shape(&banner_shape, 10, 10));
+        assert!(!point_in_shape(&banner_shape, 10, 170)); // collapsed toast leaves y=170 corner click-through
+
+        let expanded_banner_shape = build_linux_input_region_shape(&LinuxInputRegionSpec {
+            banner_open: true,
+            banner_height_log: 192,
+            ..base.clone()
+        });
+        assert!(point_in_shape(&expanded_banner_shape, 10, 10));
+        assert!(point_in_shape(&expanded_banner_shape, 10, 180)); // expanded release-notes card & changelog button clickable
+        assert!(!point_in_shape(&expanded_banner_shape, 10, 230)); // below expanded toast remains click-through
+
+        // Even while click-through lock is enabled, expanded update banner remains clickable while cat passes through
+        let locked_expanded_banner = build_linux_input_region_shape(&LinuxInputRegionSpec {
+            locked: true,
+            banner_open: true,
+            banner_height_log: 192,
+            ..base.clone()
+        });
+        assert!(point_in_shape(&locked_expanded_banner, 200, 175));
+        assert!(!point_in_shape(&locked_expanded_banner, 200, 320));
 
         // Upward & horizontal bubble aprons stay click-through while shifted pet stays clickable
         let headroom_shape = build_linux_input_region_shape(&LinuxInputRegionSpec {
@@ -721,11 +795,32 @@ mod tests {
             win_log_h: 500,
             top_offset_log: 60,
             banner_open: true,
-            ..base
+            ..base.clone()
         });
         assert!(!point_in_shape(&banner_headroom, 200, 20)); // top bubble apron click-through
         assert!(point_in_shape(&banner_headroom, 10, 70)); // banner shifted down into stage
         assert!(point_in_shape(&banner_headroom, 200, 275)); // cat center shifted down by 60px
+
+        // Interactive headroom speech bubble (e.g. one-time Santa Hat unlock bubble) stays clickable in the top apron
+        let santa_headroom = build_linux_input_region_shape(&LinuxInputRegionSpec {
+            win_log_h: 500,
+            top_offset_log: 60,
+            headroom_banner_open: true,
+            ..base.clone()
+        });
+        assert!(point_in_shape(&santa_headroom, 200, 20)); // top headroom bubble clickable
+        assert!(point_in_shape(&santa_headroom, 200, 275)); // cat center still clickable
+
+        // Even while click-through lock is enabled, the top Santa Hat bubble close button stays clickable while the cat passes through
+        let santa_locked = build_linux_input_region_shape(&LinuxInputRegionSpec {
+            win_log_h: 500,
+            top_offset_log: 60,
+            locked: true,
+            headroom_banner_open: true,
+            ..base.clone()
+        });
+        assert!(point_in_shape(&santa_locked, 200, 20));
+        assert!(!point_in_shape(&santa_locked, 200, 275));
 
         // When a WM enforces a min floor wider than 20% pet (e.g. 160x160 > 84x88),
         // 3D centers across the full stage while 2D anchors bottom-right.

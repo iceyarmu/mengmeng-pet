@@ -36,8 +36,13 @@ pub mod mcp;
 pub mod obs;
 #[path = "../../src-tauri/src/privacy.rs"]
 pub mod privacy;
+#[allow(dead_code)]
+#[path = "../../src-tauri/src/progress.rs"]
+pub mod progress;
 #[path = "../../src-tauri/src/updater.rs"]
 pub mod updater;
+#[path = "../../src-tauri/src/wardrobe.rs"]
+pub mod wardrobe;
 
 pub mod app;
 pub mod assets;
@@ -47,8 +52,10 @@ pub mod linux_webview;
 pub mod tray;
 
 pub use app::{
-    banner_hit_ry_limit, base_dimensions, is_live_window_open, linux_window_client_rect,
-    shutdown_pet_windows, trim_os_idle_memory, window_dimensions, AppState,
+    banner_hit_ry_limit, banner_hit_ry_limit_with_height, base_dimensions,
+    headroom_banner_hit_height_log, is_live_window_open,
+    linux_window_client_rect, shutdown_pet_windows, trim_os_idle_memory, window_dimensions,
+    AppState,
 };
 
 use std::sync::{Mutex, OnceLock};

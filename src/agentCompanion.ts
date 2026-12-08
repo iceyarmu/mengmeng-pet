@@ -1,5 +1,5 @@
 import { catAudio } from './audio';
-import { isOpaqueSessionId } from './agentCompanionLabel';
+import { formatAgentUsageMeta, isOpaqueSessionId } from './agentCompanionLabel';
 
 export type AgentStatusKind = 'working' | 'thinking' | 'waiting' | 'done' | 'error' | 'idle';
 export type AgentActionKind =
@@ -23,6 +23,12 @@ export interface AgentCompanionEvent {
   sound?: boolean;
   ttlMs?: number;
   ts?: number;
+  cost?: number;
+  currency?: string;
+  inputTokens?: number;
+  outputTokens?: number;
+  cacheReadTokens?: number;
+  cacheWriteTokens?: number;
   /** Parallel tasks stack. Omit both spellings to keep one bubble per source. */
   taskId?: string;
   task_id?: string;
@@ -51,6 +57,9 @@ export interface AgentCompanionTarget {
   triggerCrossDemo(): void;
   triggerSleepDemo(): void;
   triggerHappyDemo?(duration?: number): void;
+  triggerBoopDemo?(): void;
+  triggerChinScratchDemo?(duration?: number): void;
+  triggerDizzyDemo?(duration?: number): void;
   triggerWakeDemo?(): void;
   triggerTailPatDemo?(): void;
 }
@@ -173,7 +182,7 @@ interface BubbleSlot {
 }
 
 function eventTaskId(ev: AgentCompanionEvent): string {
-  return (ev.taskId || ev.task_id || '').trim();
+  return (ev.taskId || ev.task_id || ev.session || '').trim();
 }
 
 function eventTaskLabel(ev: AgentCompanionEvent): string {
@@ -372,6 +381,19 @@ export class AgentCompanionController {
         break;
       case 'angry':
         target.triggerCrossDemo();
+        break;
+      case 'boop':
+        target.triggerBoopDemo?.();
+        break;
+      case 'chin':
+        if (target.triggerChinScratchDemo) {
+          target.triggerChinScratchDemo(is3d ? 2.8 : 2800);
+        } else if (target.triggerHappyDemo) {
+          target.triggerHappyDemo(is3d ? 2.8 : 2800);
+        }
+        break;
+      case 'dizzy':
+        target.triggerDizzyDemo?.(is3d ? 3.8 : 3800);
         break;
       case 'curious':
         target.triggerCuriousDemo(is3d ? 3.5 : 3500);
@@ -604,6 +626,20 @@ export class AgentCompanionController {
       slot.el.replaceChildren(textEl);
     }
     textEl.textContent = full;
+    const meta = formatAgentUsageMeta(ev);
+    let metaEl = slot.el.querySelector<HTMLElement>('.agent-bubble-meta');
+    if (meta) {
+      if (!metaEl) {
+        metaEl = document.createElement('span');
+        metaEl.className = 'agent-bubble-meta';
+        slot.el.appendChild(metaEl);
+      }
+      metaEl.textContent = meta;
+      slot.el.dataset.hasMeta = '1';
+    } else {
+      metaEl?.remove();
+      delete slot.el.dataset.hasMeta;
+    }
     slot.el.title = full;
     slot.el.setAttribute('aria-label', full);
     slot.el.classList.remove('is-clamped');

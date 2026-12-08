@@ -300,6 +300,24 @@
         display: -webkit-box;
         -webkit-box-orient: vertical;
         -webkit-line-clamp: 5;
+  }
+
+      .agent-bubble[data-has-meta='1'] {
+        flex-direction: column;
+        align-items: center;
+        gap: 2px;
+        border-radius: 14px;
+        padding: 5px 11px;
+      }
+      .agent-bubble-stack[data-peek='left'] .agent-bubble[data-has-meta='1'] {
+        align-items: flex-start;
+      }
+      .agent-bubble-stack[data-peek='right'] .agent-bubble[data-has-meta='1'] {
+        align-items: flex-end;
+      }
+      .agent-bubble-text {
+        min-width: 0;
+        max-width: 100%;
         overflow: hidden;
       }
       html.agent-bubble-room #obs-canvas,
@@ -310,6 +328,69 @@
         bottom: 0;
         width: 100%;
         height: var(--pet-base-h);
+  }
+
+      .agent-bubble-meta {
+        display: block;
+        max-width: 100%;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        font-size: 10.5px;
+        font-weight: 500;
+        line-height: 1.2;
+        opacity: 0.84;
+        font-variant-numeric: tabular-nums;
+      }
+      .agent-bubble-meta.hidden {
+        display: none;
+      }
+      @media (max-width: 340px) {
+        .agent-bubble-stack {
+          max-width: calc(100vw - 12px);
+          gap: 4px;
+        }
+        .agent-bubble {
+          max-width: 100%;
+          padding: 4.5px 10px;
+          border-radius: 14px;
+          font-size: 11.5px;
+          line-height: 1.32;
+          white-space: normal;
+          text-align: center;
+        }
+        .agent-bubble-text {
+          white-space: normal;
+          display: -webkit-box;
+          -webkit-box-orient: vertical;
+          -webkit-line-clamp: 3;
+          overflow-wrap: anywhere;
+          word-break: break-word;
+        }
+        .agent-bubble-meta {
+          font-size: 10px;
+          white-space: normal;
+          overflow-wrap: anywhere;
+        }
+      }
+      @media (max-width: 220px) {
+        .agent-bubble-stack {
+          max-width: calc(100vw - 6px);
+          gap: 3px;
+        }
+        .agent-bubble {
+          padding: 3.5px 8px;
+          border-radius: 12px;
+          font-size: 10.5px;
+          line-height: 1.26;
+        }
+        .agent-bubble-meta {
+          font-size: 9.5px;
+        }
+      }
+      .agent-bubble.leaving {
+        opacity: 0;
+        transition: opacity 0.18s ease-in;
       }
       .agent-bubble[data-tone='working'] { border-color: rgba(200, 245, 56, 0.65); color: #e9ff9b; }
       .agent-bubble[data-tone='thinking'] { border-color: rgba(114, 196, 255, 0.65); color: #cdeaff; }

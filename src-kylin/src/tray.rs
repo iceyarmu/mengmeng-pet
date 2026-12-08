@@ -73,13 +73,33 @@ pub fn build_tray_items(s: &AppSettings, paused: bool) -> Vec<TrayItemSpec> {
     items.push(TrayItemSpec::item(
         "feed_treat",
         t(lang, "tray.feed_treat"),
-        s.cat_breed != "dafeiyu",
+        !crate::cats::is_non_cat_breed(&s.cat_breed),
     ));
     items.push(TrayItemSpec::separator());
 
     // Breeds submenu
     items.push(TrayItemSpec::submenu_start(t(lang, "tray.breed_menu")));
+    let hide_naiwa = s.render_mode == "2d";
+    let pinned_first_ids: std::collections::HashSet<String> = crate::wardrobe::load_wardrobe_state()
+        .imported_skins
+        .into_iter()
+        .filter(|skin| skin.pinned_first)
+        .map(|skin| skin.id)
+        .collect();
+    let mut pinned: Vec<CatSkinConfig> = Vec::new();
+    let mut rest: Vec<CatSkinConfig> = Vec::new();
     for cat in all_cats() {
+        if hide_naiwa && cat.id == "naiwa" {
+            continue;
+        }
+        if pinned_first_ids.contains(&cat.id) {
+            pinned.push(cat);
+        } else {
+            rest.push(cat);
+        }
+    }
+    pinned.extend(rest);
+    for cat in pinned {
         items.push(TrayItemSpec::check(
             format!("breed:{}", cat.id),
             format_tray_breed_label(lang, &cat),
@@ -591,6 +611,9 @@ pub fn handle_tray_action(app: &AppHandle, id: &str) {
             let mut changed = true;
             if let Some(breed) = id.strip_prefix("breed:") {
                 patch.cat_breed = breed.to_string();
+                if breed == "naiwa" && patch.render_mode == "2d" {
+                    patch.render_mode = "3d".to_string();
+                }
             } else if let Some(pct_s) = id.strip_prefix("scale:") {
                 if let Ok(pct) = pct_s.parse::<f64>() {
                     patch.scale = (pct / 100.0).clamp(0.20, 1.50);

@@ -1,8 +1,8 @@
 /*
- * Native GTK3 + WebKitGTK-4.0 (libsoup2) bridge for KuroCat on KylinOS V10 SP1 / Ubuntu 20.04.
+ * Native GTK3 + WebKitGTK-4.0 (libsoup2) bridge for KuroCat on UOS 20 / KylinOS V10 SP1 / Debian 10+.
  *
  * Strictly uses GTK >= 3.22, GLib >= 2.56, WebKitGTK-4.0 >= 2.22 C APIs so the resulting binary
- * runs out-of-the-box on glibc 2.31 + libwebkit2gtk-4.0-37 (2.28.1 .. 2.50+) without libsoup3.
+ * runs out-of-the-box on glibc 2.28+ (UOS 20 / Kylin V10 SP1) + libwebkit2gtk-4.0-37 without libsoup3.
  */
 
 #include <cairo/cairo.h>
@@ -28,6 +28,7 @@ enum {
     KURO_WIN_EVENT_CLOSE_REQUESTED = 2,
     KURO_WIN_EVENT_DISPLAY_SLEEP = 3,
     KURO_WIN_EVENT_DISPLAY_WAKE = 4,
+    KURO_WIN_EVENT_FOCUS_IN = 5,
 };
 
 enum {
@@ -665,6 +666,14 @@ static gboolean on_webview_key_press(GtkWidget *widget, GdkEventKey *event, gpoi
     return FALSE;
 }
 
+static gboolean on_window_focus_in(GtkWidget *widget, GdkEventFocus *event, gpointer user_data) {
+    KuroWindowHandle *h = (KuroWindowHandle *)user_data;
+    if (h && g_window_event_cb) {
+        g_window_event_cb(h->label, KURO_WIN_EVENT_FOCUS_IN);
+    }
+    return FALSE;
+}
+
 static gboolean on_window_focus_out(GtkWidget *widget, GdkEventFocus *event, gpointer user_data) {
     KuroWindowHandle *h = (KuroWindowHandle *)user_data;
     if (h && g_window_event_cb) {
@@ -921,6 +930,7 @@ void *kuro_win_create(
 
     gtk_container_add(GTK_CONTAINER(win), wv);
 
+    g_signal_connect(win, "focus-in-event", G_CALLBACK(on_window_focus_in), h);
     g_signal_connect(win, "focus-out-event", G_CALLBACK(on_window_focus_out), h);
     g_signal_connect(win, "delete-event", G_CALLBACK(on_window_delete_event), h);
     if (h->lock_size) {

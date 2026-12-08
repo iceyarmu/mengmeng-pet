@@ -16,12 +16,17 @@ body {
 }
 
 html.win7-ulw-mode .update-toast,
+html.win7-ulw-mode .agent-bubble,
+html.win7-ulw-mode .santa-hat-bubble,
 html.win7-ulw-mode .tail-picker-bar,
-html.win7-ulw-mode .treat-hud-pill {
+html.win7-ulw-mode .treat-hud-pill,
+html.win7-ulw-mode .kc-fish-topbar-inner,
+html.win7-ulw-mode .kc-crown-choice-inner {
   background: #14161c;
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
   box-shadow: none;
+  animation: none;
 }
 
 .pet-stage {
@@ -394,8 +399,9 @@ html.win7-ulw-mode .treat-hud-pill {
   left: 50%;
   transform: translateX(-50%);
   display: inline-flex;
-  align-items: center;
-  gap: 7px;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 5px;
   max-width: calc(100vw - 20px);
   padding: 6px 8px 6px 11px;
   border-radius: 999px;
@@ -409,6 +415,95 @@ html.win7-ulw-mode .treat-hud-pill {
   line-height: 1.2;
   z-index: 9998;
   animation: toastPop 0.2s ease-out;
+}
+
+.update-toast.has-notes {
+  border-radius: 14px;
+  padding: 8px 10px;
+  width: max-content;
+  max-width: min(332px, calc(100vw - 16px));
+}
+
+.update-toast-head {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.update-toast.has-notes .update-toast-head {
+  width: 100%;
+  flex-wrap: wrap;
+}
+
+.update-toast.has-notes .update-toast-text {
+  flex: 1 1 auto;
+}
+
+.update-toast-drawer {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding-top: 5px;
+  border-top: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.update-toast-drawer.hidden {
+  display: none;
+}
+
+.update-toast-notes {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2.5px;
+  max-height: 156px;
+  overflow-y: auto;
+  font-size: 11px;
+  line-height: 1.36;
+  color: #d3d8e2;
+  font-weight: 400;
+}
+
+.update-toast-drawer-foot {
+  display: flex;
+  justify-content: flex-end;
+  padding-top: 2px;
+}
+
+.update-toast-link {
+  border: none;
+  background: transparent;
+  color: #c8f538;
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 1px 2px;
+  cursor: pointer;
+  opacity: 0.9;
+  transition: opacity 0.12s ease;
+}
+
+.update-toast-link:hover {
+  opacity: 1;
+  text-decoration: underline;
+}
+
+.update-toast-notes li {
+  position: relative;
+  padding-left: 10px;
+  white-space: normal;
+  word-break: break-word;
+}
+
+.update-toast-notes li::before {
+  content: '•';
+  position: absolute;
+  left: 0;
+  top: 0;
+  color: #c8f538;
+  font-weight: 700;
 }
 
 .update-toast.hidden {
@@ -483,9 +578,17 @@ html.win7-ulw-mode .treat-hud-pill {
     max-width: calc(100vw - 8px);
     padding: 4px 6px 4px 8px;
     border-radius: 14px;
+    font-size: 10px;
+  }
+
+  .update-toast-head {
     flex-wrap: wrap;
     justify-content: center;
-    font-size: 10px;
+    gap: 4px;
+  }
+
+  .update-toast-drawer {
+    max-width: 100%;
   }
 
   .update-toast-text {
@@ -829,6 +932,39 @@ html.agent-bubble-room #obs-canvas-3d {
   white-space: nowrap;
 }
 
+.agent-bubble[data-has-meta='1'] {
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  border-radius: 14px;
+  padding: 5px 11px;
+}
+
+.agent-bubble-stack[data-peek='left'] .agent-bubble[data-has-meta='1'] {
+  align-items: flex-start;
+}
+
+.agent-bubble-stack[data-peek='right'] .agent-bubble[data-has-meta='1'] {
+  align-items: flex-end;
+}
+
+.agent-bubble-meta {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 1.2;
+  opacity: 0.84;
+  font-variant-numeric: tabular-nums;
+}
+
+.agent-bubble-meta.hidden {
+  display: none;
+}
+
 /* Issue #150 (Plan A): desktop windows narrower than 280px auto-expand a temporary transparent
    horizontal + vertical bubble apron so AI task pills keep full crisp 11.5px typography and wrap
    cleanly to 2-3 lines without shrinking to unreadable tiny text or shifting the cat. */
@@ -896,6 +1032,190 @@ html.agent-bubble-room #obs-canvas-3d {
     opacity: 1;
     transform: none;
   }
+}
+
+/* One-time persistent unlock speech bubble above the handmade Santa Hat (stays until user closes ×) */
+.santa-hat-bubble {
+  position: fixed;
+  bottom: var(--santa-bubble-bottom, calc(100vh - 54px));
+  left: calc(var(--pet-stage-w, 100vw) * 0.5);
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: calc(var(--pet-stage-w, 100vw) - 16px);
+  padding: 5.5px 7px 5.5px 10px;
+  border-radius: 14px;
+  background: rgba(24, 18, 22, 0.93);
+  border: 1px solid rgba(244, 114, 114, 0.68);
+  box-shadow:
+    0 8px 22px rgba(0, 0, 0, 0.44),
+    inset 0 0 0 1px rgba(255, 228, 196, 0.12);
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+  color: #fff6ed;
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.32;
+  pointer-events: auto;
+  z-index: 48;
+  animation: santaBubbleIn 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.santa-hat-bubble.hidden {
+  display: none !important;
+}
+
+.santa-hat-bubble::before,
+.santa-hat-bubble::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 0;
+  height: 0;
+  pointer-events: none;
+}
+
+.santa-hat-bubble::before {
+  bottom: -7px;
+  border-left: 6px solid transparent;
+  border-right: 6px solid transparent;
+  border-top: 7px solid rgba(244, 114, 114, 0.72);
+}
+
+.santa-hat-bubble::after {
+  bottom: -5.5px;
+  border-left: 5px solid transparent;
+  border-right: 5px solid transparent;
+  border-top: 6px solid rgba(24, 18, 22, 0.95);
+}
+
+.santa-hat-bubble[data-stacked='above']::before,
+.santa-hat-bubble[data-stacked='above']::after {
+  display: none;
+}
+
+.santa-hat-bubble[data-peek='left'] {
+  left: 6px;
+  right: auto;
+  transform: none;
+  max-width: calc(100vw - 12px);
+}
+
+.santa-hat-bubble[data-peek='left']::before,
+.santa-hat-bubble[data-peek='left']::after {
+  left: 24px;
+  transform: none;
+}
+
+.santa-hat-bubble[data-peek='right'] {
+  left: auto;
+  right: 6px;
+  transform: none;
+  max-width: calc(100vw - 12px);
+}
+
+.santa-hat-bubble[data-peek='right']::before,
+.santa-hat-bubble[data-peek='right']::after {
+  left: auto;
+  right: 24px;
+  transform: none;
+}
+
+.santa-hat-bubble-icon {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 1;
+  filter: drop-shadow(0 0 4px rgba(244, 63, 94, 0.45));
+}
+
+.santa-hat-bubble-text {
+  min-width: 0;
+  white-space: nowrap;
+}
+
+.santa-hat-bubble-close {
+  flex-shrink: 0;
+  border: none;
+  background: rgba(255, 255, 255, 0.11);
+  color: rgba(255, 240, 232, 0.85);
+  font-size: 13px;
+  line-height: 1;
+  width: 19px;
+  height: 19px;
+  border-radius: 50%;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background-color 0.12s ease, color 0.12s ease, transform 0.12s ease;
+}
+
+.santa-hat-bubble-close:hover {
+  background: rgba(244, 114, 114, 0.34);
+  color: #ffffff;
+}
+
+.santa-hat-bubble-close:active {
+  transform: scale(0.92);
+}
+
+.santa-hat-bubble-close:focus-visible {
+  outline: 1.5px solid #fda4af;
+  outline-offset: 1px;
+}
+
+html.win7-ulw-mode .santa-hat-bubble::after {
+  border-top-color: #14161c;
+}
+
+@media (max-width: 340px) {
+  .santa-hat-bubble {
+    max-width: calc(var(--pet-stage-w, 100vw) - 12px);
+    padding: 5px 7px 5px 9px;
+  }
+
+  .santa-hat-bubble-text {
+    white-space: normal;
+    overflow-wrap: break-word;
+    word-break: break-word;
+  }
+}
+
+@media (max-width: 220px) {
+  .santa-hat-bubble {
+    max-width: calc(var(--pet-stage-w, 100vw) - 6px);
+    padding: 4px 5px 4px 7px;
+    border-radius: 12px;
+    font-size: 10.5px;
+    line-height: 1.26;
+    gap: 4px;
+  }
+
+  .santa-hat-bubble-close {
+    width: 17px;
+    height: 17px;
+    font-size: 12px;
+  }
+}
+
+@keyframes santaBubbleIn {
+  from {
+    opacity: 0;
+    transform: translate(-50%, 5px) scale(0.94);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, 0) scale(1);
+  }
+}
+
+.santa-hat-bubble[data-peek='left'],
+.santa-hat-bubble[data-peek='right'] {
+  animation-name: agentBubbleIn;
 }
 
 /* ---------------------------------------------------------------------------
