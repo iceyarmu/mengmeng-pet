@@ -1,5 +1,11 @@
 import { catAudio } from './audio';
-import { formatAgentUsageMeta, isOpaqueSessionId } from './agentCompanionLabel';
+import { formatAgentUsageMeta, localizeAgentStatusText, isOpaqueSessionId } from './agentCompanionLabel';
+import { t } from './i18n';
+
+function resolveCacheHitLabel(): string {
+  const localized = t('agent.cache_hit');
+  return localized && localized !== 'agent.cache_hit' ? localized : 'cache';
+}
 
 export type AgentStatusKind = 'working' | 'thinking' | 'waiting' | 'done' | 'error' | 'idle';
 export type AgentActionKind =
@@ -332,15 +338,15 @@ export class AgentCompanionController {
 
     switch (status) {
       case 'working':
-        this.upsertBubble(ev, ev.text || '写代码中…', 'working', ev.autoType !== false, ev.ttlMs ?? 45_000);
+        this.upsertBubble(ev, ev.text || t('agent.status.writing_code'), 'working', ev.autoType !== false, ev.ttlMs ?? 45_000);
         break;
       case 'thinking':
         if (this.enableReactions) target?.triggerCuriousDemo(is3d ? 2.6 : 2600);
-        this.upsertBubble(ev, ev.text || '思考中…', 'thinking', Boolean(ev.autoType), ev.ttlMs ?? 35_000);
+        this.upsertBubble(ev, ev.text || t('agent.status.thinking'), 'thinking', Boolean(ev.autoType), ev.ttlMs ?? 35_000);
         break;
       case 'waiting':
         if (this.enableReactions) target?.triggerCuriousDemo(is3d ? 4.2 : 4200);
-        this.upsertBubble(ev, ev.text || '等你确认操作', 'waiting', false, ev.ttlMs ?? 90_000);
+        this.upsertBubble(ev, ev.text || t('agent.status.awaiting_confirm'), 'waiting', false, ev.ttlMs ?? 90_000);
         if (ev.sound !== false && this.allowSound()) this.playNoticeThrottled('waiting');
         break;
       case 'done':
@@ -348,12 +354,12 @@ export class AgentCompanionController {
           if (target?.triggerHappyDemo) target.triggerHappyDemo(is3d ? 2.8 : 2800);
           else target?.triggerCuriousDemo(is3d ? 2.2 : 2200);
         }
-        this.upsertBubble(ev, ev.text || '任务完成！', 'done', false, ev.ttlMs ?? 6_500);
+        this.upsertBubble(ev, ev.text || t('agent.status.done'), 'done', false, ev.ttlMs ?? 6_500);
         if (ev.sound !== false && this.allowSound()) this.playNoticeThrottled('done');
         break;
       case 'error':
         if (this.enableReactions) target?.triggerCrossDemo();
-        this.upsertBubble(ev, ev.text || '任务出错了', 'error', false, ev.ttlMs ?? 8_500);
+        this.upsertBubble(ev, ev.text || t('agent.status.error'), 'error', false, ev.ttlMs ?? 8_500);
         if (ev.sound !== false && this.allowSound()) this.playNoticeThrottled('error');
         break;
       default:
@@ -558,6 +564,7 @@ export class AgentCompanionController {
     wantsType: boolean,
     ttlMs: number,
   ): void {
+    text = localizeAgentStatusText(text, t);
     const stack = this.stackEl;
     if (!stack) return;
     const taskId = eventTaskId(ev);
@@ -626,7 +633,7 @@ export class AgentCompanionController {
       slot.el.replaceChildren(textEl);
     }
     textEl.textContent = full;
-    const meta = formatAgentUsageMeta(ev);
+    const meta = formatAgentUsageMeta(ev, resolveCacheHitLabel());
     let metaEl = slot.el.querySelector<HTMLElement>('.agent-bubble-meta');
     if (meta) {
       if (!metaEl) {
