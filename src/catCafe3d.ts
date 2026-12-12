@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { KuroCatEngine3D } from './catEngine3d';
+import type { Character3DAdapter, Character3DCafeState } from './customCharacterTypes';
 import { TaperTube3D, approach, clamp, mix, smoothstep } from './keyboard3d';
 import { CatCafeAudio } from './catCafeAudio';
 import { createPresetLatteArtTexture, drawSignatureLatteArt } from './catCafeLatteArt';
@@ -77,6 +78,9 @@ interface KuroCat3DRigBridge {
   attachLocal(local: THREE.Vector3, out: THREE.Vector3): THREE.Vector3;
   deformCatBody(): void;
   placeHeadAndCollar(): void;
+  currentSkin?: { id: string; name?: string } | null;
+  activeCustomAdapter?: Character3DAdapter | null;
+  setSeatedCatVisible?(visible: boolean): void;
   wakeRendering?: () => void;
 }
 
@@ -533,6 +537,7 @@ export class CatCafeController3D {
 
   // Cozy wider Café counter framing (fits espresso + brewing zone + 3 right-side served cups cleanly!)
   private readonly cafeCamAnchor = new THREE.Vector3(0.05, 0.72, 0.34);
+  private readonly cafeNaiwaCamAnchor = new THREE.Vector3(0.05, 0.78, 0.34);
   private readonly cafeOrbitAz = 0;
   private readonly cafeOrbitEl = 22;
   private readonly cafeRenderScaleMul = 0.86;
@@ -541,6 +546,32 @@ export class CatCafeController3D {
   private readonly root = new THREE.Group();
   private readonly beretGroup = new THREE.Group();
   private readonly apronGroup = new THREE.Group();
+  private apronMat!: THREE.ShaderMaterial;
+  private strapMat!: THREE.ShaderMaterial;
+  private wasNaiwaBarista = false;
+  private readonly cafeAdapterState: Character3DCafeState = {
+    active: false,
+    dt: 1 / 60,
+    elapsed: 0,
+    phase: 'grinding',
+    phaseTime: 0,
+    rootPos: new THREE.Vector3(),
+    rootRot: new THREE.Euler(),
+    rootScale: 0.9,
+    leftHandWorld: new THREE.Vector3(),
+    rightHandWorld: new THREE.Vector3(),
+    lookTargetWorld: new THREE.Vector3(),
+    leanX: 0,
+    leanZ: 0,
+    headYaw: 0,
+    headPitch: 0,
+    headRoll: 0,
+    isHappy: false,
+    sipPulse: 0,
+    bellTapAmt: 0,
+    petTriggered: false,
+    privacyAmt: 0,
+  };
   private readonly espressoGroup = new THREE.Group();
   private saucerMesh!: THREE.Mesh;
   private readonly mugGroup = new THREE.Group();
@@ -600,7 +631,15 @@ export class CatCafeController3D {
   private boostGlow = 0;
   private hoveredSlotIdx = -1;
   private hoveredLatteTarget = false;
-  private loupeHitRect: { cx: number; cy: number; r: number } | null = null;
+  private loupeHitRect: {
+    cx: number;
+    cy: number;
+    r: number;
+    pillX: number;
+    pillY: number;
+    pillW: number;
+    pillH: number;
+  } | null = null;
 
   // Strictly incremental animation phase accumulators (ZERO `Math.sin(t * dynamicFreq)`)
   private idlePhase = 0;
@@ -1105,6 +1144,8 @@ export class CatCafeController3D {
     const strapMat = this.track(
       createCafeToonMaterial('#c89e70', { rimHex: '#ffefd6', side: THREE.DoubleSide, specStrength: 0.08 }),
     );
+    this.apronMat = apronMat;
+    this.strapMat = strapMat;
     const bibPatch = buildBodyHuggingPatch(16, 10, (u, v) => {
       const y = mix(0.45, 1.03, v);
       const halfArc = mix(0.46, 0.30, smoothstep(0.0, 1.0, v));
@@ -1287,13 +1328,13 @@ export class CatCafeController3D {
     this.rig.desk.deskGroup.position.y = -2.0;
 
     this.root.visible = true;
-    this.rig.headMount.add(this.beretGroup);
-    this.beretGroup.visible = true;
-    this.apronGroup.visible = true;
+    const startIsNaiwa = this.isNaiwaBarista();
+    this.syncBaristaBeretMount(startIsNaiwa, false);
+    this.apronGroup.visible = !startIsNaiwa;
 
     this.rig.orbitAzimuthTarget = this.cafeOrbitAz;
     this.rig.orbitElevTarget = this.cafeOrbitEl;
-    this.rig.camAnchor.copy(this.cafeCamAnchor);
+    this.rig.camAnchor.copy(startIsNaiwa ? this.cafeNaiwaCamAnchor : this.cafeCamAnchor);
     this.engine3d.setRenderScale(this.savedRenderScale * this.cafeRenderScaleMul);
     this.rig.lastCamKey = '';
 
@@ -1310,10 +1351,20 @@ export class CatCafeController3D {
       this.phaseTime = 0;
     }
 
-    // Optional dev/QA URL preview hooks (?cafe=1&cafePhase=latte|serving|tray|sipping)
+    // Optional dev/QA URL preview hooks (?cafe=1&cafePhase=grinding|pouring|latte|serving|tray|sipping)
     const q = new URLSearchParams(window.location.search);
     const previewPhase = q.get('cafePhase');
-    if (previewPhase === 'latte') {
+    if (previewPhase === 'grinding') {
+      this.currentDrink = getCafeDrinkSpec('paw_latte');
+      this.phase = 'grinding';
+      this.phaseTime = 6.0;
+    } else if (previewPhase === 'pouring') {
+      this.currentDrink = getCafeDrinkSpec('osmanthus_oat');
+      this.phase = 'pouring';
+      this.phaseTime = 18.0;
+      this.applyDrinkToServedSlot(this.servedSlots[0], getCafeDrinkSpec('paw_latte'), null);
+      this.servedSlots[0].popAge = 1;
+    } else if (previewPhase === 'latte') {
       this.currentDrink = getCafeDrinkSpec('kuro_matcha');
       this.phase = 'frothing';
       this.phaseTime = 16.0;
@@ -1366,6 +1417,12 @@ export class CatCafeController3D {
     this.engine3d.setExternalRenderHook(null);
     this.audio.stopAll();
 
+    if (this.wasNaiwaBarista || this.rig.activeCustomAdapter?.updateCafePose) {
+      this.cafeAdapterState.active = false;
+      this.rig.activeCustomAdapter?.updateCafePose?.(this.cafeAdapterState);
+      this.wasNaiwaBarista = false;
+    }
+
     this.root.visible = false;
     this.beretGroup.visible = false;
     this.apronGroup.visible = false;
@@ -1373,6 +1430,7 @@ export class CatCafeController3D {
     this.pourTube.mesh.visible = false;
     this.sipMugGroup.visible = false;
 
+    this.rig.setSeatedCatVisible?.(true);
     this.rig.desk.deskGroup.visible = true;
     this.rig.desk.deskGroup.position.y = 0;
     this.rig.catRoot.position.copy(this.rig.homePos);
@@ -1556,10 +1614,20 @@ export class CatCafeController3D {
     if (rect.width <= 0 || rect.height <= 0) return false;
     const px = normX * rect.width;
     const py = normY * rect.height;
-    // 1) Check circular latte-art loupe badge if visible
+    // 1) Check circular latte-art loupe badge AND its "🎨 点我放大拉花" caption pill if visible
     if (this.loupeHitRect) {
-      const dl = Math.hypot(px - this.loupeHitRect.cx, py - this.loupeHitRect.cy);
-      if (dl <= this.loupeHitRect.r + 18) return true;
+      const { cx, cy, r, pillX, pillY, pillW, pillH } = this.loupeHitRect;
+      const dl = Math.hypot(px - cx, py - cy);
+      if (dl <= r + 10) return true;
+      if (
+        pillW > 0 &&
+        px >= pillX - 6 &&
+        px <= pillX + pillW + 6 &&
+        py >= pillY - 6 &&
+        py <= pillY + pillH + 6
+      ) {
+        return true;
+      }
     }
     // 2) Check center brewing mug itself
     this.tmpProj.set(BREW_MUG_POS.x, BREW_MUG_POS.y + 0.14, BREW_MUG_POS.z).project(this.rig.camera);
@@ -1677,10 +1745,13 @@ export class CatCafeController3D {
       return;
     }
 
-    // 3) Otherwise: pet the cat or gently nudge the brew!
+    // 3) Otherwise: pet the cat / Naiwa frog or gently nudge the brew! (Never trigger Naiwa's loud laugh in Café!)
+    const baristaLabel = this.getBaristaDisplayName();
     if (normY < 0.55) {
       this.petHappyTimer = 1.6;
-      this.audio.playPetPurr();
+      if (!this.isNaiwaBarista()) {
+        this.audio.playPetPurr();
+      }
       this.spawnGlyph('💗', new THREE.Vector3(0.0, 1.55, 0.35), 22);
       this.spawnGlyph('✨', new THREE.Vector3(-0.20, 1.48, 0.38), 16);
       if (this.phase === 'grinding' || this.phase === 'pouring' || this.phase === 'frothing') {
@@ -1693,7 +1764,7 @@ export class CatCafeController3D {
       this.spawnGlyph('😋', new THREE.Vector3(-0.18, 1.42, 0.44), 18);
     } else if (this.phase === 'waiting') {
       this.audio.playPetPurr();
-      this.servedBannerText = '☕ 吧台已摆满 3 杯啦~ 点击右边任意一杯请小猫喝！';
+      this.servedBannerText = `☕ 吧台已摆满 3 杯啦~ 点击右边任意一杯请${baristaLabel}喝！`;
       this.servedBannerTimer = 3.5;
     } else {
       this.audio.playPourDrop();
@@ -1794,23 +1865,81 @@ export class CatCafeController3D {
     this.onSnapshot(this.getSnapshot());
   }
 
+  private isNaiwaBarista(): boolean {
+    return this.rig.currentSkin?.id === 'naiwa';
+  }
+
+  private getBaristaDisplayName(): string {
+    return this.isNaiwaBarista() ? '奶蛙' : '小猫';
+  }
+
+  /**
+   * Reparents the plush 3D coffee beret cleanly between KuroCat's `headMount` and Naiwa's
+   * calibrated `headTopMount` (hiding the beret only during privacy mode or if a custom Wardrobe hat is worn).
+   */
+  private syncBaristaBeretMount(isNaiwa: boolean, privacy: boolean): void {
+    if (isNaiwa) {
+      const adapter = this.rig.activeCustomAdapter;
+      const fit = adapter && adapter.isReady?.() !== false ? adapter.getAccessoryFit?.() ?? null : null;
+      if (!fit) {
+        this.beretGroup.visible = false;
+        return;
+      }
+      if (this.beretGroup.parent !== fit.headTopMount) {
+        fit.headTopMount.add(this.beretGroup);
+      }
+      // Check if user manually equipped a Plaza hat inside AccessoryStage3D's headGroup
+      let hasCustomHat = false;
+      for (const ch of fit.headTopMount.children) {
+        if (ch !== this.beretGroup && ch.visible && ch.children.length > 0) {
+          hasCustomHat = true;
+          break;
+        }
+      }
+      this.beretGroup.position.set(0.012, 0.418, 0.018);
+      this.beretGroup.rotation.set(-0.04, 0.03, -0.10);
+      this.beretGroup.scale.setScalar(1.06);
+      this.beretGroup.visible = !privacy && !hasCustomHat;
+    } else {
+      if (this.beretGroup.parent !== this.rig.headMount) {
+        this.rig.headMount.add(this.beretGroup);
+      }
+      this.beretGroup.position.set(0.015, 0.422, 0.012);
+      this.beretGroup.rotation.set(-0.06, 0.03, -0.11);
+      this.beretGroup.scale.setScalar(1.0);
+      this.beretGroup.visible = !privacy;
+    }
+  }
+
   // ---- Main Per-Frame 3D Render Hook ----
   private stepFrame(dt: number): void {
     if (!this.active || this.disposed) return;
     const safeDt = clamp(dt, 0.001, 0.05);
     const privacy = this.isPrivacyActive();
+    const isNaiwa = this.isNaiwaBarista();
+
+    // Handle live mid-Café character switching (e.g. Black Cat <-> Naiwa Frog)
+    if (!isNaiwa && this.wasNaiwaBarista) {
+      this.cafeAdapterState.active = false;
+      this.rig.activeCustomAdapter?.updateCafePose?.(this.cafeAdapterState);
+      this.wasNaiwaBarista = false;
+      this.rig.setSeatedCatVisible?.(true);
+    }
 
     this.rig.lastInput = this.rig.elapsed;
     this.rig.desk.deskGroup.visible = false;
     this.rig.desk.deskGroup.position.y = -2.0;
     this.root.visible = true;
-    this.beretGroup.visible = !privacy;
-    this.apronGroup.visible = true;
+    this.syncBaristaBeretMount(isNaiwa, privacy);
+    this.apronGroup.visible = !isNaiwa;
 
     this.rig.orbitAzimuthTarget = this.cafeOrbitAz;
     this.rig.orbitElevTarget = this.cafeOrbitEl;
     this.engine3d.setRenderScale(this.savedRenderScale * this.cafeRenderScaleMul);
-    this.rig.camAnchor.lerp(this.cafeCamAnchor, 1 - Math.exp(-10 * safeDt));
+    this.rig.camAnchor.lerp(
+      isNaiwa ? this.cafeNaiwaCamAnchor : this.cafeCamAnchor,
+      1 - Math.exp(-10 * safeDt),
+    );
     this.rig.lastCamKey = '';
 
     // Strictly incremental phase accumulators
@@ -1827,6 +1956,28 @@ export class CatCafeController3D {
 
     if (privacy) {
       this.pourTube.mesh.visible = false;
+      if (isNaiwa) {
+        this.rig.setSeatedCatVisible?.(false);
+        if (this.rig.catShadow) this.rig.catShadow.visible = false;
+      }
+      if (isNaiwa && this.rig.activeCustomAdapter?.updateCafePose) {
+        this.rig.setSeatedCatVisible?.(false);
+        this.wasNaiwaBarista = true;
+        const cs = this.cafeAdapterState;
+        cs.active = true;
+        cs.dt = safeDt;
+        cs.elapsed = this.rig.elapsed;
+        cs.phase = this.phase;
+        cs.phaseTime = this.phaseTime;
+        cs.rootPos.set(0.0, this.rig.homePos.y, 0.08);
+        cs.rootRot.set(0, 0, 0);
+        cs.rootScale = this.rig.catRoot.scale.x;
+        cs.privacyAmt = 1;
+        cs.petTriggered = false;
+        cs.apronMaterial = this.apronMat;
+        cs.strapMaterial = this.strapMat;
+        this.rig.activeCustomAdapter.updateCafePose(cs);
+      }
       this.renderHudOverlay(safeDt);
       return;
     }
@@ -1887,7 +2038,7 @@ export class CatCafeController3D {
         if (this.findFirstEmptyTraySlot() === -1) {
           this.phase = 'waiting';
           this.phaseTime = 0;
-          this.servedBannerText = '☕ 右边已摆满 3 杯啦~ 点击任意一杯请小猫喝！';
+          this.servedBannerText = `☕ 右边已摆满 3 杯啦~ 点击任意一杯请${this.getBaristaDisplayName()}喝！`;
           this.servedBannerTimer = 4.8;
         } else {
           this.currentDrink = this.pickNextDrink();
@@ -1984,7 +2135,7 @@ export class CatCafeController3D {
     (this.espressoLedMat.uniforms.uEmissive.value as THREE.Color).set(ledColor);
 
     // 2) Active Brewing Mug Liquid, Plush Domed Foam & Bold Latte Art!
-    const showBrewMug = this.phase !== 'waiting';
+    const showBrewMug = this.phase !== 'waiting' && this.phase !== 'sipping';
     this.mugGroup.visible = showBrewMug;
     this.saucerMesh.visible = showBrewMug;
 
@@ -2073,9 +2224,12 @@ export class CatCafeController3D {
     let targetRoll = Math.sin(this.idlePhase * 0.7) * 0.04;
     let rootHopY = 0;
 
+    const isNaiwa = this.isNaiwaBarista();
     const lookTarget = this.tmpV1.set(BREW_MUG_POS.x, 0.65, BREW_MUG_POS.z);
     const targetPawL = this.tmpV2.set(-0.30, 0.54, 0.50);
     const targetPawR = this.tmpV3.set(0.24, 0.54, 0.50);
+    let activeSipPulse = 0;
+    let activeBellTap = 0;
 
     const kettleRest = { x: 0.20, y: 0.47, z: 0.56, rz: 0, ry: 0.25 };
     const pitcherRest = { x: -0.39, y: 0.47, z: 0.74, rz: 0, ry: -0.2 };
@@ -2092,8 +2246,8 @@ export class CatCafeController3D {
       lookTarget.set(-0.72, 0.76, 0.65);
 
       const tampBob = Math.sin(this.grindPhase) * 0.042;
-      targetPawL.set(-0.52, 0.76 + tampBob, 0.68);
-      targetPawR.set(0.18, 0.53, 0.54);
+      targetPawL.set(-0.52, 0.76 + tampBob, isNaiwa ? 0.63 : 0.68);
+      targetPawR.set(isNaiwa ? 0.28 : 0.18, 0.53, 0.54);
     } else if (this.phase === 'pouring') {
       const easeIn = smoothstep(0, 1.6, this.phaseTime);
       const easeOut = 1 - smoothstep(PHASE_DURATIONS.pouring - 1.6, PHASE_DURATIONS.pouring, this.phaseTime);
@@ -2114,7 +2268,7 @@ export class CatCafeController3D {
       this.kettleGroup.position.set(kx, ky, kz);
       this.kettleGroup.rotation.set(0, mix(kettleRest.ry, 0.0, lift), krz);
 
-      targetPawL.set(-0.26, 0.53, 0.62);
+      targetPawL.set(isNaiwa ? -0.30 : -0.26, 0.53, isNaiwa ? 0.56 : 0.62);
       const handleWorld = new THREE.Vector3(0.125, 0.105, 0.015)
         .applyEuler(this.kettleGroup.rotation)
         .add(this.kettleGroup.position);
@@ -2150,7 +2304,7 @@ export class CatCafeController3D {
         .applyEuler(this.pitcherGroup.rotation)
         .add(this.pitcherGroup.position);
       targetPawL.copy(pHandleWorld);
-      targetPawR.set(0.18, 0.53, 0.60);
+      targetPawR.set(isNaiwa ? 0.28 : 0.18, 0.53, isNaiwa ? 0.56 : 0.60);
 
       if (lift > 0.72) {
         showPour = true;
@@ -2163,20 +2317,21 @@ export class CatCafeController3D {
     } else if (this.phase === 'serving') {
       const tapU = smoothstep(0.0, 0.35, this.phaseTime) * (1 - smoothstep(0.45, 0.9, this.phaseTime));
       const slideU = smoothstep(3.0, 4.6, this.phaseTime);
+      activeBellTap = tapU;
       rootHopY = Math.abs(Math.sin(this.hopPhase)) * 0.036 * (1 - slideU);
       targetSquash = Math.sin(this.hopPhase * 2) * 0.025;
       targetLeanX = 0.08 * tapU + 0.14 * slideU;
-      targetLeanZ = 0.05;
+      targetLeanZ = isNaiwa ? 0.05 + 0.06 * tapU : 0.05;
       targetYaw = mix(Math.sin(this.idlePhase) * 0.08, 0.26, slideU);
       targetPitch = mix(0.05, 0.18, slideU);
       targetRoll = Math.sin(this.hopPhase) * 0.07 * (1 - slideU);
       lookTarget.set(mix(BREW_MUG_POS.x, 0.76, slideU), mix(1.05, 0.72, slideU), mix(1.6, 0.76, slideU));
 
-      targetPawL.set(-0.28, 0.58 + rootHopY * 0.7, 0.56);
+      targetPawL.set(isNaiwa ? -0.32 : -0.28, (isNaiwa ? 0.53 : 0.58) + rootHopY * 0.7, 0.56);
       targetPawR.set(
-        mix(0.21, mix(0.21, 0.52, slideU), Math.max(tapU, slideU)),
-        mix(0.58 + rootHopY, 0.60, tapU),
-        mix(0.58, 0.80, tapU),
+        mix(isNaiwa ? 0.28 : 0.21, mix(0.21, 0.52, slideU), Math.max(tapU, slideU)),
+        mix((isNaiwa ? 0.54 : 0.58) + rootHopY, 0.59, tapU),
+        mix(0.56, 0.80, tapU),
       );
     } else if (this.phase === 'waiting') {
       // Cozy resting behind the full 3-cup tray, happily glancing at the 3 steaming drinks on the right!
@@ -2187,8 +2342,8 @@ export class CatCafeController3D {
       targetPitch = mix(0.08, 0.18, glance);
       targetRoll = Math.sin(this.idlePhase * 0.8) * 0.05;
       lookTarget.set(mix(0.05, 0.82, glance), mix(1.05, 0.68, glance), mix(1.7, 0.76, glance));
-      targetPawL.set(-0.28, 0.54, 0.54);
-      targetPawR.set(0.24, 0.54, 0.54);
+      targetPawL.set(isNaiwa ? -0.32 : -0.28, 0.53, 0.54);
+      targetPawR.set(isNaiwa ? 0.30 : 0.24, 0.53, 0.54);
     } else {
       // Sipping! Pick up the EXACT clicked cup from the right-side tray and cradle it with both paws!
       const t = this.phaseTime;
@@ -2198,6 +2353,7 @@ export class CatCafeController3D {
         return d < 1 ? Math.cos(d * Math.PI * 0.5) ** 2 : 0;
       };
       const sipPulse = Math.max(sipBell(2.25, 0.72), sipBell(4.30, 0.72), sipBell(6.35, 0.72));
+      activeSipPulse = sipPulse;
       const sway = Math.sin(this.idlePhase * 1.25) * 0.018 * lift;
 
       // Drain liquid down inside the sipping mug across the 3 sips!
@@ -2213,32 +2369,38 @@ export class CatCafeController3D {
         this.sipArtMat.opacity = mix(1.0, 0.18, smoothstep(0.22, 0.80, sipU));
       }
 
-      const mx = mix(this.sippingOrigin.x, 0.02 + sway, lift);
-      const my = mix(this.sippingOrigin.y, 1.07 + sipPulse * 0.055, lift);
-      const mz = mix(this.sippingOrigin.z, 0.51 - sipPulse * 0.045, lift);
+      // Calibrated within Naiwa's exact 2-bone arm envelope so both 3-toe hands wrap flush around the mug while bowing to sip!
+      const sipGoalX = (isNaiwa ? 0.0 : 0.02) + sway;
+      const sipGoalY = (isNaiwa ? 1.11 : 1.07) + sipPulse * (isNaiwa ? 0.065 : 0.055);
+      const sipGoalZ = (isNaiwa ? 0.47 : 0.51) - sipPulse * 0.04;
+      const mx = mix(this.sippingOrigin.x, sipGoalX, lift);
+      const my = mix(this.sippingOrigin.y, sipGoalY, lift);
+      const mz = mix(this.sippingOrigin.z, sipGoalZ, lift);
       const mrx = -(0.10 * lift + 0.36 * sipPulse);
 
       this.sipMugGroup.position.set(mx, my, mz);
       this.sipMugGroup.rotation.set(mrx, 0, sway * 1.4);
       this.sipMugGroup.scale.setScalar(mix(0.84, 1.0, lift));
 
-      const pawLHold = new THREE.Vector3(-0.155, 0.11, 0.015)
+      const holdSpanX = isNaiwa ? 0.136 : 0.155;
+      const holdY = isNaiwa ? 0.105 : 0.11;
+      const pawLHold = new THREE.Vector3(-holdSpanX, holdY, 0.015)
         .applyEuler(this.sipMugGroup.rotation)
         .add(this.sipMugGroup.position);
-      const pawRHold = new THREE.Vector3(0.155, 0.11, 0.015)
+      const pawRHold = new THREE.Vector3(holdSpanX, holdY, 0.015)
         .applyEuler(this.sipMugGroup.rotation)
         .add(this.sipMugGroup.position);
       targetPawL.copy(pawLHold);
       targetPawR.copy(pawRHold);
 
       targetLeanX = sway * 1.4;
-      targetLeanZ = mix(0.04, 0.08 - sipPulse * 0.04, lift);
+      targetLeanZ = isNaiwa ? mix(0.06, 0.13 + sipPulse * 0.05, lift) : mix(0.04, 0.08 - sipPulse * 0.04, lift);
       targetSquash = 0.022 * sipPulse + Math.sin(this.idlePhase) * 0.012;
       targetYaw = sway * 2.2;
-      targetPitch = mix(0.12, -0.15, sipPulse);
+      targetPitch = isNaiwa ? mix(0.18, 0.32, sipPulse) : mix(0.12, -0.15, sipPulse);
       targetRoll = Math.sin(this.idlePhase * 1.35) * 0.075 * lift;
       rootHopY = sipPulse * 0.014;
-      lookTarget.set(0.02, 1.15, 0.9);
+      lookTarget.set(0.02, isNaiwa ? 1.18 : 1.15, 0.72);
     }
 
     // Keep resting tools snapped cleanly when not held
@@ -2281,6 +2443,45 @@ export class CatCafeController3D {
     this.smoothHeadYaw += (targetYaw - this.smoothHeadYaw) * approach(10, dt);
     this.smoothHeadPitch += (targetPitch - this.smoothHeadPitch) * approach(10, dt);
     this.smoothHeadRoll += (targetRoll - this.smoothHeadRoll) * approach(10, dt);
+
+    this.smoothPawL.lerp(targetPawL, approach(14, dt));
+    this.smoothPawR.lerp(targetPawR, approach(14, dt));
+
+    // Dedicated standing 3D Naiwa Frog barista branch (uses existing GLB adapter with zero extra model load!)
+    if (isNaiwa) {
+      this.rig.setSeatedCatVisible?.(false);
+      if (this.rig.catShadow) this.rig.catShadow.visible = false;
+      const adapter = this.rig.activeCustomAdapter;
+      if (adapter?.updateCafePose) {
+        this.wasNaiwaBarista = true;
+        const cs = this.cafeAdapterState;
+        cs.active = true;
+        cs.dt = dt;
+        cs.elapsed = this.rig.elapsed;
+        cs.phase = this.phase;
+        cs.phaseTime = this.phaseTime;
+        cs.rootPos.set(0.0, this.rig.homePos.y + rootHopY, 0.08);
+        cs.rootRot.set(0, 0, 0);
+        cs.rootScale = this.rig.catRoot.scale.x;
+        cs.leftHandWorld.copy(this.smoothPawL);
+        cs.rightHandWorld.copy(this.smoothPawR);
+        cs.lookTargetWorld.copy(lookTarget);
+        cs.leanX = this.smoothLeanX;
+        cs.leanZ = this.smoothLeanZ;
+        cs.headYaw = this.smoothHeadYaw;
+        cs.headPitch = this.smoothHeadPitch;
+        cs.headRoll = this.smoothHeadRoll;
+        cs.isHappy = isHappy;
+        cs.sipPulse = activeSipPulse;
+        cs.bellTapAmt = activeBellTap;
+        cs.petTriggered = false;
+        cs.privacyAmt = 0;
+        cs.apronMaterial = this.apronMat;
+        cs.strapMaterial = this.strapMat;
+        adapter.updateCafePose(cs);
+      }
+      return;
+    }
 
     this.rig.bend.x = this.smoothLeanX;
     this.rig.bend.z = this.smoothLeanZ;
@@ -2356,9 +2557,6 @@ export class CatCafeController3D {
         (u) => this.rig.tailRadiusAt(u),
       );
     }
-
-    this.smoothPawL.lerp(targetPawL, approach(14, dt));
-    this.smoothPawR.lerp(targetPawR, approach(14, dt));
 
     for (const arm of this.rig.arms) {
       this.rig.attachLocal(arm.shoulderLocal, arm.shoulder);
@@ -2493,7 +2691,6 @@ export class CatCafeController3D {
       const loupeR = Math.max(26, Math.min(35, rect.width * 0.082));
       const lx = clamp((this.tmpProj.x * 0.5 + 0.5) * rect.width, loupeR + 14, rect.width - loupeR - 14);
       const ly = clamp((-this.tmpProj.y * 0.5 + 0.5) * rect.height, loupeR + 48, rect.height - loupeR - 92);
-      this.loupeHitRect = { cx: lx, cy: ly, r: loupeR };
 
       const pulse = this.phase === 'frothing' ? 1 + Math.sin(this.idlePhase * 3.0) * 0.035 : 1;
       const drawR = loupeR * (this.hoveredLatteTarget ? 1.08 : pulse);
@@ -2541,6 +2738,15 @@ export class CatCafeController3D {
       const ch = 20;
       const cx = clamp(lx - cw * 0.5, 8, rect.width - cw - 8);
       const cy = ly + drawR + 7;
+      this.loupeHitRect = {
+        cx: lx,
+        cy: ly,
+        r: drawR,
+        pillX: cx,
+        pillY: cy,
+        pillW: cw,
+        pillH: ch,
+      };
       ctx.fillStyle = this.phase === 'frothing' ? 'rgba(217, 119, 6, 0.94)' : 'rgba(34, 22, 14, 0.92)';
       ctx.strokeStyle = 'rgba(254, 240, 138, 0.85)';
       ctx.lineWidth = 1;
@@ -2567,7 +2773,7 @@ export class CatCafeController3D {
         this.tmpProj.set(slot.pos.x, slot.pos.y + 0.34, slot.pos.z).project(this.rig.camera);
         const sx = (this.tmpProj.x * 0.5 + 0.5) * rect.width;
         const sy = (-this.tmpProj.y * 0.5 + 0.5) * rect.height;
-        const label = `😋 点我请小猫喝 · ${slot.drink.emoji} ${slot.drink.zhName}`;
+        const label = `😋 点我请${this.getBaristaDisplayName()}喝 · ${slot.drink.emoji} ${slot.drink.zhName}`;
         ctx.save();
         ctx.font = '700 11px -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif';
         const tw = ctx.measureText(label).width;

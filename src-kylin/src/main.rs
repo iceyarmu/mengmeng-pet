@@ -11,6 +11,8 @@ pub mod bubble_headroom;
 pub mod cats;
 #[path = "../../src-tauri/src/companion_hooks.rs"]
 mod companion_hooks;
+#[path = "../../src-tauri/src/companion_memory.rs"]
+pub mod companion_memory;
 #[path = "../../src-tauri/src/config.rs"]
 pub mod config;
 #[path = "../../src-tauri/src/game_detect.rs"]
@@ -36,6 +38,10 @@ mod mac_modifier_mapping;
 pub mod mcp;
 #[path = "../../src-tauri/src/obs.rs"]
 pub mod obs;
+#[path = "../../src-tauri/src/piano_history.rs"]
+pub mod piano_history;
+#[path = "../../src-tauri/src/piano_scores.rs"]
+pub mod piano_scores;
 #[path = "../../src-tauri/src/privacy.rs"]
 pub mod privacy;
 #[allow(dead_code)]

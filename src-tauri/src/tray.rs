@@ -1267,6 +1267,9 @@ fn apply_obs_eye_anchor_and_save(app: &AppHandle, anchor: &str) {
 }
 
 pub fn setup_tray(app: &AppHandle, initial: &AppSettings) -> tauri::Result<()> {
+    if app.tray_by_id("kuro-tray").is_some() {
+        return Ok(());
+    }
     let custom_tray_menu = use_custom_webview_tray_menu();
     let native_menu = if custom_tray_menu {
         #[cfg(windows)]
@@ -1284,18 +1287,23 @@ pub fn setup_tray(app: &AppHandle, initial: &AppSettings) -> tauri::Result<()> {
 
     let icon = Image::from_bytes(include_bytes!("../icons/tray-icon.png"))?;
 
-    // Keep tray checkmarks synchronized when settings change from right-click menu, toast, or MCP.
-    app.listen("kuro-settings", move |ev| {
-        if let Ok(s) = serde_json::from_str::<AppSettings>(ev.payload()) {
-            sync_checkmarks(&s);
-        }
-    });
+    // Guard listener attachment so early-logon Windows tray retries never attach duplicates.
+    static TRAY_LISTENERS_ATTACHED: std::sync::atomic::AtomicBool =
+        std::sync::atomic::AtomicBool::new(false);
+    if !TRAY_LISTENERS_ATTACHED.swap(true, std::sync::atomic::Ordering::AcqRel) {
+        // Keep tray checkmarks synchronized when settings change from right-click menu, toast, or MCP.
+        app.listen("kuro-settings", move |ev| {
+            if let Ok(s) = serde_json::from_str::<AppSettings>(ev.payload()) {
+                sync_checkmarks(&s);
+            }
+        });
 
-    // Rebuild dynamic Pet Skin submenu whenever custom skins are added/updated/deleted via MCP.
-    let app_for_cats = app.clone();
-    app.listen("kuro-cats", move |_| {
-        refresh_tray_menu(&app_for_cats);
-    });
+        // Rebuild dynamic Pet Skin submenu whenever custom skins are added/updated/deleted via MCP.
+        let app_for_cats = app.clone();
+        app.listen("kuro-cats", move |_| {
+            refresh_tray_menu(&app_for_cats);
+        });
+    }
 
     let mut builder = TrayIconBuilder::with_id("kuro-tray")
         .icon(icon)
